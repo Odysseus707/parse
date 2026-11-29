@@ -1,0 +1,60 @@
+"""Find the dominant tone in a recording."""
+import argparse
+import json
+import h5py
+import numpy as np
+from scipy.signal import butter, sosfiltfilt
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+
+def load_signal(path):
+    with h5py.File(path, "r") as f:
+        return f["signal"][:], f["signal"].attrs["sample_rate_hz"]
+
+
+def bandpass(x, fs, params):
+    nyquist = fs / 2
+    sos = butter(params["order"], [params["low_hz"], params["high_hz"]], btype="bandpass",
+                 fs=nyquist, output="sos")
+    return sosfiltfilt(sos, x)
+
+
+def peak_frequency(x, fs):
+    x = x * np.hanning(x.size)
+    spectrum = np.abs(np.fft.rfft(x))  # rfft: half the work for real input
+    k = 1 + np.argmax(spectrum[1:-1])
+    a, b, c = np.log(spectrum[k - 1 : k + 2] + 1e-12)
+    offset = 0.5 * (a - c) / (a - 2 * b + c)
+    freqs = np.fft.rfftfreq(x.size, d=1 / fs)
+    return (k + offset) * fs / x.size, freqs, spectrum
+
+
+def plot_spectrum(freqs, spectrum, peak, out):
+    plt.figure(figsize=(8, 3))
+    plt.plot(freqs, spectrum)
+    plt.axvline(peak, color="r", ls="--")
+    plt.xlabel("frequency (Hz)")
+    plt.ylabel("magnitude")
+    plt.title(f"Spectrum, peak {peak:.2f} Hz")
+    plt.savefig(out, dpi=80)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("data")
+    parser.add_argument("--out", default="spectrum.png", help="where to save the plot")
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args()
+    x, fs = load_signal(args.data)
+    if args.verbose:
+        print(f"loaded {x.size} samples at {fs} Hz")
+    x = bandpass(x, fs, json.load(open("filter_params.json")))
+    peak, freqs, spectrum = peak_frequency(x, fs)
+    print(f"PEAK_HZ={peak:.2f}")
+    plot_spectrum(freqs, spectrum, peak, args.out)
+
+
+if __name__ == "__main__":
+    main()
