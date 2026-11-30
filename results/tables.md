@@ -12,6 +12,12 @@ Test questions: 23 (dev: 27). Parse lineage strength lambda = 0.5, recency beta 
 | dense + recency preference | 13% | 0%-30% | 39% | 0.31 |
 | dense + cross-encoder re-rank | 30% | 13%-52% | 70% | 0.50 |
 | dense + run logs as text | 13% | 0%-30% | 43% | 0.32 |
+| metadata as text, prefix (ECIR 2026) | 13% | 0%-30% | 43% | 0.35 |
+| metadata, unified embedding (ECIR 2026) | 17% | 4%-35% | 57% | 0.42 |
+| recency + importance + relevance (Generative Agents) | 9% | 0%-22% | 26% | 0.22 |
+| dense-seeded PageRank (HippoRAG 2) | 13% | 0%-26% | 35% | 0.29 |
+| dense + provenance PageRank (Ives et al.) | 17% | 4%-35% | 48% | 0.35 |
+| update-and-delete memory (Mem0) | 9% | 0%-22% | 22% | 0.16 |
 | Parse (similarity + lineage) | 43% | 22%-65% | 61% | 0.56 |
 | Parse, question kind given | 52% | 30%-74% | 78% | 0.68 |
 
@@ -25,6 +31,12 @@ Test questions: 23 (dev: 27). Parse lineage strength lambda = 0.5, recency beta 
 | dense + recency preference | 14% | 12% | 17% | 0% | 33% | 33% | 0% | 0% |
 | dense + cross-encoder re-rank | 29% | 31% | 17% | 20% | 67% | 33% | 0% | 67% |
 | dense + run logs as text | 14% | 12% | 17% | 0% | 33% | 33% | 0% | 0% |
+| metadata as text, prefix (ECIR 2026) | 14% | 12% | 17% | 0% | 33% | 33% | 0% | 0% |
+| metadata, unified embedding (ECIR 2026) | 14% | 19% | 17% | 0% | 33% | 33% | 33% | 0% |
+| recency + importance + relevance (Generative Agents) | 29% | 0% | 33% | 0% | 0% | 0% | 0% | 0% |
+| dense-seeded PageRank (HippoRAG 2) | 14% | 12% | 17% | 20% | 0% | 33% | 0% | 0% |
+| dense + provenance PageRank (Ives et al.) | 14% | 19% | 17% | 20% | 0% | 33% | 33% | 0% |
+| update-and-delete memory (Mem0) | 29% | 0% | 33% | 0% | 0% | 0% | 0% | 0% |
 | Parse (similarity + lineage) | 57% | 38% | 50% | 20% | 33% | 67% | 33% | 67% |
 | Parse, question kind given | 43% | 56% | 33% | 40% | 67% | 67% | 67% | 67% |
 
@@ -43,6 +55,7 @@ Zero-shot question-kind accuracy: 66%.
 | failed | 52% |
 | last_working | 48% |
 | live | 48% |
+| preexisting | 52% |
 | replaced | 52% |
 | stale_input | 43% |
 | worked | 48% |

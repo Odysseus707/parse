@@ -260,6 +260,280 @@
 - test origin-06: "Which code produced the detrended plot?" -> got ['detrended.png@v1', 'detrended.png@v2', 'signal_plot.png@v1'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 10
 - dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v3', 'spectrum.png@v6', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 18
 
+## metadata as text, prefix (ECIR 2026)
+
+- dev current-01: "Which script computes the spectrum of the recording?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v1'], right ['analyze.py@v6'] at rank 9
+- test current-02: "Show me the current analysis script that finds the tone frequency." -> got ['notes.md@v3', 'notes.md@v2', 'analyze.py@v4'], right ['analyze.py@v6'] at rank 5
+- dev current-03: "What are the current filter settings for the band-pass?" -> got ['filter_params.json@v1', 'filter_params.json@v2', 'filter_params.json@v3'], right ['filter_params.json@v3'] at rank 3
+- test current-04: "Which script generates the recording data file?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v4'], right ['make_data.py@v2'] at rank 9
+- dev current-05: "Where is the latest spectrum plot?" -> got ['spectrum.png@v5', 'spectrum.png@v4', 'spectrum.png@v1'], right ['spectrum.png@v7'] at rank 6
+- test current-06: "What do the project notes say right now?" -> got ['notes.md@v1', 'notes.md@v4', 'notes.md@v2'], right ['notes.md@v4'] at rank 2
+- test current-08: "What is the data file being analysed at the moment?" -> got ['spectrum.png@v7', 'data.h5@v1', 'notes.md@v4'], right ['data.h5@v2'] at rank 6
+- dev current-09: "Which script plots the raw signal?" -> got ['signal_plot.png@v1', 'signal_plot.png@v2', 'plot_signal.py@v1'], right ['plot_signal.py@v1'] at rank 3
+- test current-10: "Give me the most recent analysis script with command-line options." -> got ['notes.md@v3', 'spectrum.png@v3', 'analyze.py@v4'], right ['analyze.py@v6'] at rank 12
+- dev worked-01: "Which version of the analysis script last recovered the 30 Hz tone correctly?" -> got ['notes.md@v4', 'notes.md@v3', 'notes.md@v2'], right ['analyze.py@v3'] at rank 17
+- test worked-02: "The refactor broke the analysis. Which analysis script worked before it?" -> got ['notes.md@v3', 'notes.md@v4', 'analyze.py@v4'], right ['analyze.py@v3'] at rank 11
+- dev worked-03: "Find the last working tone-finding script." -> got ['notes.md@v2', 'notes.md@v3', 'notes.md@v1'], right ['analyze.py@v3'] at rank 13
+- test worked-04: "Which spectrum plot comes from the last analysis that gave the right peak?" -> got ['analyze.py@v1', 'spectrum.png@v5', 'spectrum.png@v4'], right ['spectrum.png@v5'] at rank 2
+- dev worked-05: "Before the analysis started reporting the wrong peak frequency, which script were we using?" -> got ['analyze.py@v1', 'analyze.py@v3', 'notes.md@v4'], right ['analyze.py@v3'] at rank 2
+- test worked-06: "Which band-pass analysis code produced a correct result?" -> got ['spectrum.png@v2', 'analyze.py@v6', 'spectrum.png@v5'], right ['analyze.py@v2', 'analyze.py@v3'] at rank 12
+- dev worked-07: "Give me the windowed analysis that still found the tone at 30 Hz." -> got ['notes.md@v4', 'notes.md@v2', 'notes.md@v3'], right ['analyze.py@v3'] at rank 13
+- test worked-08: "The analysis now finds 60 Hz instead of 30 Hz. Which earlier script got it right?" -> got ['notes.md@v4', 'notes.md@v3', 'analyze.py@v6'], right ['analyze.py@v1', 'analyze.py@v2', 'analyze.py@v3'] at rank 6
+- test worked-10: "Which version of the analysis should I restore to get correct results again?" -> got ['notes.md@v3', 'spectrum.png@v5', 'notes.md@v4'], right ['analyze.py@v3'] at rank 12
+- dev removed-01: "Did we ever compute a spectrogram? Which script did it?" -> got ['spectrogram.png@v1', 'spectrogram.py@v1', 'notes.md@v3'], right ['spectrogram.py@v1'] at rank 2
+- test removed-02: "Find the time-frequency plot we made earlier." -> got ['plot_signal.py@v1', 'analyze.py@v1', 'detrend.py@v1'], right ['spectrogram.png@v1'] at rank 27
+- dev removed-03: "Which files were deleted during the cleanup?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v1'], right ['spectrogram.py@v1', 'spectrogram.png@v1'] at rank 17
+- test removed-06: "What files were removed from the workspace?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v1'], right ['spectrogram.py@v1', 'spectrogram.png@v1', 'detrend.py@v1', 'detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'] at rank 8
+- dev removed-07: "Which deleted script computed the dominant frequency band?" -> got ['analyze.py@v6', 'notes.md@v4', 'notes.md@v2'], right ['spectrogram.py@v1'] at rank 11
+- dev deadend-01: "What detrending approaches were tried and dropped?" -> got ['detrended.png@v1', 'detrended.png@v2', 'detrend.py@v2'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 3
+- test deadend-02: "Which polynomial detrend script did we abandon?" -> got ['detrended.png@v2', 'detrend.py@v2', 'detrended.png@v1'], right ['detrend.py@v2'] at rank 2
+- dev deadend-03: "Show me the linear detrending attempt we gave up on." -> got ['detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'], right ['detrend.py@v1'] at rank 4
+- test deadend-04: "Which filter setting was tried and then reverted?" -> got ['filter_params.json@v3', 'filter_params.json@v2', 'filter_params.json@v1'], right ['filter_params.json@v2'] at rank 2
+- dev deadend-05: "What tighter band-pass configuration did we abandon?" -> got ['filter_params.json@v1', 'filter_params.json@v2', 'filter_params.json@v3'], right ['filter_params.json@v2'] at rank 2
+- dev deadend-07: "What alternatives to filtering were explored and then abandoned?" -> got ['filter_params.json@v3', 'filter_params.json@v1', 'filter_params.json@v2'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 4
+- dev stale-01: "Which time-series plot is out of date because the recording changed?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['signal_plot.png@v1'] at rank 2
+- test stale-02: "Which spectrum plots were made from the old recording?" -> got ['spectrum.png@v7', 'spectrum.png@v5', 'spectrum.png@v1'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6'] at rank 2
+- test stale-04: "Which results are outdated now that the data file changed?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v4'], right ['signal_plot.png@v1', 'spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6', 'data.h5@v1'] at rank 2
+- dev stale-05: "Which data file is outdated since the data script changed?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v1'], right ['data.h5@v1'] at rank 2
+- test stale-06: "Find the last spectrum computed from the old recording." -> got ['spectrum.png@v7', 'spectrum.png@v1', 'notes.md@v4'], right ['spectrum.png@v6'] at rank 10
+- dev stale-07: "Which recording did the original analyses use, now superseded?" -> got ['notes.md@v4', 'notes.md@v3', 'spectrum.png@v7'], right ['data.h5@v1'] at rank 12
+- dev origin-01: "Which script and data produced the latest spectrum plot?" -> got ['spectrum.png@v1', 'spectrum.png@v5', 'spectrum.png@v4'], right ['analyze.py@v6', 'data.h5@v2'] at rank 12
+- test origin-02: "What script made the current time-series plot?" -> got ['signal_plot.png@v1', 'plot_signal.py@v1', 'signal_plot.png@v2'], right ['plot_signal.py@v1'] at rank 2
+- dev origin-03: "Which filter settings were used for the latest spectrum?" -> got ['filter_params.json@v1', 'filter_params.json@v3', 'filter_params.json@v2'], right ['filter_params.json@v3'] at rank 2
+- test origin-04: "Which data file was the spectrogram computed from?" -> got ['spectrogram.png@v1', 'spectrum.png@v7', 'spectrum.png@v6'], right ['data.h5@v1'] at rank 15
+- dev origin-05: "Which script generated the current data file?" -> got ['data.h5@v2', 'data.h5@v1', 'signal_plot.png@v2'], right ['make_data.py@v2'] at rank 21
+- test origin-06: "Which code produced the detrended plot?" -> got ['detrended.png@v1', 'detrended.png@v2', 'signal_plot.png@v1'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 4
+- dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v6'], right ['analyze.py@v6'] at rank 13
+
+## metadata, unified embedding (ECIR 2026)
+
+- dev current-01: "Which script computes the spectrum of the recording?" -> got ['spectrum.png@v7', 'spectrum.png@v1', 'spectrum.png@v3'], right ['analyze.py@v6'] at rank 11
+- test current-02: "Show me the current analysis script that finds the tone frequency." -> got ['analyze.py@v4', 'analyze.py@v5', 'analyze.py@v2'], right ['analyze.py@v6'] at rank 4
+- dev current-03: "What are the current filter settings for the band-pass?" -> got ['filter_params.json@v1', 'filter_params.json@v2', 'filter_params.json@v3'], right ['filter_params.json@v3'] at rank 3
+- test current-04: "Which script generates the recording data file?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v4'], right ['make_data.py@v2'] at rank 5
+- dev current-05: "Where is the latest spectrum plot?" -> got ['spectrum.png@v6', 'spectrum.png@v7', 'spectrum.png@v1'], right ['spectrum.png@v7'] at rank 2
+- test current-06: "What do the project notes say right now?" -> got ['notes.md@v1', 'notes.md@v4', 'notes.md@v2'], right ['notes.md@v4'] at rank 2
+- test current-08: "What is the data file being analysed at the moment?" -> got ['data.h5@v1', 'data.h5@v2', 'notes.md@v4'], right ['data.h5@v2'] at rank 2
+- test current-10: "Give me the most recent analysis script with command-line options." -> got ['analyze.py@v4', 'analyze.py@v3', 'analyze.py@v6'], right ['analyze.py@v6'] at rank 3
+- dev current-11: "Give me the newest data generation script, the one with mains hum." -> got ['data.h5@v1', 'make_data.py@v2', 'data.h5@v2'], right ['make_data.py@v2'] at rank 2
+- dev worked-01: "Which version of the analysis script last recovered the 30 Hz tone correctly?" -> got ['analyze.py@v6', 'analyze.py@v4', 'analyze.py@v5'], right ['analyze.py@v3'] at rank 6
+- test worked-02: "The refactor broke the analysis. Which analysis script worked before it?" -> got ['analyze.py@v4', 'analyze.py@v6', 'analyze.py@v3'], right ['analyze.py@v3'] at rank 3
+- dev worked-03: "Find the last working tone-finding script." -> got ['notes.md@v2', 'notes.md@v3', 'notes.md@v1'], right ['analyze.py@v3'] at rank 12
+- test worked-04: "Which spectrum plot comes from the last analysis that gave the right peak?" -> got ['spectrum.png@v6', 'spectrum.png@v7', 'spectrum.png@v4'], right ['spectrum.png@v5'] at rank 6
+- dev worked-05: "Before the analysis started reporting the wrong peak frequency, which script were we using?" -> got ['analyze.py@v6', 'analyze.py@v4', 'analyze.py@v1'], right ['analyze.py@v3'] at rank 5
+- test worked-06: "Which band-pass analysis code produced a correct result?" -> got ['spectrum.png@v2', 'analyze.py@v6', 'analyze.py@v2'], right ['analyze.py@v2', 'analyze.py@v3'] at rank 3
+- dev worked-07: "Give me the windowed analysis that still found the tone at 30 Hz." -> got ['spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v7'], right ['analyze.py@v3'] at rank 19
+- test worked-08: "The analysis now finds 60 Hz instead of 30 Hz. Which earlier script got it right?" -> got ['analyze.py@v6', 'analyze.py@v2', 'analyze.py@v5'], right ['analyze.py@v1', 'analyze.py@v2', 'analyze.py@v3'] at rank 2
+- dev worked-09: "Which spectrum image shows the correct peak, from before things broke?" -> got ['spectrum.png@v6', 'spectrum.png@v4', 'spectrum.png@v7'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5'] at rank 2
+- test worked-10: "Which version of the analysis should I restore to get correct results again?" -> got ['analyze.py@v4', 'analyze.py@v6', 'analyze.py@v1'], right ['analyze.py@v3'] at rank 4
+- test removed-02: "Find the time-frequency plot we made earlier." -> got ['plot_signal.py@v1', 'signal_plot.png@v1', 'signal_plot.png@v2'], right ['spectrogram.png@v1'] at rank 21
+- dev removed-03: "Which files were deleted during the cleanup?" -> got ['notes.md@v3', 'notes.md@v4', 'notes.md@v2'], right ['spectrogram.py@v1', 'spectrogram.png@v1'] at rank 29
+- test removed-06: "What files were removed from the workspace?" -> got ['data.h5@v2', 'data.h5@v1', 'notes.md@v4'], right ['spectrogram.py@v1', 'spectrogram.png@v1', 'detrend.py@v1', 'detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'] at rank 7
+- dev removed-07: "Which deleted script computed the dominant frequency band?" -> got ['analyze.py@v6', 'analyze.py@v5', 'analyze.py@v4'], right ['spectrogram.py@v1'] at rank 6
+- dev deadend-03: "Show me the linear detrending attempt we gave up on." -> got ['detrend.py@v2', 'detrend.py@v1', 'detrended.png@v1'], right ['detrend.py@v1'] at rank 2
+- test deadend-04: "Which filter setting was tried and then reverted?" -> got ['filter_params.json@v3', 'filter_params.json@v2', 'filter_params.json@v1'], right ['filter_params.json@v2'] at rank 2
+- test deadend-06: "Which plot came from the detrending experiment we dropped?" -> got ['plot_signal.py@v1', 'detrend.py@v2', 'detrend.py@v1'], right ['detrended.png@v1', 'detrended.png@v2'] at rank 6
+- dev deadend-07: "What alternatives to filtering were explored and then abandoned?" -> got ['filter_params.json@v3', 'filter_params.json@v1', 'filter_params.json@v2'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 10
+- dev stale-01: "Which time-series plot is out of date because the recording changed?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['signal_plot.png@v1'] at rank 2
+- test stale-02: "Which spectrum plots were made from the old recording?" -> got ['spectrum.png@v7', 'spectrum.png@v1', 'spectrum.png@v6'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6'] at rank 2
+- dev stale-03: "Which plot of the raw signal was made from the old 1024 Hz data?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['signal_plot.png@v1'] at rank 2
+- dev stale-05: "Which data file is outdated since the data script changed?" -> got ['data.h5@v2', 'data.h5@v1', 'make_data.py@v2'], right ['data.h5@v1'] at rank 2
+- test stale-06: "Find the last spectrum computed from the old recording." -> got ['spectrum.png@v7', 'spectrum.png@v1', 'spectrum.png@v5'], right ['spectrum.png@v6'] at rank 7
+- dev stale-07: "Which recording did the original analyses use, now superseded?" -> got ['analyze.py@v6', 'analyze.py@v4', 'notes.md@v4'], right ['data.h5@v1'] at rank 12
+- dev origin-01: "Which script and data produced the latest spectrum plot?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v1'], right ['analyze.py@v6', 'data.h5@v2'] at rank 14
+- test origin-02: "What script made the current time-series plot?" -> got ['signal_plot.png@v1', 'plot_signal.py@v1', 'signal_plot.png@v2'], right ['plot_signal.py@v1'] at rank 2
+- dev origin-03: "Which filter settings were used for the latest spectrum?" -> got ['filter_params.json@v1', 'filter_params.json@v3', 'filter_params.json@v2'], right ['filter_params.json@v3'] at rank 2
+- test origin-04: "Which data file was the spectrogram computed from?" -> got ['spectrogram.png@v1', 'spectrogram.py@v1', 'spectrum.png@v7'], right ['data.h5@v1'] at rank 12
+- dev origin-05: "Which script generated the current data file?" -> got ['data.h5@v2', 'data.h5@v1', 'make_data.py@v2'], right ['make_data.py@v2'] at rank 3
+- test origin-06: "Which code produced the detrended plot?" -> got ['signal_plot.png@v1', 'signal_plot.png@v2', 'plot_signal.py@v1'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 5
+- dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v3', 'spectrum.png@v6', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 13
+
+## recency + importance + relevance (Generative Agents)
+
+- dev current-01: "Which script computes the spectrum of the recording?" -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['analyze.py@v6'] at rank 8
+- test current-02: "Show me the current analysis script that finds the tone frequency." -> got ['notes.md@v4', 'notes.md@v3', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 6
+- dev current-03: "What are the current filter settings for the band-pass?" -> got ['notes.md@v4', 'filter_params.json@v2', 'notes.md@v3'], right ['filter_params.json@v3'] at rank 11
+- test current-04: "Which script generates the recording data file?" -> got ['notes.md@v4', 'spectrum.png@v7', 'make_data.py@v2'], right ['make_data.py@v2'] at rank 3
+- dev current-07: "Which plot shows the raw time series of the recording we have now?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['signal_plot.png@v2'] at rank 3
+- test current-08: "What is the data file being analysed at the moment?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['data.h5@v2'] at rank 10
+- dev current-09: "Which script plots the raw signal?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['plot_signal.py@v1'] at rank 18
+- test current-10: "Give me the most recent analysis script with command-line options." -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['analyze.py@v6'] at rank 11
+- dev current-11: "Give me the newest data generation script, the one with mains hum." -> got ['notes.md@v4', 'make_data.py@v2', 'spectrum.png@v7'], right ['make_data.py@v2'] at rank 2
+- dev worked-01: "Which version of the analysis script last recovered the 30 Hz tone correctly?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['analyze.py@v3'] at rank 22
+- test worked-02: "The refactor broke the analysis. Which analysis script worked before it?" -> got ['notes.md@v3', 'spectrum.png@v7', 'notes.md@v4'], right ['analyze.py@v3'] at rank 18
+- dev worked-03: "Find the last working tone-finding script." -> got ['notes.md@v4', 'notes.md@v3', 'make_data.py@v2'], right ['analyze.py@v3'] at rank 21
+- test worked-04: "Which spectrum plot comes from the last analysis that gave the right peak?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v5'], right ['spectrum.png@v5'] at rank 3
+- dev worked-05: "Before the analysis started reporting the wrong peak frequency, which script were we using?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['analyze.py@v3'] at rank 16
+- test worked-06: "Which band-pass analysis code produced a correct result?" -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['analyze.py@v2', 'analyze.py@v3'] at rank 19
+- dev worked-07: "Give me the windowed analysis that still found the tone at 30 Hz." -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['analyze.py@v3'] at rank 21
+- test worked-08: "The analysis now finds 60 Hz instead of 30 Hz. Which earlier script got it right?" -> got ['notes.md@v4', 'make_data.py@v2', 'notes.md@v3'], right ['analyze.py@v1', 'analyze.py@v2', 'analyze.py@v3'] at rank 20
+- dev worked-09: "Which spectrum image shows the correct peak, from before things broke?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v5'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5'] at rank 3
+- test worked-10: "Which version of the analysis should I restore to get correct results again?" -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['analyze.py@v3'] at rank 19
+- dev removed-01: "Did we ever compute a spectrogram? Which script did it?" -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['spectrogram.py@v1'] at rank 7
+- test removed-02: "Find the time-frequency plot we made earlier." -> got ['notes.md@v4', 'spectrum.png@v7', 'make_data.py@v2'], right ['spectrogram.png@v1'] at rank 26
+- dev removed-03: "Which files were deleted during the cleanup?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['spectrogram.py@v1', 'spectrogram.png@v1'] at rank 20
+- test removed-04: "We had code that showed whether the tone stays at one frequency over time; where is it?" -> got ['notes.md@v4', 'notes.md@v3', 'spectrum.png@v7'], right ['spectrogram.py@v1'] at rank 7
+- dev removed-05: "Recover the spectrogram image that was removed." -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v5'], right ['spectrogram.png@v1'] at rank 11
+- test removed-06: "What files were removed from the workspace?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['spectrogram.py@v1', 'spectrogram.png@v1', 'detrend.py@v1', 'detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'] at rank 13
+- dev removed-07: "Which deleted script computed the dominant frequency band?" -> got ['notes.md@v4', 'notes.md@v3', 'spectrum.png@v7'], right ['spectrogram.py@v1'] at rank 11
+- dev deadend-01: "What detrending approaches were tried and dropped?" -> got ['notes.md@v4', 'notes.md@v3', 'spectrum.png@v7'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 14
+- test deadend-02: "Which polynomial detrend script did we abandon?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['detrend.py@v2'] at rank 13
+- dev deadend-03: "Show me the linear detrending attempt we gave up on." -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['detrend.py@v1'] at rank 19
+- test deadend-04: "Which filter setting was tried and then reverted?" -> got ['notes.md@v4', 'filter_params.json@v2', 'notes.md@v3'], right ['filter_params.json@v2'] at rank 2
+- dev deadend-05: "What tighter band-pass configuration did we abandon?" -> got ['notes.md@v4', 'filter_params.json@v2', 'spectrum.png@v7'], right ['filter_params.json@v2'] at rank 2
+- test deadend-06: "Which plot came from the detrending experiment we dropped?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['detrended.png@v1', 'detrended.png@v2'] at rank 10
+- dev deadend-07: "What alternatives to filtering were explored and then abandoned?" -> got ['notes.md@v4', 'notes.md@v3', 'spectrum.png@v7'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 13
+- dev stale-01: "Which time-series plot is out of date because the recording changed?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['signal_plot.png@v1'] at rank 28
+- test stale-02: "Which spectrum plots were made from the old recording?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6'] at rank 3
+- dev stale-03: "Which plot of the raw signal was made from the old 1024 Hz data?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['signal_plot.png@v1'] at rank 25
+- test stale-04: "Which results are outdated now that the data file changed?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['signal_plot.png@v1', 'spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6', 'data.h5@v1'] at rank 5
+- dev stale-05: "Which data file is outdated since the data script changed?" -> got ['notes.md@v4', 'spectrum.png@v7', 'data.h5@v2'], right ['data.h5@v1'] at rank 15
+- test stale-06: "Find the last spectrum computed from the old recording." -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['spectrum.png@v6'] at rank 4
+- dev stale-07: "Which recording did the original analyses use, now superseded?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['data.h5@v1'] at rank 23
+- dev origin-01: "Which script and data produced the latest spectrum plot?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'notes.md@v4'], right ['analyze.py@v6', 'data.h5@v2'] at rank 11
+- test origin-02: "What script made the current time-series plot?" -> got ['spectrum.png@v7', 'signal_plot.png@v2', 'notes.md@v4'], right ['plot_signal.py@v1'] at rank 18
+- dev origin-03: "Which filter settings were used for the latest spectrum?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['filter_params.json@v3'] at rank 10
+- test origin-04: "Which data file was the spectrogram computed from?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['data.h5@v1'] at rank 28
+- dev origin-05: "Which script generated the current data file?" -> got ['notes.md@v4', 'spectrum.png@v7', 'notes.md@v3'], right ['make_data.py@v2'] at rank 7
+- test origin-06: "Which code produced the detrended plot?" -> got ['spectrum.png@v7', 'notes.md@v4', 'spectrum.png@v6'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 20
+- dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v5'], right ['analyze.py@v6'] at rank 12
+
+## dense-seeded PageRank (HippoRAG 2)
+
+- dev current-01: "Which script computes the spectrum of the recording?" -> got ['notes.md@v3', 'notes.md@v4', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 14
+- test current-02: "Show me the current analysis script that finds the tone frequency." -> got ['notes.md@v2', 'notes.md@v3', 'notes.md@v1'], right ['analyze.py@v6'] at rank 9
+- dev current-03: "What are the current filter settings for the band-pass?" -> got ['filter_params.json@v1', 'filter_params.json@v2', 'filter_params.json@v3'], right ['filter_params.json@v3'] at rank 3
+- test current-04: "Which script generates the recording data file?" -> got ['data.h5@v2', 'data.h5@v1', 'signal_plot.png@v2'], right ['make_data.py@v2'] at rank 10
+- dev current-05: "Where is the latest spectrum plot?" -> got ['spectrum.png@v2', 'spectrum.png@v6', 'spectrum.png@v3'], right ['spectrum.png@v7'] at rank 5
+- test current-06: "What do the project notes say right now?" -> got ['notes.md@v2', 'notes.md@v1', 'notes.md@v3'], right ['notes.md@v4'] at rank 4
+- test current-08: "What is the data file being analysed at the moment?" -> got ['data.h5@v1', 'spectrum.png@v7', 'spectrum.png@v6'], right ['data.h5@v2'] at rank 9
+- dev current-09: "Which script plots the raw signal?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['plot_signal.py@v1'] at rank 3
+- test current-10: "Give me the most recent analysis script with command-line options." -> got ['notes.md@v3', 'notes.md@v4', 'spectrum.png@v3'], right ['analyze.py@v6'] at rank 13
+- dev current-11: "Give me the newest data generation script, the one with mains hum." -> got ['data.h5@v2', 'make_data.py@v2', 'data.h5@v1'], right ['make_data.py@v2'] at rank 2
+- dev worked-01: "Which version of the analysis script last recovered the 30 Hz tone correctly?" -> got ['notes.md@v3', 'notes.md@v2', 'notes.md@v4'], right ['analyze.py@v3'] at rank 8
+- test worked-02: "The refactor broke the analysis. Which analysis script worked before it?" -> got ['notes.md@v3', 'notes.md@v4', 'spectrum.png@v6'], right ['analyze.py@v3'] at rank 9
+- dev worked-03: "Find the last working tone-finding script." -> got ['notes.md@v2', 'notes.md@v3', 'notes.md@v1'], right ['analyze.py@v3'] at rank 9
+- dev worked-05: "Before the analysis started reporting the wrong peak frequency, which script were we using?" -> got ['notes.md@v3', 'notes.md@v4', 'analyze.py@v4'], right ['analyze.py@v3'] at rank 11
+- test worked-06: "Which band-pass analysis code produced a correct result?" -> got ['spectrum.png@v2', 'spectrum.png@v5', 'spectrum.png@v4'], right ['analyze.py@v2', 'analyze.py@v3'] at rank 7
+- dev worked-07: "Give me the windowed analysis that still found the tone at 30 Hz." -> got ['notes.md@v3', 'notes.md@v2', 'notes.md@v4'], right ['analyze.py@v3'] at rank 12
+- test worked-08: "The analysis now finds 60 Hz instead of 30 Hz. Which earlier script got it right?" -> got ['notes.md@v3', 'notes.md@v4', 'make_data.py@v2'], right ['analyze.py@v1', 'analyze.py@v2', 'analyze.py@v3'] at rank 20
+- test worked-10: "Which version of the analysis should I restore to get correct results again?" -> got ['spectrum.png@v6', 'spectrum.png@v5', 'notes.md@v3'], right ['analyze.py@v3'] at rank 9
+- dev removed-01: "Did we ever compute a spectrogram? Which script did it?" -> got ['spectrogram.png@v1', 'spectrogram.py@v1', 'notes.md@v3'], right ['spectrogram.py@v1'] at rank 2
+- test removed-02: "Find the time-frequency plot we made earlier." -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['spectrogram.png@v1'] at rank 25
+- dev removed-03: "Which files were deleted during the cleanup?" -> got ['data.h5@v1', 'data.h5@v2', 'spectrum.png@v6'], right ['spectrogram.py@v1', 'spectrogram.png@v1'] at rank 20
+- test removed-04: "We had code that showed whether the tone stays at one frequency over time; where is it?" -> got ['notes.md@v2', 'notes.md@v1', 'spectrogram.py@v1'], right ['spectrogram.py@v1'] at rank 3
+- test removed-06: "What files were removed from the workspace?" -> got ['data.h5@v1', 'data.h5@v2', 'spectrum.png@v6'], right ['spectrogram.py@v1', 'spectrogram.png@v1', 'detrend.py@v1', 'detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'] at rank 17
+- dev removed-07: "Which deleted script computed the dominant frequency band?" -> got ['analyze.py@v5', 'analyze.py@v6', 'analyze.py@v4'], right ['spectrogram.py@v1'] at rank 5
+- dev deadend-01: "What detrending approaches were tried and dropped?" -> got ['detrended.png@v1', 'notes.md@v3', 'detrended.png@v2'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 5
+- test deadend-02: "Which polynomial detrend script did we abandon?" -> got ['detrended.png@v2', 'detrended.png@v1', 'detrend.py@v2'], right ['detrend.py@v2'] at rank 3
+- dev deadend-03: "Show me the linear detrending attempt we gave up on." -> got ['detrended.png@v1', 'detrended.png@v2', 'detrend.py@v2'], right ['detrend.py@v1'] at rank 4
+- test deadend-04: "Which filter setting was tried and then reverted?" -> got ['filter_params.json@v3', 'filter_params.json@v1', 'filter_params.json@v2'], right ['filter_params.json@v2'] at rank 3
+- dev deadend-05: "What tighter band-pass configuration did we abandon?" -> got ['filter_params.json@v1', 'filter_params.json@v2', 'filter_params.json@v3'], right ['filter_params.json@v2'] at rank 2
+- dev deadend-07: "What alternatives to filtering were explored and then abandoned?" -> got ['notes.md@v3', 'notes.md@v2', 'notes.md@v4'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 31
+- dev stale-01: "Which time-series plot is out of date because the recording changed?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['signal_plot.png@v1'] at rank 2
+- test stale-02: "Which spectrum plots were made from the old recording?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v5'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6'] at rank 2
+- dev stale-03: "Which plot of the raw signal was made from the old 1024 Hz data?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'spectrum.png@v7'], right ['signal_plot.png@v1'] at rank 2
+- test stale-04: "Which results are outdated now that the data file changed?" -> got ['notes.md@v3', 'notes.md@v4', 'notes.md@v1'], right ['signal_plot.png@v1', 'spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6', 'data.h5@v1'] at rank 4
+- dev stale-05: "Which data file is outdated since the data script changed?" -> got ['data.h5@v2', 'data.h5@v1', 'signal_plot.png@v2'], right ['data.h5@v1'] at rank 2
+- test stale-06: "Find the last spectrum computed from the old recording." -> got ['notes.md@v2', 'notes.md@v4', 'spectrum.png@v7'], right ['spectrum.png@v6'] at rank 10
+- dev stale-07: "Which recording did the original analyses use, now superseded?" -> got ['notes.md@v3', 'notes.md@v4', 'spectrum.png@v7'], right ['data.h5@v1'] at rank 9
+- dev origin-01: "Which script and data produced the latest spectrum plot?" -> got ['spectrum.png@v6', 'spectrum.png@v5', 'spectrum.png@v7'], right ['analyze.py@v6', 'data.h5@v2'] at rank 13
+- test origin-02: "What script made the current time-series plot?" -> got ['signal_plot.png@v1', 'signal_plot.png@v2', 'plot_signal.py@v1'], right ['plot_signal.py@v1'] at rank 3
+- test origin-04: "Which data file was the spectrogram computed from?" -> got ['spectrogram.png@v1', 'spectrum.png@v6', 'spectrum.png@v7'], right ['data.h5@v1'] at rank 6
+- dev origin-05: "Which script generated the current data file?" -> got ['data.h5@v1', 'data.h5@v2', 'signal_plot.png@v2'], right ['make_data.py@v2'] at rank 10
+- test origin-06: "Which code produced the detrended plot?" -> got ['detrended.png@v1', 'detrended.png@v2', 'signal_plot.png@v1'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 8
+- dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v5', 'spectrum.png@v3', 'spectrum.png@v6'], right ['analyze.py@v6'] at rank 14
+
+## dense + provenance PageRank (Ives et al.)
+
+- dev current-01: "Which script computes the spectrum of the recording?" -> got ['spectrum.png@v7', 'notes.md@v4', 'notes.md@v3'], right ['analyze.py@v6'] at rank 14
+- test current-02: "Show me the current analysis script that finds the tone frequency." -> got ['notes.md@v3', 'notes.md@v2', 'notes.md@v1'], right ['analyze.py@v6'] at rank 8
+- dev current-03: "What are the current filter settings for the band-pass?" -> got ['filter_params.json@v1', 'filter_params.json@v2', 'filter_params.json@v3'], right ['filter_params.json@v3'] at rank 3
+- test current-04: "Which script generates the recording data file?" -> got ['data.h5@v1', 'data.h5@v2', 'signal_plot.png@v2'], right ['make_data.py@v2'] at rank 9
+- dev current-05: "Where is the latest spectrum plot?" -> got ['spectrum.png@v3', 'spectrum.png@v6', 'spectrum.png@v2'], right ['spectrum.png@v7'] at rank 5
+- test current-06: "What do the project notes say right now?" -> got ['notes.md@v1', 'data.h5@v1', 'notes.md@v4'], right ['notes.md@v4'] at rank 3
+- test current-08: "What is the data file being analysed at the moment?" -> got ['data.h5@v1', 'spectrum.png@v7', 'spectrum.png@v6'], right ['data.h5@v2'] at rank 10
+- dev current-09: "Which script plots the raw signal?" -> got ['signal_plot.png@v1', 'signal_plot.png@v2', 'plot_signal.py@v1'], right ['plot_signal.py@v1'] at rank 3
+- test current-10: "Give me the most recent analysis script with command-line options." -> got ['spectrum.png@v3', 'notes.md@v3', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 19
+- dev current-11: "Give me the newest data generation script, the one with mains hum." -> got ['data.h5@v1', 'make_data.py@v2', 'notes.md@v4'], right ['make_data.py@v2'] at rank 2
+- dev worked-01: "Which version of the analysis script last recovered the 30 Hz tone correctly?" -> got ['notes.md@v4', 'notes.md@v3', 'notes.md@v2'], right ['analyze.py@v3'] at rank 19
+- test worked-02: "The refactor broke the analysis. Which analysis script worked before it?" -> got ['notes.md@v3', 'data.h5@v1', 'spectrum.png@v6'], right ['analyze.py@v3'] at rank 9
+- dev worked-03: "Find the last working tone-finding script." -> got ['notes.md@v2', 'notes.md@v3', 'notes.md@v1'], right ['analyze.py@v3'] at rank 13
+- dev worked-05: "Before the analysis started reporting the wrong peak frequency, which script were we using?" -> got ['notes.md@v3', 'analyze.py@v3', 'analyze.py@v4'], right ['analyze.py@v3'] at rank 2
+- test worked-06: "Which band-pass analysis code produced a correct result?" -> got ['spectrum.png@v2', 'spectrum.png@v5', 'spectrum.png@v4'], right ['analyze.py@v2', 'analyze.py@v3'] at rank 13
+- dev worked-07: "Give me the windowed analysis that still found the tone at 30 Hz." -> got ['notes.md@v2', 'notes.md@v4', 'notes.md@v3'], right ['analyze.py@v3'] at rank 18
+- test worked-08: "The analysis now finds 60 Hz instead of 30 Hz. Which earlier script got it right?" -> got ['notes.md@v4', 'notes.md@v3', 'notes.md@v2'], right ['analyze.py@v1', 'analyze.py@v2', 'analyze.py@v3'] at rank 11
+- dev worked-09: "Which spectrum image shows the correct peak, from before things broke?" -> got ['spectrum.png@v6', 'spectrum.png@v5', 'spectrum.png@v3'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5'] at rank 2
+- test worked-10: "Which version of the analysis should I restore to get correct results again?" -> got ['spectrum.png@v5', 'notes.md@v3', 'spectrum.png@v7'], right ['analyze.py@v3'] at rank 11
+- dev removed-01: "Did we ever compute a spectrogram? Which script did it?" -> got ['spectrogram.png@v1', 'spectrum.png@v3', 'notes.md@v3'], right ['spectrogram.py@v1'] at rank 4
+- test removed-02: "Find the time-frequency plot we made earlier." -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'plot_signal.py@v1'], right ['spectrogram.png@v1'] at rank 26
+- dev removed-03: "Which files were deleted during the cleanup?" -> got ['data.h5@v1', 'data.h5@v2', 'spectrum.png@v6'], right ['spectrogram.py@v1', 'spectrogram.png@v1'] at rank 18
+- test removed-04: "We had code that showed whether the tone stays at one frequency over time; where is it?" -> got ['notes.md@v2', 'spectrogram.py@v1', 'notes.md@v1'], right ['spectrogram.py@v1'] at rank 2
+- test removed-06: "What files were removed from the workspace?" -> got ['data.h5@v1', 'data.h5@v2', 'spectrum.png@v6'], right ['spectrogram.py@v1', 'spectrogram.png@v1', 'detrend.py@v1', 'detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'] at rank 7
+- dev removed-07: "Which deleted script computed the dominant frequency band?" -> got ['analyze.py@v6', 'notes.md@v3', 'notes.md@v2'], right ['spectrogram.py@v1'] at rank 8
+- dev deadend-01: "What detrending approaches were tried and dropped?" -> got ['detrended.png@v1', 'notes.md@v3', 'detrended.png@v2'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 6
+- test deadend-02: "Which polynomial detrend script did we abandon?" -> got ['detrended.png@v2', 'detrended.png@v1', 'detrend.py@v2'], right ['detrend.py@v2'] at rank 3
+- dev deadend-03: "Show me the linear detrending attempt we gave up on." -> got ['detrended.png@v1', 'detrended.png@v2', 'detrend.py@v2'], right ['detrend.py@v1'] at rank 4
+- test deadend-04: "Which filter setting was tried and then reverted?" -> got ['filter_params.json@v3', 'filter_params.json@v2', 'filter_params.json@v1'], right ['filter_params.json@v2'] at rank 2
+- dev deadend-07: "What alternatives to filtering were explored and then abandoned?" -> got ['filter_params.json@v3', 'notes.md@v3', 'notes.md@v2'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 6
+- dev stale-01: "Which time-series plot is out of date because the recording changed?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'data.h5@v1'], right ['signal_plot.png@v1'] at rank 2
+- test stale-02: "Which spectrum plots were made from the old recording?" -> got ['spectrum.png@v7', 'spectrum.png@v6', 'spectrum.png@v5'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6'] at rank 2
+- dev stale-03: "Which plot of the raw signal was made from the old 1024 Hz data?" -> got ['signal_plot.png@v2', 'signal_plot.png@v1', 'spectrum.png@v7'], right ['signal_plot.png@v1'] at rank 2
+- test stale-06: "Find the last spectrum computed from the old recording." -> got ['spectrum.png@v7', 'spectrum.png@v5', 'notes.md@v4'], right ['spectrum.png@v6'] at rank 8
+- dev stale-07: "Which recording did the original analyses use, now superseded?" -> got ['notes.md@v4', 'data.h5@v1', 'notes.md@v3'], right ['data.h5@v1'] at rank 2
+- dev origin-01: "Which script and data produced the latest spectrum plot?" -> got ['spectrum.png@v3', 'spectrum.png@v6', 'spectrum.png@v5'], right ['analyze.py@v6', 'data.h5@v2'] at rank 16
+- test origin-02: "What script made the current time-series plot?" -> got ['signal_plot.png@v1', 'signal_plot.png@v2', 'plot_signal.py@v1'], right ['plot_signal.py@v1'] at rank 3
+- test origin-04: "Which data file was the spectrogram computed from?" -> got ['spectrogram.png@v1', 'data.h5@v1', 'spectrum.png@v7'], right ['data.h5@v1'] at rank 2
+- dev origin-05: "Which script generated the current data file?" -> got ['data.h5@v1', 'data.h5@v2', 'signal_plot.png@v2'], right ['make_data.py@v2'] at rank 21
+- test origin-06: "Which code produced the detrended plot?" -> got ['detrended.png@v1', 'detrended.png@v2', 'data.h5@v1'], right ['detrend.py@v1', 'detrend.py@v2'] at rank 17
+- dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v3', 'spectrum.png@v6', 'spectrum.png@v5'], right ['analyze.py@v6'] at rank 19
+
+## update-and-delete memory (Mem0)
+
+- dev current-01: "Which script computes the spectrum of the recording?" -> got ['notes.md@v4', 'spectrum.png@v7', 'analyze.py@v6'], right ['analyze.py@v6'] at rank 3
+- test current-02: "Show me the current analysis script that finds the tone frequency." -> got ['notes.md@v4', 'analyze.py@v6', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 2
+- test current-04: "Which script generates the recording data file?" -> got ['data.h5@v2', 'notes.md@v4', 'signal_plot.png@v2'], right ['make_data.py@v2'] at rank 5
+- test current-08: "What is the data file being analysed at the moment?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['data.h5@v2'] at rank 4
+- dev current-09: "Which script plots the raw signal?" -> got ['signal_plot.png@v2', 'plot_signal.py@v1', 'spectrum.png@v7'], right ['plot_signal.py@v1'] at rank 2
+- test current-10: "Give me the most recent analysis script with command-line options." -> got ['spectrum.png@v7', 'notes.md@v4', 'analyze.py@v6'], right ['analyze.py@v6'] at rank 3
+- dev worked-01: "Which version of the analysis script last recovered the 30 Hz tone correctly?" -> got ['notes.md@v4', 'analyze.py@v6', 'spectrum.png@v7'], right ['analyze.py@v3'] at rank None
+- test worked-02: "The refactor broke the analysis. Which analysis script worked before it?" -> got ['notes.md@v4', 'spectrum.png@v7', 'analyze.py@v6'], right ['analyze.py@v3'] at rank None
+- dev worked-03: "Find the last working tone-finding script." -> got ['notes.md@v4', 'analyze.py@v6', 'make_data.py@v2'], right ['analyze.py@v3'] at rank None
+- test worked-04: "Which spectrum plot comes from the last analysis that gave the right peak?" -> got ['spectrum.png@v7', 'analyze.py@v6', 'signal_plot.png@v2'], right ['spectrum.png@v5'] at rank None
+- dev worked-05: "Before the analysis started reporting the wrong peak frequency, which script were we using?" -> got ['notes.md@v4', 'analyze.py@v6', 'spectrum.png@v7'], right ['analyze.py@v3'] at rank None
+- test worked-06: "Which band-pass analysis code produced a correct result?" -> got ['analyze.py@v6', 'notes.md@v4', 'spectrum.png@v7'], right ['analyze.py@v2', 'analyze.py@v3'] at rank None
+- dev worked-07: "Give me the windowed analysis that still found the tone at 30 Hz." -> got ['notes.md@v4', 'analyze.py@v6', 'make_data.py@v2'], right ['analyze.py@v3'] at rank None
+- test worked-08: "The analysis now finds 60 Hz instead of 30 Hz. Which earlier script got it right?" -> got ['notes.md@v4', 'make_data.py@v2', 'analyze.py@v6'], right ['analyze.py@v1', 'analyze.py@v2', 'analyze.py@v3'] at rank None
+- dev worked-09: "Which spectrum image shows the correct peak, from before things broke?" -> got ['spectrum.png@v7', 'signal_plot.png@v2', 'analyze.py@v6'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5'] at rank None
+- test worked-10: "Which version of the analysis should I restore to get correct results again?" -> got ['spectrum.png@v7', 'notes.md@v4', 'analyze.py@v6'], right ['analyze.py@v3'] at rank None
+- dev removed-01: "Did we ever compute a spectrogram? Which script did it?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['spectrogram.py@v1'] at rank None
+- test removed-02: "Find the time-frequency plot we made earlier." -> got ['signal_plot.png@v2', 'plot_signal.py@v1', 'analyze.py@v6'], right ['spectrogram.png@v1'] at rank None
+- dev removed-03: "Which files were deleted during the cleanup?" -> got ['data.h5@v2', 'spectrum.png@v7', 'notes.md@v4'], right ['spectrogram.py@v1', 'spectrogram.png@v1'] at rank None
+- test removed-04: "We had code that showed whether the tone stays at one frequency over time; where is it?" -> got ['notes.md@v4', 'analyze.py@v6', 'make_data.py@v2'], right ['spectrogram.py@v1'] at rank None
+- dev removed-05: "Recover the spectrogram image that was removed." -> got ['spectrum.png@v7', 'signal_plot.png@v2', 'notes.md@v4'], right ['spectrogram.png@v1'] at rank None
+- test removed-06: "What files were removed from the workspace?" -> got ['data.h5@v2', 'spectrum.png@v7', 'notes.md@v4'], right ['spectrogram.py@v1', 'spectrogram.png@v1', 'detrend.py@v1', 'detrend.py@v2', 'detrended.png@v1', 'detrended.png@v2'] at rank None
+- dev removed-07: "Which deleted script computed the dominant frequency band?" -> got ['analyze.py@v6', 'notes.md@v4', 'spectrum.png@v7'], right ['spectrogram.py@v1'] at rank None
+- dev deadend-01: "What detrending approaches were tried and dropped?" -> got ['notes.md@v4', 'spectrum.png@v7', 'filter_params.json@v3'], right ['detrend.py@v1', 'detrend.py@v2'] at rank None
+- test deadend-02: "Which polynomial detrend script did we abandon?" -> got ['notes.md@v4', 'plot_signal.py@v1', 'signal_plot.png@v2'], right ['detrend.py@v2'] at rank None
+- dev deadend-03: "Show me the linear detrending attempt we gave up on." -> got ['plot_signal.py@v1', 'signal_plot.png@v2', 'spectrum.png@v7'], right ['detrend.py@v1'] at rank None
+- test deadend-04: "Which filter setting was tried and then reverted?" -> got ['filter_params.json@v3', 'notes.md@v4', 'analyze.py@v6'], right ['filter_params.json@v2'] at rank None
+- dev deadend-05: "What tighter band-pass configuration did we abandon?" -> got ['filter_params.json@v3', 'notes.md@v4', 'analyze.py@v6'], right ['filter_params.json@v2'] at rank None
+- test deadend-06: "Which plot came from the detrending experiment we dropped?" -> got ['spectrum.png@v7', 'signal_plot.png@v2', 'plot_signal.py@v1'], right ['detrended.png@v1', 'detrended.png@v2'] at rank None
+- dev deadend-07: "What alternatives to filtering were explored and then abandoned?" -> got ['filter_params.json@v3', 'notes.md@v4', 'spectrum.png@v7'], right ['detrend.py@v1', 'detrend.py@v2'] at rank None
+- dev stale-01: "Which time-series plot is out of date because the recording changed?" -> got ['signal_plot.png@v2', 'plot_signal.py@v1', 'notes.md@v4'], right ['signal_plot.png@v1'] at rank None
+- test stale-02: "Which spectrum plots were made from the old recording?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6'] at rank None
+- dev stale-03: "Which plot of the raw signal was made from the old 1024 Hz data?" -> got ['signal_plot.png@v2', 'notes.md@v4', 'spectrum.png@v7'], right ['signal_plot.png@v1'] at rank None
+- test stale-04: "Which results are outdated now that the data file changed?" -> got ['notes.md@v4', 'data.h5@v2', 'signal_plot.png@v2'], right ['signal_plot.png@v1', 'spectrum.png@v1', 'spectrum.png@v2', 'spectrum.png@v3', 'spectrum.png@v4', 'spectrum.png@v5', 'spectrum.png@v6', 'data.h5@v1'] at rank None
+- dev stale-05: "Which data file is outdated since the data script changed?" -> got ['data.h5@v2', 'signal_plot.png@v2', 'notes.md@v4'], right ['data.h5@v1'] at rank None
+- test stale-06: "Find the last spectrum computed from the old recording." -> got ['spectrum.png@v7', 'notes.md@v4', 'analyze.py@v6'], right ['spectrum.png@v6'] at rank None
+- dev stale-07: "Which recording did the original analyses use, now superseded?" -> got ['notes.md@v4', 'spectrum.png@v7', 'signal_plot.png@v2'], right ['data.h5@v1'] at rank None
+- dev origin-01: "Which script and data produced the latest spectrum plot?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['analyze.py@v6', 'data.h5@v2'] at rank 4
+- test origin-02: "What script made the current time-series plot?" -> got ['signal_plot.png@v2', 'plot_signal.py@v1', 'spectrum.png@v7'], right ['plot_signal.py@v1'] at rank 2
+- test origin-04: "Which data file was the spectrogram computed from?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['data.h5@v1'] at rank None
+- dev origin-05: "Which script generated the current data file?" -> got ['data.h5@v2', 'signal_plot.png@v2', 'notes.md@v4'], right ['make_data.py@v2'] at rank 6
+- test origin-06: "Which code produced the detrended plot?" -> got ['signal_plot.png@v2', 'plot_signal.py@v1', 'spectrum.png@v7'], right ['detrend.py@v1', 'detrend.py@v2'] at rank None
+- dev origin-07: "Which analysis script produced the current spectrum image?" -> got ['spectrum.png@v7', 'notes.md@v4', 'signal_plot.png@v2'], right ['analyze.py@v6'] at rank 4
+
 ## Parse (similarity + lineage)
 
 - test current-02 (read as: current): "Show me the current analysis script that finds the tone frequency." -> got ['notes.md@v4', 'analyze.py@v6', 'spectrum.png@v7'], right ['analyze.py@v6'] at rank 2
