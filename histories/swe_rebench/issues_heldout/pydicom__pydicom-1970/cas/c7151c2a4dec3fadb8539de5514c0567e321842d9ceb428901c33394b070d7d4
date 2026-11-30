@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Test script to reproduce the encapsulate_extended issue."""
+
+import struct
+from pydicom.encaps import encapsulate, encapsulate_extended
+
+
+def test_issue_reproduction():
+    """Reproduce the issue described in the bug report."""
+    print("=== Issue Reproduction ===")
+    
+    # Create frames with odd lengths that will be padded
+    frames = [bytes([1]), bytes([2]), bytes([3])]
+    print(f"Original frames lengths: {[len(f) for f in frames]}")
+    
+    # Get extended encapsulation results
+    eot_encapsulated, eot, eot_lengths = encapsulate_extended(frames)
+    eot_positions = struct.unpack(f'<{len(frames)}Q', eot)
+    eot_lens = struct.unpack(f'<{len(frames)}Q', eot_lengths)
+    print(f"EOT positions: {eot_positions}")
+    print(f"EOT lengths: {eot_lens}")
+    
+    # Get basic encapsulation results  
+    bot_encapsulated = encapsulate(frames)
+    # Extract BOT positions (skip 8-byte preamble, then 4 bytes per position)
+    bot_positions = struct.unpack(f'<{len(frames)}L', bot_encapsulated[8: 8 + 4 * len(frames)])
+    print(f"BOT positions: {bot_positions}")
+    
+    print("\n=== Analysis ===")
+    print("Issue: EOT positions and lengths don't match BOT positions")
+    print("Expected: EOT positions should equal BOT positions") 
+    print("Expected: EOT lengths should reflect padded frame sizes")
+    
+    # Show what the padded lengths should be
+    expected_padded_lengths = []
+    expected_positions = [0]
+    current_pos = 0
+    
+    for frame in frames:
+        # Each frame gets padded to even length, plus 8 bytes for item header
+        padded_len = len(frame) if len(frame) % 2 == 0 else len(frame) + 1
+        expected_padded_lengths.append(padded_len)
+        current_pos += padded_len + 8  # 8 bytes for item header
+        if len(expected_positions) < len(frames):
+            expected_positions.append(current_pos)
+            
+    print(f"Expected padded lengths: {expected_padded_lengths}")
+    print(f"Expected positions: {expected_positions}")
+    
+    # Test assertion - this should pass after fix
+    print("\n=== Test Results ===")
+    positions_match = list(eot_positions) == expected_positions
+    lengths_match = list(eot_lens) == expected_padded_lengths
+    bot_eot_match = list(eot_positions) == list(bot_positions)
+    
+    print(f"EOT positions match expected: {positions_match}")
+    print(f"EOT lengths match expected: {lengths_match}")  
+    print(f"EOT positions match BOT positions: {bot_eot_match}")
+    
+    if not positions_match or not lengths_match or not bot_eot_match:
+        print("❌ BUG CONFIRMED: encapsulate_extended does not account for padding")
+        return False
+    else:
+        print("✅ FIXED: encapsulate_extended correctly accounts for padding")
+        return True
+
+
+def test_edge_cases():
+    """Test various edge cases."""
+    print("\n=== Edge Case Tests ===")
+    
+    # Test case 1: Even length frames (no padding needed)
+    print("\n1. Even length frames:")
+    even_frames = [bytes([1, 2]), bytes([3, 4]), bytes([5, 6])]
+    eot_encap, eot, eot_lengths = encapsulate_extended(even_frames)
+    eot_pos = struct.unpack(f'<{len(even_frames)}Q', eot)
+    eot_len = struct.unpack(f'<{len(even_frames)}Q', eot_lengths)
+    
+    bot_encap = encapsulate(even_frames)
+    bot_pos = struct.unpack(f'<{len(even_frames)}L', bot_encap[8: 8 + 4 * len(even_frames)])
+    
+    print(f"  EOT positions: {eot_pos}")
+    print(f"  BOT positions: {bot_pos}")
+    print(f"  EOT lengths: {eot_len}")
+    print(f"  Original lengths: {[len(f) for f in even_frames]}")
+    print(f"  Match: {list(eot_pos) == list(bot_pos) and list(eot_len) == [len(f) for f in even_frames]}")
+    
+    # Test case 2: Mixed even/odd frames
+    print("\n2. Mixed even/odd frames:")  
+    mixed_frames = [bytes([1]), bytes([2, 3]), bytes([4, 5, 6])]
+    eot_encap, eot, eot_lengths = encapsulate_extended(mixed_frames)
+    eot_pos = struct.unpack(f'<{len(mixed_frames)}Q', eot)
+    eot_len = struct.unpack(f'<{len(mixed_frames)}Q', eot_lengths)
+    
+    bot_encap = encapsulate(mixed_frames)
+    bot_pos = struct.unpack(f'<{len(mixed_frames)}L', bot_encap[8: 8 + 4 * len(mixed_frames)])
+    
+    print(f"  Frame lengths: {[len(f) for f in mixed_frames]}")
+    print(f"  EOT positions: {eot_pos}")
+    print(f"  BOT positions: {bot_pos}")
+    print(f"  EOT lengths: {eot_len}")
+    
+    # Calculate expected
+    expected_lengths = []
+    expected_positions = [0]
+    pos = 0
+    for frame in mixed_frames:
+        padded_len = len(frame) if len(frame) % 2 == 0 else len(frame) + 1
+        expected_lengths.append(padded_len)
+        pos += padded_len + 8
+        if len(expected_positions) < len(mixed_frames):
+            expected_positions.append(pos)
+            
+    print(f"  Expected lengths: {expected_lengths}")
+    print(f"  Expected positions: {expected_positions}")
+    print(f"  EOT matches expected: {list(eot_pos) == expected_positions and list(eot_len) == expected_lengths}")
+    print(f"  EOT matches BOT: {list(eot_pos) == list(bot_pos)}")
+
+
+if __name__ == "__main__":
+    success = test_issue_reproduction()
+    test_edge_cases()
+    
+    if not success:
+        exit(1)

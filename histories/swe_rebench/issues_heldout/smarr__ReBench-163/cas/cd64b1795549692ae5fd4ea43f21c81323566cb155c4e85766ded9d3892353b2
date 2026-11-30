@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Test script to verify the fix works correctly."""
+
+import tempfile
+import os
+from unittest.mock import patch
+from rebench.environment import determine_source_details, _source, _source_location
+from rebench.persistence import DataStore
+from rebench.ui import TestDummyUI, UIError
+
+def test_should_fail_when_source_info_missing():
+    """Test that ReBench NOW FAILS when source info is missing and reporting to ReBenchDB."""
+    
+    print("=== Testing Fixed Behavior (Should FAIL when source info missing) ===")
+    
+    # Clear cached source details
+    global _source, _source_location
+    _source = None
+    _source_location = None
+    
+    # Mock all git commands to fail
+    def mock_exec_always_fail(cmd):
+        return None
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_always_fail):
+        # Get source details (should be all None)
+        source_details = determine_source_details()
+        print("Source details (all None):")
+        for key, value in source_details.items():
+            print(f"  {key}: {value}")
+        
+        # Try to create a DataStore and get persistence - should NOW fail
+        try:
+            ui = TestDummyUI()
+            data_store = DataStore(ui)
+            
+            # Create a mock configurator that uses ReBenchDB
+            class MockOptions:
+                def __init__(self):
+                    self.use_data_reporting = True
+                    self.db_server = "http://localhost:33333"
+                    self.send_to_rebench_db = True
+                    self.experiment_name = "test-exp"
+                    self.branch = None
+                    self.verbose = False
+                    self.debug = False
+            
+            class MockConfigurator:
+                def __init__(self):
+                    self.use_rebench_db = True
+                    self.rebench_db = {
+                        'db_url': 'http://localhost:33333',
+                        'send_to_rebench_db': True,
+                        'project_name': 'test-project'
+                    }
+                    self.options = MockOptions()
+                    self.discard_old_data = False
+                    self.artifact_review = False
+                
+                def get_rebench_db_connector(self):
+                    from rebench.rebenchdb import ReBenchDB
+                    return ReBenchDB(
+                        self.rebench_db['db_url'], 
+                        self.rebench_db['project_name'],
+                        self.options.experiment_name, 
+                        ui)
+            
+            configurator = MockConfigurator()
+            
+            # This should NOW fail
+            persistence = data_store.get("/tmp/test.data", configurator)
+            print("✗ DataStore.get() succeeded (this is WRONG - should have failed!)")
+            return False
+            
+        except UIError as e:
+            print(f"✓ DataStore.get() correctly failed with UIError: {e.message}")
+            return True
+        except Exception as e:
+            print(f"? DataStore.get() failed with unexpected error: {e}")
+            return False
+
+def test_should_work_with_source_location_override():
+    """Test that ReBench works when source location is provided."""
+    
+    print("\n=== Testing Fixed Behavior (Should WORK with source location override) ===")
+    
+    # Clear cached source details
+    global _source, _source_location
+    _source = None
+    _source_location = None
+    
+    # Mock all git commands to fail (simulate not in git repo)
+    def mock_exec_always_fail(cmd):
+        return None
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_always_fail):
+        # Get source details (should be all None)
+        source_details = determine_source_details()
+        print("Source details without override (all None):")
+        for key, value in source_details.items():
+            print(f"  {key}: {value}")
+        
+        # Try to create a DataStore and get persistence with source location override
+        try:
+            ui = TestDummyUI()
+            data_store = DataStore(ui)
+            
+            # Create a mock configurator that uses ReBenchDB WITH source location
+            class MockOptions:
+                def __init__(self):
+                    self.use_data_reporting = True
+                    self.db_server = "http://localhost:33333"
+                    self.send_to_rebench_db = True
+                    self.experiment_name = "test-exp"
+                    self.branch = None
+                    self.verbose = False
+                    self.debug = False
+            
+            class MockConfigurator:
+                def __init__(self):
+                    self.use_rebench_db = True
+                    self.rebench_db = {
+                        'db_url': 'http://localhost:33333',
+                        'send_to_rebench_db': True,
+                        'project_name': 'test-project',
+                        'source_location': '/some/fake/path'  # This should prevent failure
+                    }
+                    self.options = MockOptions()
+                    self.discard_old_data = False
+                    self.artifact_review = False
+                
+                def get_rebench_db_connector(self):
+                    from rebench.rebenchdb import ReBenchDB
+                    return ReBenchDB(
+                        self.rebench_db['db_url'], 
+                        self.rebench_db['project_name'],
+                        self.options.experiment_name, 
+                        ui)
+            
+            configurator = MockConfigurator()
+            
+            # This should work because we provided source location
+            persistence = data_store.get("/tmp/test.data", configurator)
+            print("✓ DataStore.get() succeeded with source location override")
+            return True
+            
+        except UIError as e:
+            print(f"✗ DataStore.get() failed with UIError (unexpected): {e.message}")
+            return False
+        except Exception as e:
+            print(f"? DataStore.get() failed with unexpected error: {e}")
+            return False
+
+def test_source_location_functionality():
+    """Test that source location functionality works."""
+    
+    print("\n=== Testing Source Location Functionality ===")
+    
+    # Clear cached source details
+    global _source, _source_location
+    _source = None
+    _source_location = None
+    
+    # Test that determine_source_details accepts source_location parameter
+    try:
+        # Call with source location
+        result1 = determine_source_details("/some/path")
+        print(f"determine_source_details('/some/path') returned: {result1}")
+        
+        # Call without source location
+        result2 = determine_source_details()
+        print(f"determine_source_details() returned: {result2}")
+        
+        print("✓ Source location parameter handling works")
+        return True
+    except Exception as e:
+        print(f"✗ Source location parameter handling failed: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Testing the fix implementation...")
+    
+    # Test 1: Should now fail when source info missing
+    test1_passed = test_should_fail_when_source_info_missing()
+    
+    # Test 2: Should work with source location override
+    test2_passed = test_should_work_with_source_location_override()
+    
+    # Test 3: Source location functionality
+    test3_passed = test_source_location_functionality()
+    
+    print(f"\n=== Summary ===")
+    print(f"Test 1 (should fail without source info): {'PASSED' if test1_passed else 'FAILED'}")
+    print(f"Test 2 (should work with source location): {'PASSED' if test2_passed else 'FAILED'}")
+    print(f"Test 3 (source location functionality): {'PASSED' if test3_passed else 'FAILED'}")
+    
+    all_passed = test1_passed and test2_passed and test3_passed
+    print(f"Overall: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")

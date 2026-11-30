@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Explore scenarios that produce significance < 1.
+"""
+
+import numpy as np
+from scipy.stats import chi2
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def create_sum_of_squared_residuals(data_points):
+    """Create objective function for sum of squared residuals."""
+    def f(x):
+        return np.sum((x[0] - np.array(data_points))**2)
+    
+    def grad(x):
+        n = len(data_points)
+        sum_data = np.sum(data_points)
+        return np.array([2 * (n * x[0] - sum_data)])
+    
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def scenario_where_significance_less_than_one():
+    """Find a scenario where significance < 1."""
+    print("=== Finding scenario with significance < 1 ===")
+    
+    # Idea: training data favors one parameter, validation data strongly favors another
+    # such that the training optimum becomes significantly worse when evaluated on combined data
+    
+    # Training data strongly favors parameter = 0
+    training_data = [0.0, 0.0, 0.0, 0.0, 0.0]  # 5 points at 0
+    # Validation data strongly favors parameter = 10  
+    validation_data = [10.0, 10.0, 10.0, 10.0, 10.0]  # 5 points at 10
+    full_data = training_data + validation_data  # Mix that should favor something in middle
+    
+    lb = np.array([-5.0])
+    ub = np.array([15.0])
+    
+    # Training problem - optimum at 0
+    problem_training = pypesto.Problem(
+        create_sum_of_squared_residuals(training_data),
+        lb, ub
+    )
+    
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_train_opt = result_training.optimize_result.get_for_key('x')[0]
+    fval_train_opt = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training data: {training_data}")
+    print(f"Training optimum: {x_train_opt}, fval: {fval_train_opt}")
+    
+    # Full data problem - optimum should be around 5 (middle of 0 and 10)
+    problem_full = pypesto.Problem(
+        create_sum_of_squared_residuals(full_data),
+        lb, ub
+    )
+    
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    x_full_opt = result_full.optimize_result.get_for_key('x')[0]
+    fval_full_opt = result_full.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Full data: {full_data}")
+    print(f"Full data optimum: {x_full_opt}, fval: {fval_full_opt}")
+    
+    # Manual calculation
+    nllh_new = fval_full_opt  # Full data fitted
+    nllh_old = problem_full.objective(x_train_opt)  # Training opt evaluated on full data
+    delta_nllh = nllh_new - nllh_old
+    
+    print(f"Evaluation of training optimum on full data: {nllh_old}")
+    print(f"Delta NLLH: {delta_nllh}")
+    
+    if delta_nllh > 0:
+        significance = chi2.sf(2 * delta_nllh, 1)
+        print(f"Significance: {significance} (should be < 1)")
+        return significance
+    else:
+        print(f"Delta NLLH <= 0, significance will be 1.0")
+        return 1.0
+
+
+def test_perturbed_parameters():
+    """Test significance for perturbed parameters."""
+    print("\n=== Testing perturbed parameters ===")
+    
+    # Simple case: single training point at 0
+    training_data = [0.0]
+    validation_data = [0.0]  # Consistent
+    full_data = training_data + validation_data
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    problem_training = pypesto.Problem(
+        create_sum_of_squared_residuals(training_data),
+        lb, ub
+    )
+    
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_train_opt = result_training.optimize_result.get_for_key('x')[0]
+    
+    problem_full = pypesto.Problem(
+        create_sum_of_squared_residuals(full_data),
+        lb, ub
+    )
+    
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    
+    print(f"Training optimum: {x_train_opt}")
+    
+    # Test various perturbations from optimum
+    perturbations = [0.0, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+    
+    for perturbation in perturbations:
+        # Create result with perturbed parameter instead of true optimum
+        fake_result_training = pypesto.Result()
+        fake_x = np.array([x_train_opt[0] + perturbation])  # Perturb the optimum
+        fake_result_training.optimize_result = pypesto.optimize.OptimizeResult()
+        fake_result_training.optimize_result.append({
+            'x': fake_x,
+            'fval': problem_training.objective(fake_x)
+        })
+        
+        # Calculate significance
+        significance = profile.validation_profile_significance(
+            problem_full,
+            fake_result_training,
+            result_full
+        )
+        
+        print(f"Perturbation: {perturbation:5.1f}, Significance: {significance:.6f}")
+
+
+if __name__ == "__main__":
+    scenario_where_significance_less_than_one()
+    test_perturbed_parameters()

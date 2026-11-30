@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Debug script to reproduce the actual issue"""
+
+from flask import Flask
+from flask.views import MethodView
+import marshmallow as ma
+from flask_smorest import Api, Blueprint
+import json
+import http
+
+
+def main():
+    """Main function to reproduce the actual issue"""
+    print("=== Reproducing the Actual Issue ===")
+    
+    app = Flask(__name__)
+    
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Let's manually execute the problematic code from APISpecMixin._register_responses
+    with app.app_context():
+        print("\n1. Executing the problematic registration code...")
+        
+        # This is copied from _register_responses method
+        for status in http.HTTPStatus:
+            response = {
+                "description": status.phrase,
+                "schema": api.ERROR_SCHEMA,  # This is the problem!
+            }
+            from flask_smorest.spec import DEFAULT_RESPONSE_CONTENT_TYPE
+            from flask_smorest.utils import prepare_response
+            prepare_response(response, api.spec, DEFAULT_RESPONSE_CONTENT_TYPE)
+            api.spec.components.response(status.name, response, lazy=True)
+        
+        print("  -> All HTTP status codes registered with ERROR_SCHEMA")
+        
+        # Now let's see what happens when we resolve the problematic ones
+        problematic_codes = [204, 304]
+        
+        for code in problematic_codes:
+            for status in http.HTTPStatus:
+                if status.value == code:
+                    print(f"\n  Resolving {code} {status.name}...")
+                    
+                    # Force resolution by getting the spec dict
+                    spec_dict = api.spec.to_dict()
+                    responses = spec_dict.get('components', {}).get('responses', {})
+                    
+                    if status.name in responses:
+                        response_def = responses[status.name]
+                        print(f"    Response definition:")
+                        print(json.dumps(response_def, indent=2))
+                        
+                        # Check if it has content (which is wrong for 204/304)
+                        has_content = 'content' in response_def
+                        has_schema = 'schema' in response_def
+                        
+                        if has_content or has_schema:
+                            print(f"    -> PROBLEM: Has content/schema!")
+                            if has_content:
+                                content_type = list(response_def['content'].keys())[0] if response_def.get('content') else 'unknown'
+                                print(f"       Content type: {content_type}")
+                                if response_def['content'].get(content_type, {}).get('schema'):
+                                    schema = response_def['content'][content_type]['schema']
+                                    print(f"       Schema: {schema}")
+                        else:
+                            print(f"    -> Correctly has no content/schema")
+
+
+if __name__ == '__main__':
+    main()

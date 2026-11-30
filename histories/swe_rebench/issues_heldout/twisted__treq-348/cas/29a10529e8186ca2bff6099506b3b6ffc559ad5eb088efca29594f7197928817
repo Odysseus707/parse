@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Better debug of the fix
+"""
+
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.internet.protocol import Protocol
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.testing import StringTransport
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from treq.content import _BodyCollector
+
+
+def test_collector_exception_behavior():
+    """Test collector exception behavior properly."""
+    print("Testing collector exception behavior...")
+    
+    # Create a finished deferred and add errback to catch unhandled errors
+    finished = Deferred()
+    
+    def handle_success(result):
+        print(f"SUCCESS: {result}")
+        return result
+        
+    def handle_error(failure):
+        print(f"DEFERRED ERROR (expected): {failure.getErrorMessage()}")
+        return failure  # Re-raise for testing purposes
+    
+    finished.addCallbacks(handle_success, handle_error)
+    
+    # Create a failing collector that fails on the second call
+    call_count = 0
+    def failing_collector(data):
+        nonlocal call_count
+        call_count += 1
+        print(f"Collector called #{call_count} with: {data}")
+        if call_count == 2:
+            print("Collector raising exception!")
+            raise RuntimeError("Collector intentionally failing")
+        print("Collector succeeded")
+        return len(data)
+    
+    # Create BodyCollector
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Create transport and connect
+    transport = StringTransport()
+    collector.makeConnection(transport)
+    
+    print(f"Initial transport disconnecting: {transport.disconnecting}")
+    
+    # Send first chunk - should work
+    print("\n--- Sending chunk 1 ---")
+    collector.dataReceived(b'chunk1')
+    print(f"After chunk 1 - transport disconnecting: {transport.disconnecting}")
+    print(f"After chunk 1 - deferred called: {finished.called}")
+    
+    # Send second chunk - should fail and close transport
+    print("\n--- Sending chunk 2 ---")
+    collector.dataReceived(b'chunk2')  # This should trigger the exception
+    print(f"After chunk 2 - transport disconnecting: {transport.disconnecting}")
+    print(f"After chunk 2 - deferred called: {finished.called}")
+    
+    # Send third chunk - should be ignored (no exception propagation)
+    print("\n--- Sending chunk 3 ---")
+    try:
+        collector.dataReceived(b'chunk3')
+        print("Chunk 3 processed without exception (GOOD - means exception was caught)")
+    except Exception as e:
+        print(f"ERROR: Chunk 3 caused exception to escape: {e}")
+    
+    print(f"Final transport disconnecting: {transport.disconnecting}")
+    print(f"Final deferred called: {finished.called}")
+
+    # Simulate connection lost - should be ignored since we already errored
+    print("\n--- Simulating connectionLost ---")
+    try:
+        collector.connectionLost(Failure(ResponseDone()))
+        print("connectionLost handled without error")
+    except Exception as e:
+        print(f"ERROR in connectionLost: {e}")
+
+    print(f"After connectionLost - deferred called: {finished.called}")
+
+
+if __name__ == "__main__":
+    test_collector_exception_behavior()

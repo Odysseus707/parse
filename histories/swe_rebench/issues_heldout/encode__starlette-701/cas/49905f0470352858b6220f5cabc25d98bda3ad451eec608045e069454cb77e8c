@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Router, replace_params, URLPath, NoMatchFound
+
+# Test what happens if we don't strip the path parameter
+ok = PlainTextResponse("OK")
+inner_mount = Mount('/users', ok, name='users')
+outer_mount = Mount('/stuff', app=Router(routes=[inner_mount]))
+
+print("=== Current (buggy) behavior ===")
+# Simulate current behavior
+path_params = {'path': '/a'}
+print(f"Original path_params: {path_params}")
+path_params["path"] = ""  # BUGGY LINE 339
+path, remaining_params = replace_params(
+    outer_mount.path_format, outer_mount.param_convertors, path_params
+)
+print(f"After setting path='' and replace_params: path='{path}', remaining_params={remaining_params}")
+
+print("\n=== Proposed fix behavior ===")
+# Reset for proposed fix
+path_params = {'path': '/a'}
+print(f"Original path_params: {path_params}")
+# DON'T set path_params["path"] = ""
+# Instead, pass original params to replace_params but save the path for later
+saved_path = path_params.get("path", "")
+temp_params = path_params.copy()
+temp_params["path"] = ""  # Only for generating mount prefix
+path, remaining_params = replace_params(
+    outer_mount.path_format, outer_mount.param_convertors, temp_params
+)
+# Restore original path parameter for children
+remaining_params["path"] = saved_path
+print(f"Proposed approach:")
+print(f"  Mount prefix path: '{path}'")
+print(f"  Remaining params for children: {remaining_params}")
+
+print("\n=== Test with actual delegation ===")
+# Test what happens when we call inner mount with restored path
+try:
+    result = inner_mount.url_path_for('users', **remaining_params)
+    print(f"Inner mount succeeds with restored path: {result}")
+except Exception as e:
+    print(f"Inner mount still fails: {type(e).__name__}: {e}")
+
+print("\n=== Alternative: pass original params unchanged ===")
+path_params = {'path': '/a'}
+print(f"Original path_params: {path_params}")
+# Generate mount prefix separately
+path, _ = replace_params(
+    outer_mount.path_format, outer_mount.param_convertors, {"path": ""}
+)
+print(f"Mount prefix: '{path}'")
+print(f"Passing original params to child: {path_params}")
+try:
+    result = inner_mount.url_path_for('users', **path_params)
+    print(f"Inner mount succeeds with original params: {result}")
+except Exception as e:
+    print(f"Inner mount fails with original params: {type(e).__name__}: {e}")

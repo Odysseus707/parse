@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+Regression test for IFDRational handling in EXIF serialization.
+
+This test ensures that the fix for the TypeError when serializing
+EXIF data containing IFDRational values in BYTE-type tags works correctly.
+
+Issue: https://github.com/python-pillow/Pillow/issues/XXXX
+"""
+
+import pytest
+from PIL import Image, ImageOps, TiffImagePlugin
+
+
+def test_exif_transpose_with_gps_ifdrational():
+    """Test that exif_transpose works with GPS IFDRational values."""
+    # Create test image
+    img = Image.new('RGB', (100, 100), color='red')
+    
+    # Create EXIF with GPSInfo containing IFDRational values
+    exif_dict = img.getexif()
+    exif_dict[0x0112] = 6  # Orientation - triggers exif_transpose
+    
+    # GPSInfo with IFDRational values (this previously failed)
+    gps_info = {}
+    gps_info[5] = TiffImagePlugin.IFDRational(2.2)  # GPSAltitudeRef (BYTE type)
+    gps_info[6] = TiffImagePlugin.IFDRational(0.0)  # GPSAltitude (RATIONAL type)
+    exif_dict[0x8825] = gps_info
+    
+    # This should not raise TypeError anymore
+    exif_bytes = exif_dict.tobytes()
+    img.info["exif"] = exif_bytes
+    
+    # This was the failing call
+    transposed_img = ImageOps.exif_transpose(img)
+    
+    # Verify the operation succeeded
+    assert transposed_img is not None
+    assert transposed_img.size == img.size
+
+
+def test_direct_ifdrational_byte_serialization():
+    """Test direct serialization of IFDRational to BYTE type."""
+    from PIL.TiffImagePlugin import ImageFileDirectory_v2
+    
+    ifd = ImageFileDirectory_v2()
+    # Force tag 5 to be BYTE type (like GPSAltitudeRef)
+    ifd.tagtype[5] = 1  # BYTE
+    ifd[5] = TiffImagePlugin.IFDRational(2.2)
+    
+    # This should not raise TypeError
+    result = ifd.tobytes()
+    assert isinstance(result, bytes)
+    assert len(result) > 0
+
+
+def test_various_ifdrational_byte_values():
+    """Test various IFDRational values in BYTE contexts."""
+    from PIL.TiffImagePlugin import ImageFileDirectory_v2
+    
+    test_values = [
+        TiffImagePlugin.IFDRational(0),
+        TiffImagePlugin.IFDRational(1),
+        TiffImagePlugin.IFDRational(2.2),
+        TiffImagePlugin.IFDRational(255),
+        TiffImagePlugin.IFDRational(255.9),  # Should be clamped
+    ]
+    
+    for ifd_val in test_values:
+        ifd = ImageFileDirectory_v2()
+        ifd.tagtype[5] = 1  # BYTE
+        ifd[5] = ifd_val
+        
+        # Should not raise TypeError
+        result = ifd.tobytes()
+        assert isinstance(result, bytes)
+
+
+if __name__ == "__main__":
+    test_exif_transpose_with_gps_ifdrational()
+    test_direct_ifdrational_byte_serialization()
+    test_various_ifdrational_byte_values()
+    print("All regression tests passed!")

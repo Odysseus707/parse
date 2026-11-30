@@ -1,0 +1,128 @@
+edit r6/stix2/versioning.py
+-     if custom_props:
+        new_obj = new_version(stix_obj, allow_custom=False, **custom_props)
+
+        return new_obj
+
+    else:
+        return stix_obj
++     if custom_props:
+        new_obj = new_version(stix_obj, allow_custom=False, **custom_props)
+
+        return new_obj
+
+    else:
+        return stix_obj
+
+
+def _get_version_attribute(obj, attr_name, default_value=None):
+    """
+    Safely get a version attribute from a STIX object.
+    
+    This function handles objects that may not have versioning fields
+    (like SCOs) by providing appropriate fallbacks.
+    
+    Args:
+        obj: STIX object (dict or _STIXBase instance)
+        attr_name (str): Name of attribute to get ('created', 'modified', etc.)
+        default_value: Value to return if attribute is not found
+        
+    Returns:
+        The attribute value or default_value if not found
+    """
+    try:
+        return obj[attr_name]
+    except (KeyError, TypeError):
+        return default_value
+
+
+def _get_sort_key_for_versioning(obj):
+    """
+    Get a sort key for versioning operations that handles missing fields gracefully.
+    
+    For versionable objects (SDOs), uses 'modified' then 'created'.
+    For non-versionable objects (SCOs), uses a default timestamp.
+    
+    Args:
+        obj: STIX object
+        
+    Returns:
+        A comparable value for sorting (typically a timestamp string or datetime)
+    """
+    # Try 'modified' first (for versioned objects)
+    modified = _get_version_attribute(obj, 'modified')
+    if modified is not None:
+        return modified
+    
+    # Fall back to 'created' (for marking-definitions and others)
+    created = _get_version_attribute(obj, 'created') 
+    if created is not None:
+        return created
+    
+    # For objects with no versioning fields (SCOs), use a default
+    # This ensures they can still be sorted/deduplicated consistently
+    return "1970-01-01T00:00:00.000Z"
+
+
+def sort_objects_by_version(obj_list):
+    """
+    Sort a list of STIX objects by version, handling missing fields gracefully.
+    
+    Objects are sorted by modified timestamp (descending), falling back to
+    created timestamp for objects that don't have modified.
+    
+    Args:
+        obj_list (list): List of STIX objects
+        
+    Returns:
+        list: Sorted list of STIX objects
+    """
+    from stix2.utils import parse_into_datetime
+    
+    def safe_parse_timestamp(timestamp_str):
+        """Parse timestamp safely, returning epoch for invalid values."""
+        if not timestamp_str:
+            return parse_into_datetime("1970-01-01T00:00:00.000Z")
+        try:
+            return parse_into_datetime(timestamp_str)
+        except (ValueError, TypeError):
+            return parse_into_datetime("1970-01-01T00:00:00.000Z")
+    
+    def sort_key(obj):
+        timestamp_str = _get_sort_key_for_versioning(obj)
+        return safe_parse_timestamp(timestamp_str)
+    
+    return sorted(obj_list, key=sort_key, reverse=True)
+
+
+def deduplicate_and_sort(obj_list):
+    """
+    Deduplicate and sort a list of STIX objects by version.
+    
+    This replaces the functionality in utils.deduplicate() but handles
+    objects without versioning fields gracefully.
+    
+    Args:
+        obj_list (list): List of STIX objects
+        
+    Returns:
+        list: Deduplicated and sorted list of STIX objects (most recent first)
+    """
+    # First deduplicate by ID + version key
+    unique_objs = {}
+    
+    for obj in obj_list:
+        obj_id = _get_version_attribute(obj, 'id', '')
+        
+        # Try to get version key (modified timestamp preferred)
+        version_key = _get_sort_key_for_versioning(obj)
+        
+        # Use tuple of (id, version_key) as unique identifier
+        unique_key = (obj_id, version_key)
+        unique_objs[unique_key] = obj
+    
+    # Convert back to list
+    deduplicated = list(unique_objs.values())
+    
+    # Sort by version (most recent first)
+    return sort_objects_by_version(deduplicated)

@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Test enhanced validation interval properties with forced conflicts.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def test_property_1_exact_significance_one():
+    """Test that identical training/validation gives exactly significance 1."""
+    print("=== Testing Enhanced Property 1: Exact significance = 1 ===")
+    
+    lb = np.array([-5, -5])
+    ub = np.array([5, 5])
+    
+    # Create training problem with 2D objective
+    problem_training = pypesto.Problem(
+        multi_dim_objective([1, 2]),
+        lb, ub)
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=2)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    print(f"Training optimum: x={x_opt}")
+    
+    # Create identical full problem
+    problem_full_same = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            multi_dim_objective([1, 2]),  # training
+            multi_dim_objective([1, 2])   # validation (identical)
+        ]),
+        lb, ub)
+    
+    # Test significance
+    significance = profile.validation_profile_significance(
+        problem_full_same, result_training)
+    
+    print(f"Significance (identical data): {significance:.15f}")
+    
+    # Should be exactly 1.0 due to our enhancement
+    assert significance == 1.0, f"Expected exactly 1.0, got {significance}"
+    print("✓ PASS: Identical data gives exact significance = 1.0\n")
+
+
+def test_property_2_numerical_stability():
+    """Test numerical stability and bounds enforcement.""" 
+    print("=== Testing Enhanced Property 2: Numerical stability ===")
+    
+    lb = np.array([-10])
+    ub = np.array([10])
+    
+    # Training data objective (centered at 0)
+    problem_training = pypesto.Problem(
+        simple_quadratic(0),
+        lb, ub)
+    
+    result_training = optimize.minimize(problem_training, n_starts=2)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    print(f"Training optimum: x={x_opt[0]:.6f}")
+    
+    # Test with extreme deviation that should produce very small significance
+    problem_extreme = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            simple_quadratic(0),      # training (centered at 0)
+            simple_quadratic(1000)    # validation (very far away)
+        ]),
+        lb, ub)
+    
+    significance = profile.validation_profile_significance(
+        problem_extreme, result_training)
+    
+    print(f"Extreme deviation significance: {significance:.15f}")
+    
+    # Should be in valid range [0,1] due to clipping
+    assert 0.0 <= significance <= 1.0, f"Significance out of bounds: {significance}"
+    
+    # For very large differences, should approach 0 (but may not reach exactly 0 due to numerical limits)
+    # Our enhancement ensures it stays in bounds
+    print("✓ PASS: Extreme deviation handled with bounds enforcement\n")
+
+
+def test_bounds_enforcement():
+    """Test that returned values are always in [0,1]."""
+    print("=== Testing Bounds Enforcement ===")
+    
+    # Mock test - directly test the bounds enforcement logic
+    from scipy.stats import chi2
+    import numpy as np
+    
+    # Test very large positive difference (should approach 0)
+    large_diff = 1000.0
+    sig_large = chi2.sf(2 * large_diff, 1)
+    print(f"Raw significance for diff=1000: {sig_large:.2e}")
+    
+    # Apply our bounds enforcement
+    sig_clipped = float(np.clip(sig_large, 0.0, 1.0))
+    print(f"Clipped significance: {sig_clipped:.15f}")
+    
+    assert 0.0 <= sig_clipped <= 1.0, "Bounds enforcement failed"
+    print("✓ PASS: Bounds enforcement works correctly\n")
+
+
+def simple_quadratic(center):
+    """Simple 1D quadratic objective."""
+    def fun(x):
+        return (x[0] - center)**2
+    
+    def grad(x):
+        return np.array([2 * (x[0] - center)])
+    
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+def multi_dim_objective(centers):
+    """Multi-dimensional quadratic objective."""
+    def fun(x):
+        return np.sum((x - np.array(centers))**2)
+    
+    def grad(x):
+        return 2 * (x - np.array(centers))
+    
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+def main():
+    """Run enhanced property tests."""
+    print("Running enhanced validation interval property tests...\n")
+    
+    try:
+        test_property_1_exact_significance_one()
+        test_property_2_numerical_stability()
+        test_bounds_enforcement()
+        print("🎉 All enhanced tests passed!")
+    except Exception as e:
+        print(f"❌ Test failed: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue where ReBench doesn't fail when source info can't be obtained
+but reporting to ReBenchDB is enabled.
+"""
+
+import os
+import tempfile
+import shutil
+from rebench.configurator import Configurator, load_config
+from rebench.persistence import DataStore
+from rebench.ui import TestDummyUI
+from rebench.environment import determine_source_details
+
+
+def test_source_info_missing_when_not_in_git_repo():
+    """Test that source info returns None values when not in a git repo."""
+    print("=== Testing source info when not in git repo ===")
+    
+    # Create a temporary directory that's definitely not a git repo
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Get source details - should return None/empty values
+            source_details = determine_source_details()
+            print(f"Source details: {source_details}")
+            
+            # Check if we have missing/None values
+            has_none_values = any(v is None for v in source_details.values())
+            print(f"Has None values: {has_none_values}")
+            
+            if has_none_values:
+                print("✓ Confirmed: Source details are incomplete when not in git repo")
+            else:
+                print("✗ Unexpected: Source details seem complete")
+                
+            return source_details
+            
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_rebench_with_rebenchdb_but_no_source_info():
+    """Test that ReBench should fail when ReBenchDB reporting is enabled but source info is missing."""
+    print("\n=== Testing ReBench with ReBenchDB but missing source info ===")
+    
+    # Create a temporary directory that's not a git repo
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Copy a test config file
+            test_config_path = os.path.join(original_cwd, 'rebench/tests/persistency.conf')
+            config_dest = os.path.join(temp_dir, 'test.conf')
+            shutil.copy(test_config_path, config_dest)
+            
+            # Modify the config to enable ReBenchDB reporting
+            with open(config_dest, 'r') as f:
+                config_content = f.read()
+            
+            # Add ReBenchDB configuration
+            rebenchdb_config = """
+  rebenchdb:
+    db_url: http://localhost:12345/test
+    project_name: TestProject
+    send_to_rebench_db: true
+"""
+            
+            # Insert the ReBenchDB config into the reporting section
+            config_content = config_content.replace(
+                'reporting:',
+                'reporting:' + rebenchdb_config
+            )
+            
+            with open(config_dest, 'w') as f:
+                f.write(config_content)
+            
+            print("Modified config for ReBenchDB testing")
+            
+            # Try to load and configure - this should potentially fail
+            try:
+                data_store = DataStore(TestDummyUI())
+                raw_config = load_config(config_dest)
+                
+                # Simulate command line options that would enable ReBenchDB
+                from argparse import Namespace
+                cli_options = Namespace(
+                    use_data_reporting=True,
+                    experiment_name="TestExperiment",
+                    db_server=None,
+                    send_to_rebench_db=True,
+                    verbose=False,
+                    debug=False,
+                    clean=False,
+                    do_rerun=False,
+                    include_faulty=False,
+                    do_builds=True,
+                    scheduler='batch',
+                    no_execution=True,
+                    build_log=None,
+                    branch=None,
+                    commit_id=None,
+                    environment=None,
+                    executable=None,
+                    project=None,
+                    report_incrementally=True,
+                    report_completion=None,
+                    data_file=None,
+                    setup_only=False,
+                    quick=False,
+                    invocations=None,
+                    iterations=None
+                )
+                
+                configurator = Configurator(
+                    raw_config, data_store, TestDummyUI(), cli_options,
+                    exp_name="Test", data_file=os.path.join(temp_dir, "test.data")
+                )
+                
+                print("✓ Configurator created successfully")
+                print(f"Use ReBenchDB: {configurator.use_rebench_db}")
+                
+                # Try to get the ReBenchDB connector - this is where it should fail
+                if configurator.use_rebench_db:
+                    connector = configurator.get_rebench_db_connector()
+                    print("✓ ReBenchDB connector created - this should have failed!")
+                    return False  # This indicates the bug exists
+                else:
+                    print("? ReBenchDB not enabled")
+                    
+            except Exception as e:
+                print(f"✓ Expected failure occurred: {e}")
+                return True  # This indicates the fix is working
+                
+        finally:
+            os.chdir(original_cwd)
+    
+    return False
+
+
+if __name__ == "__main__":
+    print("Testing ReBench source info issue...")
+    
+    # Test 1: Confirm source info is missing when not in git repo
+    source_details = test_source_info_missing_when_not_in_git_repo()
+    
+    # Test 2: Test that ReBench should fail with ReBenchDB but missing source info  
+    should_fail = test_rebench_with_rebenchdb_but_no_source_info()
+    
+    print(f"\n=== Summary ===")
+    print(f"Source details have None values: {any(v is None for v in source_details.values())}")
+    print(f"ReBench properly fails when it should: {should_fail}")
+    
+    if not should_fail:
+        print("\n🐛 BUG CONFIRMED: ReBench does not fail when source info is missing but ReBenchDB reporting is enabled")
+    else:
+        print("\n✅ No bug: ReBench properly fails when source info is missing")

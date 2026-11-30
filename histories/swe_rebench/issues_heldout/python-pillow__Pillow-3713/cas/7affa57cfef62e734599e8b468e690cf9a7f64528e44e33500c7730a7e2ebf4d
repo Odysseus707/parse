@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+
+"""
+Investigation script to understand what happens in _seek method
+by monkey-patching it with debug output.
+"""
+
+from PIL import Image, TiffImagePlugin
+
+# Store original _seek method
+original_seek = TiffImagePlugin.TiffImageFile._seek
+
+def debug_seek(self, frame):
+    print(f"\n=== DEBUG _seek(frame={frame}) ===")
+    print(f"  _frame_pos: {self._frame_pos}")
+    print(f"  __frame (current): {self._TiffImageFile__frame}")  
+    print(f"  __next: {self._TiffImageFile__next}")
+    print(f"  len(_frame_pos) = {len(self._frame_pos)}, frame = {frame}")
+    print(f"  Condition len(_frame_pos) <= frame: {len(self._frame_pos) <= frame}")
+    
+    # Call original method but with debug
+    self.fp = self._TiffImageFile__fp
+    while len(self._frame_pos) <= frame:
+        print(f"    ENTERING WHILE LOOP (this should NOT happen in our test case)")
+        if not self._TiffImageFile__next:
+            raise EOFError("no more images in TIFF file")
+        # reset python3 buffered io handle in case fp
+        # was passed to libtiff, invalidating the buffer
+        self.fp.tell()
+        self.fp.seek(self._TiffImageFile__next)
+        self._frame_pos.append(self._TiffImageFile__next)
+        self.tag_v2.load(self.fp)
+        self._TiffImageFile__next = self.tag_v2.next
+        self._TiffImageFile__frame += 1
+    
+    target_pos = self._frame_pos[frame]
+    print(f"  Seeking to position {target_pos} for frame {frame}")
+    self.fp.seek(target_pos)
+    
+    print(f"  Loading tags from position {target_pos}")
+    self.tag_v2.load(self.fp)
+    old_next = self._TiffImageFile__next
+    self._TiffImageFile__next = self.tag_v2.next
+    print(f"  Updated __next from {old_next} to {self._TiffImageFile__next}")
+    
+    # fill the legacy tag/ifd entries
+    self.tag = self.ifd = TiffImagePlugin.ImageFileDirectory_v1.from_v2(self.tag_v2)
+    self._TiffImageFile__frame = frame
+    print(f"  Set __frame to {frame}")
+    
+    print(f"  Calling _setup()")
+    self._setup()
+    print(f"  Finished _setup()")
+
+# Monkey patch for debugging
+TiffImagePlugin.TiffImageFile._seek = debug_seek
+
+def test_sequence():
+    print("Testing seek sequence with debug output...")
+    im = Image.open('Tests/images/multipage.tiff')
+    
+    print(f"Initial state:")
+    print(f"  _frame_pos: {im._frame_pos}")
+    print(f"  __frame: {im._TiffImageFile__frame}")
+    print(f"  __next: {im._TiffImageFile__next}")
+    
+    print('\n' + '='*50)
+    print("Step 1: Seek to frame 0")
+    im.seek(0)
+    print(f"Result: size={im.size}, pixel={im.convert('RGB').getpixel((0,0))}")
+    
+    print('\n' + '='*50) 
+    print("Step 2: Seek to frame 1")
+    im.seek(1)
+    im.load()
+    print(f"Result: size={im.size}, pixel={im.convert('RGB').getpixel((0,0))}")
+    
+    print('\n' + '='*50)
+    print("Step 3: Seek to frame 0") 
+    im.seek(0)
+    im.load()
+    print(f"Result: size={im.size}, pixel={im.convert('RGB').getpixel((0,0))}")
+    
+    print('\n' + '='*50)
+    print("Step 4: Seek to frame 2")
+    im.seek(2)
+    im.load()
+    print(f"Result: size={im.size}, pixel={im.convert('RGB').getpixel((0,0))}")
+
+if __name__ == "__main__":
+    test_sequence()

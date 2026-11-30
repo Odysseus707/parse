@@ -1,0 +1,162 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Unit test for server_default functionality that could be integrated into the test suite.
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+from unittest import TestCase
+from unittest.mock import patch, MagicMock
+from crate.client.cursor import Cursor
+
+
+fake_cursor = MagicMock(name='fake_cursor')
+FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+FakeCursor.return_value = fake_cursor
+
+
+@patch('crate.client.connection.Cursor', FakeCursor)
+class ServerDefaultTestCase(TestCase):
+    
+    def setUp(self):
+        self.engine = sa.create_engine('crate://')
+        self.Base = declarative_base()
+
+    def test_column_server_default_function(self):
+        """Test server_default with function call like NOW()"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_server_default_func'
+            id = sa.Column(sa.Integer, primary_key=True)
+            timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"), nullable=False)
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE test_server_default_func (\n\t'
+             'id INT NOT NULL, \n\t'
+             'timestamp TIMESTAMP DEFAULT NOW() NOT NULL, \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_server_default_numeric(self):
+        """Test server_default with numeric literals"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_server_default_num'
+            id = sa.Column(sa.Integer, primary_key=True)
+            value_float = sa.Column(sa.Float, server_default=sa.text("42.42"))
+            value_int = sa.Column(sa.Integer, server_default=sa.text("123"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE test_server_default_num (\n\t'
+             'id INT NOT NULL, \n\t'
+             'value_float FLOAT DEFAULT 42.42, \n\t'
+             'value_int INT DEFAULT 123, \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_server_default_string(self):
+        """Test server_default with string literals"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_server_default_str'
+            id = sa.Column(sa.Integer, primary_key=True)
+            name = sa.Column(sa.String, server_default=sa.text("'default_name'"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE test_server_default_str (\n\t'
+             'id INT NOT NULL, \n\t'
+             'name STRING DEFAULT \'default_name\', \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_server_default_boolean(self):
+        """Test server_default with boolean literals"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_server_default_bool'
+            id = sa.Column(sa.Integer, primary_key=True)
+            is_active = sa.Column(sa.Boolean, server_default=sa.text("true"))
+            is_deleted = sa.Column(sa.Boolean, server_default=sa.text("false"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE test_server_default_bool (\n\t'
+             'id INT NOT NULL, \n\t'
+             'is_active BOOLEAN DEFAULT true, \n\t'
+             'is_deleted BOOLEAN DEFAULT false, \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_server_default_null(self):
+        """Test server_default with NULL"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_server_default_null'
+            id = sa.Column(sa.Integer, primary_key=True)
+            optional_field = sa.Column(sa.String, server_default=sa.text("NULL"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE test_server_default_null (\n\t'
+             'id INT NOT NULL, \n\t'
+             'optional_field STRING DEFAULT NULL, \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_no_server_default(self):
+        """Test that columns without server_default don't get DEFAULT clause"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_no_server_default'
+            id = sa.Column(sa.Integer, primary_key=True)
+            name = sa.Column(sa.String)  # No server_default
+            description = sa.Column(sa.String, nullable=False)  # No server_default
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE test_no_server_default (\n\t'
+             'id INT NOT NULL, \n\t'
+             'name STRING, \n\t'
+             'description STRING NOT NULL, \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_mixed_server_default_and_other_features(self):
+        """Test server_default working alongside other CrateDB features"""
+        class TestTable(self.Base):
+            __tablename__ = 'test_mixed_features'
+            __table_args__ = {
+                'crate_clustered_by': 'id',
+                'crate_number_of_shards': 3
+            }
+            id = sa.Column(sa.Integer, primary_key=True)
+            timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"), nullable=False)
+            name = sa.Column(sa.String, server_default=sa.text("'unknown'"), crate_index=False)
+
+        self.Base.metadata.create_all(bind=self.engine)
+        # Should have both DEFAULT clauses and CrateDB-specific features
+        call_args = fake_cursor.execute.call_args
+        self.assertIsNotNone(call_args)
+        sql, params = call_args[0]
+        
+        # Check that DEFAULT clauses are present
+        self.assertIn("DEFAULT NOW()", sql)
+        self.assertIn("DEFAULT 'unknown'", sql)
+        
+        # Check that CrateDB features are still there
+        self.assertIn("CLUSTERED BY (id) INTO 3 SHARDS", sql)
+        self.assertIn("INDEX OFF", sql)
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

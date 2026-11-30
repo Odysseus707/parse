@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""
+Script to test the fix for 304 documentation issue.
+"""
+
+import json
+import http
+from flask import Flask
+from flask_smorest import Api, Blueprint
+
+
+def get_responses(spec):
+    """Extract responses from spec, triggering lazy loading"""
+    spec_dict = spec.to_dict()
+    if spec.openapi_version.major < 3:
+        return spec_dict.get("responses", {})
+    return spec_dict.get("components", {}).get("responses", {})
+
+
+def test_fixed_behavior():
+    """Test that the fix works correctly"""
+    print("=== Testing Fixed Behavior ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a test blueprint to trigger lazy loading of NOT_MODIFIED response
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/resource')
+    def dummy():
+        return {'message': 'test'}
+        
+    # Add an alt_response that references NOT_MODIFIED to force its registration
+    @blp.alt_response(304, "Not Modified")
+    def dummy_304():
+        pass
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        responses = get_responses(api.spec)
+        
+        print(f"Available responses in spec: {list(responses.keys())}")
+        
+        # Check the NOT_MODIFIED response
+        if 'NOT_MODIFIED' in responses:
+            not_modified_response = responses['NOT_MODIFIED']
+            print(f"\n304 (NOT_MODIFIED) response documentation:")
+            print(json.dumps(not_modified_response, indent=2))
+            
+            # Check that it does NOT have content/schema (which it shouldn't after fix)
+            has_content = 'content' in not_modified_response
+            has_schema = 'schema' in not_modified_response
+            
+            if has_content or has_schema:
+                print(f"\n❌ ISSUE STILL EXISTS: 304 response documented with content/schema!")
+                print(f"   Has content: {has_content}")
+                print(f"   Has schema: {has_schema}")
+                return False
+            else:
+                print(f"\n✅ FIXED: 304 response properly documented without content/schema")
+                return True
+        else:
+            print("NOT_MODIFIED response not found in components")
+            return False
+
+
+def test_all_no_body_codes_after_fix():
+    """Test all status codes that should not have response bodies after fix"""
+    print("\n=== Testing All No-Body Status Codes After Fix ===")
+    
+    # Status codes that should NOT have response bodies
+    no_body_codes = [
+        http.HTTPStatus.CONTINUE,
+        http.HTTPStatus.SWITCHING_PROTOCOLS,
+        http.HTTPStatus.PROCESSING,
+        http.HTTPStatus.EARLY_HINTS,
+        http.HTTPStatus.NO_CONTENT,
+        http.HTTPStatus.NOT_MODIFIED,
+    ]
+    
+    print("Status codes that should NOT have response bodies:")
+    for code in no_body_codes:
+        print(f"  {code.value}: {code.name} ({code.phrase})")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Access the spec to trigger lazy registration
+    with app.app_context():
+        responses = get_responses(api.spec)
+        
+        print(f"\nFound {len(responses)} registered responses")
+        
+        # Since no responses are actually referenced, none should be loaded yet
+        # Let's force load a few by creating references
+        
+        # Create blueprint with references to some no-body codes
+        blp = Blueprint('test2', 'test2', url_prefix='/test2')
+        
+        @blp.route('/')
+        def dummy():
+            return {'msg': 'test'}
+        
+        # Reference some no-body status codes
+        for code in [http.HTTPStatus.NOT_MODIFIED, http.HTTPStatus.NO_CONTENT]:
+            @blp.alt_response(code.value, code.name)
+            def dummy_ref():
+                pass
+        
+        api.register_blueprint(blp)
+        
+        # Re-get responses after registration
+        responses = get_responses(api.spec)
+        print(f"After blueprint registration, found {len(responses)} responses")
+        
+        # Check specifically referenced codes
+        checked_count = 0
+        correct_count = 0
+        
+        for code in [http.HTTPStatus.NOT_MODIFIED, http.HTTPStatus.NO_CONTENT]:
+            response_key = code.name
+            if response_key in responses:
+                checked_count += 1
+                response = responses[response_key]
+                has_content_or_schema = (
+                    'content' in response or 
+                    'schema' in response or
+                    'example' in response
+                )
+                
+                if not has_content_or_schema:
+                    correct_count += 1
+                    print(f"✅ {code.value} {code.name}: Correctly documented (no payload)")
+                else:
+                    print(f"❌ {code.value} {code.name}: INCORRECTLY documented with payload")
+                    if 'content' in response:
+                        print(f"    Content: {list(response['content'].keys())}")
+            else:
+                print(f"?  {code.value} {code.name}: Not found in responses")
+        
+        return checked_count > 0 and correct_count == checked_count
+
+
+if __name__ == '__main__':
+    print("Testing flask-smorest 304/No-Body Response Documentation Fix")
+    print("=" * 70)
+    
+    # Test the main fix
+    fix_works_1 = test_fixed_behavior()
+    
+    # Test specific no-body codes
+    fix_works_2 = test_all_no_body_codes_after_fix()
+    
+    print("\n" + "=" * 70)
+    if fix_works_1 and fix_works_2:
+        print("✅ FIX SUCCESSFUL: No-body status codes are properly documented")
+        exit(0)
+    else:
+        print("❌ FIX INCOMPLETE: Issues remain with documentation")
+        exit(1)

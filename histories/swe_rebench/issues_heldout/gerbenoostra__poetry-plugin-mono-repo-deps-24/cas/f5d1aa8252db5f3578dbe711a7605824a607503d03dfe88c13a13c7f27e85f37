@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Test the full cycle: modify for build, restore after."""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+
+def test_full_cycle():
+    """Test the full cycle with actual path dependencies."""
+    
+    # Create temporary directory
+    temp_dir = Path(tempfile.mkdtemp(prefix="full_cycle_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create lib-a (dependency)
+        lib_a_dir = temp_dir / "lib-a"
+        lib_a_dir.mkdir()
+        lib_a_src = lib_a_dir / "lib_a"
+        lib_a_src.mkdir()
+        (lib_a_src / "__init__.py").write_text('__version__ = "0.0.1"\n')
+        
+        lib_a_pyproject = lib_a_dir / "pyproject.toml"
+        lib_a_pyproject.write_text('''[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.0.1"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+''')
+        
+        # Initialize lib-a
+        os.chdir(lib_a_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+        os.system("poetry install >/dev/null 2>&1")
+        
+        # Create main project (depends on lib-a)
+        main_dir = temp_dir / "main-project"
+        main_dir.mkdir()
+        main_src = main_dir / "main_project"
+        main_src.mkdir()
+        (main_src / "__init__.py").write_text('')
+        
+        main_pyproject = main_dir / "pyproject.toml"
+        main_pyproject.write_text('''[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-project"
+version = "1.0.0"
+description = "Main project with path dependency"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = {path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+''')
+        
+        # Change to main project directory
+        os.chdir(main_dir)
+        
+        # Initialize main project
+        print("Initializing main project...")
+        os.system("poetry lock >/dev/null 2>&1")
+        os.system("poetry install >/dev/null 2>&1")
+        
+        # Show pyproject.toml before build
+        print("\n=== PYPROJECT.TOML BEFORE BUILD ===")
+        original_content = main_pyproject.read_text()
+        print(original_content)
+        
+        # Save original to compare later
+        original_has_path = 'path = "../lib-a"' in original_content
+        print(f"Original has path dependency: {original_has_path}")
+        
+        # Run poetry build
+        print("Running poetry build...")
+        result = os.system("poetry build")
+        if result != 0:
+            print("Build failed!")
+            return False
+        
+        # Show pyproject.toml after build
+        print("\n=== PYPROJECT.TOML AFTER BUILD ===")
+        after_build_content = main_pyproject.read_text()
+        print(after_build_content)
+        
+        after_build_has_path = 'path = "../lib-a"' in after_build_content
+        after_build_has_version = 'lib-a = "~=0.0.1"' in after_build_content
+        print(f"After build has path dependency: {after_build_has_path}")
+        print(f"After build has version constraint: {after_build_has_version}")
+        
+        # The file should be modified during build (path -> version)
+        if not after_build_has_version or after_build_has_path:
+            print("❌ File was not properly modified during build!")
+            return False
+        
+        # Now run another command to trigger restoration (e.g., poetry check)
+        print("\nRunning poetry check to trigger restoration...")
+        os.system("poetry check >/dev/null 2>&1")
+        
+        # Show pyproject.toml after check (should be restored)
+        print("\n=== PYPROJECT.TOML AFTER CHECK (RESTORED) ===")
+        restored_content = main_pyproject.read_text()
+        print(restored_content)
+        
+        restored_has_path = 'path = "../lib-a"' in restored_content
+        restored_has_version = 'lib-a = "~=0.0.1"' in restored_content
+        print(f"Restored has path dependency: {restored_has_path}")
+        print(f"Restored has version constraint: {restored_has_version}")
+        
+        # Check that content is restored to original
+        if original_content == restored_content:
+            print("✅ pyproject.toml was properly restored!")
+            return True
+        else:
+            print("❌ pyproject.toml was not restored to original!")
+            print("Content differs from original.")
+            return False
+            
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        # Cleanup
+        if temp_dir.exists():
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    success = test_full_cycle()
+    exit(0 if success else 1)

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+
+"""
+Try to find the actual bug by testing various edge cases.
+"""
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None, location=ParameterLocation.Path):
+    """Create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=location,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def test_all_combinations():
+    """Test all possible combinations to find the bug."""
+    
+    print("=== Testing All Parameter Combinations ===")
+    
+    # Create all types of parameters
+    params = []
+    
+    # 1. Required without client default
+    params.append(("req_no_default", get_parameter("req_no_default", True, None)))
+    
+    # 2. Required with client default  
+    params.append(("req_with_default", get_parameter("req_with_default", True, "default")))
+    
+    # 3. Optional without explicit client default (but gets None default)
+    params.append(("opt_no_default", get_parameter("opt_no_default", False, None)))
+    
+    # 4. Optional with client default
+    params.append(("opt_with_default", get_parameter("opt_with_default", False, "opt_default")))
+    
+    print("All parameters created:")
+    for name, param in params:
+        dv, dd, _ = param._default_value()
+        has_default = (dv is not None or not param.required)
+        print(f"  {name}: required={param.required}, client_default={param.client_default_value}")
+        print(f"         has_default_in_sig={has_default}, sig='{param.sync_method_signature.split(',')[0]}'")
+    
+    print("\n=== Testing Various Orderings ===")
+    
+    # Test different orderings to find one that breaks
+    from itertools import permutations
+    
+    param_objects = [p[1] for p in params]
+    
+    for i, perm in enumerate(permutations(param_objects)):
+        if i >= 24:  # Limit tests for readability
+            break
+            
+        names = [p.serialized_name for p in perm]
+        print(f"\nTest {i+1}: Input order {names}")
+        
+        param_list = ParameterList(list(perm))
+        ordered = param_list.method
+        ordered_names = [p.serialized_name for p in ordered]
+        
+        print(f"         Output order {ordered_names}")
+        
+        # Check if the ordering is valid Python syntax
+        signatures = []
+        for p in ordered:
+            sig_part = p.sync_method_signature.split(',')[0]
+            # Format string defaults properly
+            if '=' in sig_part and '"' not in sig_part and "'" not in sig_part:
+                parts = sig_part.split('=')
+                if len(parts) == 2:
+                    param_name, default_val = parts
+                    if default_val.strip().replace('_', '').isalnum():
+                        sig_part = f"{param_name}='{default_val}'"
+            signatures.append(sig_part)
+        
+        func_sig = f"def test_func({', '.join(signatures)}):"
+        print(f"         Signature: {func_sig}")
+        
+        # Test syntax validity
+        try:
+            compile(func_sig + "\n    pass", '<string>', 'exec')
+            print("         ✓ Valid syntax")
+        except SyntaxError as e:
+            print(f"         ✗ INVALID syntax: {e}")
+            print("         🐛 BUG FOUND!")
+            return True
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test the specific case from existing test but arranged to cause issues
+    required_default_param = get_parameter("required_default_param", True, "hello")
+    required_no_default_param = get_parameter("required_no_default_param", True, None)
+    
+    # What if we have many parameters and the grouping doesn't work as expected?
+    many_params = [
+        get_parameter(f"param_{i}", i % 2 == 0, f"default_{i}" if i % 3 == 0 else None)
+        for i in range(6)
+    ]
+    
+    print("Testing many parameters with mixed properties...")
+    param_list = ParameterList(many_params)
+    ordered = param_list.method
+    
+    print("Input order:", [p.serialized_name for p in many_params])
+    print("Output order:", [p.serialized_name for p in ordered])
+    
+    # Check each parameter's classification
+    no_default_group = []
+    default_group = []
+    
+    for p in many_params:
+        condition = not p.client_default_value and p.required
+        if condition:
+            no_default_group.append(p.serialized_name)
+        else:
+            default_group.append(p.serialized_name)
+    
+    print(f"No default group: {no_default_group}")
+    print(f"Default group: {default_group}")
+    print(f"Expected order: {no_default_group + default_group}")
+    
+    actual_order = [p.serialized_name for p in ordered]
+    if actual_order == no_default_group + default_group:
+        print("✓ Ordering logic working correctly")
+    else:
+        print("✗ Ordering logic failed!")
+        return True
+        
+    return False
+
+if __name__ == "__main__":
+    bug_found = test_all_combinations()
+    if bug_found:
+        print("\n🐛 Potential bug detected!")
+        exit(1)
+    else:
+        print("\n✅ All tests passed")
+        exit(0)

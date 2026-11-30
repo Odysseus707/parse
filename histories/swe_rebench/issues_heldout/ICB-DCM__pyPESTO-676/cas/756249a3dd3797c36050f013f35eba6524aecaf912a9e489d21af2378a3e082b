@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Final verification that the validation interval implementation satisfies
+the two key properties mentioned in the issue:
+
+1. Prediction for `x_opt` leads to significance `1`
+2. Significance approaches zero for larger and larger deviations
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+import pypesto.result as result
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function
+    f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x[0]-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+def create_fake_result(x_val, problem_all_data):
+    """Create a fake result at a specific parameter value."""
+    fake_result = pypesto.Result()
+    fake_opt_result_list = result.OptimizeResult()
+    
+    # Create an optimizer result entry
+    opt_entry = optimize.OptimizerResult()
+    opt_entry['x'] = np.array([x_val])
+    opt_entry['fval'] = problem_all_data.objective(np.array([x_val]))
+    fake_opt_result_list.append(opt_entry)
+    fake_result.optimize_result = fake_opt_result_list
+    
+    return fake_result
+
+def test_issue_requirements():
+    """Test the exact requirements from the issue description."""
+    
+    print("=== Verifying Issue Requirements ===")
+    print("Issue: 'check if the prediction for `x_opt` leads to the significance `1`'")
+    print("       'and if the significance approaches zero for larger and larger deviations'")
+    print()
+    
+    # Set up test problem
+    lb = np.array([-10])
+    ub = np.array([10])
+
+    # Training data problem: optimum at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    # Full data problem: training + validation data 
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data (optimum at 0)
+            lsq_residual_objective(3)   # validation data (optimum at 3)
+        ]),
+        lb, ub)
+
+    # Fit training data only
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+
+    # Fit full data to get x_opt
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    x_opt = result_all_data.optimize_result.get_for_key('x')[0][0]
+    
+    print(f"Found optimal parameter: x_opt = {x_opt:.6f}")
+    
+    # Requirement 1: Prediction for `x_opt` leads to significance `1`
+    print(f"\n--- Requirement 1: Significance at x_opt ---")
+    significance_at_opt = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Significance at x_opt: {significance_at_opt:.10f}")
+    
+    # Should be exactly 1.0 (within numerical precision)
+    assert abs(significance_at_opt - 1.0) < 1e-10, \
+        f"Significance at optimum should be 1.0, got {significance_at_opt}"
+    print("✅ PASS: Significance = 1 at optimal point")
+    
+    # Requirement 2: Significance approaches zero for larger deviations
+    print(f"\n--- Requirement 2: Significance approaches zero for large deviations ---")
+    
+    # Test increasingly large deviations from x_opt
+    deviations = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]
+    prev_significance = 1.0
+    
+    print(f"{'Deviation':>10} {'x_value':>10} {'Significance':>15} {'Trend':>10}")
+    print("-" * 50)
+    
+    for deviation in deviations:
+        # Test both positive and negative deviations
+        for sign in [1, -1]:
+            x_test = x_opt + sign * deviation
+            
+            fake_result = create_fake_result(x_test, problem_all_data)
+            sig = profile.validation_profile_significance(
+                problem_all_data,
+                result_training_data,
+                fake_result
+            )
+            
+            trend = "↓" if sig < prev_significance else "=" if sig == prev_significance else "↑"
+            print(f"{sign*deviation:10.1f} {x_test:10.2f} {sig:15.2e} {trend:>10}")
+            
+            # Significance should be non-increasing and approach 0
+            assert sig <= prev_significance or abs(sig - prev_significance) < 1e-15, \
+                f"Significance should be non-increasing: {sig} > {prev_significance}"
+            assert 0 <= sig <= 1, f"Significance must be between 0 and 1, got {sig}"
+            
+            prev_significance = sig
+    
+    # Final check: very large deviations should have significance ≈ 0
+    very_large_deviation = 1000.0
+    x_far = x_opt + very_large_deviation
+    fake_result_far = create_fake_result(x_far, problem_all_data)
+    sig_far = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        fake_result_far
+    )
+    print(f"\nVery large deviation ({very_large_deviation}): significance = {sig_far:.2e}")
+    assert sig_far < 1e-100, f"Very large deviations should have negligible significance, got {sig_far}"
+    print("✅ PASS: Significance approaches 0 for large deviations")
+    
+    print(f"\n🎉 ALL REQUIREMENTS SATISFIED!")
+    print(f"✅ Property 1: Significance = 1 at x_opt")
+    print(f"✅ Property 2: Significance → 0 as deviations increase")
+
+if __name__ == "__main__":
+    test_issue_requirements()

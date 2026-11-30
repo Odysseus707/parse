@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the CmaEsSampler issue with floating-point precision.
+"""
+
+import optuna
+import numpy as np
+
+
+def test_simple_case():
+    """Simple test case to reproduce the issue."""
+    print("=== Testing Simple Case ===")
+    
+    class Objective:
+        def __call__(self, trial):
+            num = trial.suggest_int("num", 0, 15, step=1)
+            denom = trial.suggest_int("denom", 1, 2, step=1)
+            x = num / denom
+            return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    objective = Objective()
+
+    for seed in range(10):  # Reduced from 100 for faster testing
+        print(f"Testing with seed {seed}")
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=seed)
+        )
+        study.optimize(objective, n_trials=100)  # Reduced from 500 for faster testing
+        print(f"Best value: {study.best_value:.6f} (params: {study.best_params})")
+        
+        # Count warnings by checking how many parameters were sampled independently
+        independent_count = 0
+        for trial in study.trials:
+            if trial.state == optuna.trial.TrialState.COMPLETE:
+                # Check if any parameters were not in relative_params
+                if hasattr(trial, '_relative_params'):
+                    for param_name in trial.params:
+                        if param_name not in trial._relative_params:
+                            independent_count += 1
+                            break
+        
+        print(f"Independent sampling occurred in {independent_count} trials\n")
+
+
+def test_boundary_precision():
+    """Test to specifically demonstrate the floating-point precision issue."""
+    print("=== Testing Boundary Precision Issue ===")
+    
+    # Create a study with CmaEsSampler
+    sampler = optuna.samplers.CmaEsSampler(n_startup_trials=0)
+    study = optuna.create_study(sampler=sampler)
+    
+    # Manually create a trial with values slightly outside bounds
+    def objective(trial):
+        # Integer parameter with tight bounds
+        x = trial.suggest_int("x", 3, 6, step=1)  
+        # Float parameter with tight bounds  
+        y = trial.suggest_float("y", 1e-5, 1e-3, log=True)
+        return (x - 4.5)**2 + (y - 5e-4)**2
+    
+    # Run a few trials to see if warnings occur
+    for i in range(20):
+        try:
+            study.optimize(objective, n_trials=1, catch=())
+            print(f"Trial {i}: params = {study.trials[-1].params}")
+        except Exception as e:
+            print(f"Trial {i} failed: {e}")
+
+
+def debug_untransform_issue():
+    """Debug the specific untransform issue."""
+    print("=== Debugging Untransform Issue ===")
+    
+    from optuna._transform import _SearchSpaceTransform
+    from optuna.distributions import IntUniformDistribution, LogUniformDistribution
+    
+    # Create the search space from the issue
+    search_space = {
+        'base_filter_size_ln2': IntUniformDistribution(high=6, low=3, step=1),
+        'initial_learning_rate': LogUniformDistribution(high=0.001, low=1e-05),
+    }
+    
+    # Transform and untransform to see precision issues
+    trans = _SearchSpaceTransform(search_space)
+    print(f"Bounds: {trans.bounds}")
+    
+    # Simulate CMA-ES sampling values slightly outside bounds
+    # These are the problematic values from the issue description
+    problematic_values = np.array([7.0, 9.999e-6])  # 7 > 6, 9.999e-6 < 1e-05
+    
+    try:
+        untransformed = trans.untransform(problematic_values)
+        print(f"Untransformed params: {untransformed}")
+        
+        # Check if they're within bounds
+        for name, value in untransformed.items():
+            dist = search_space[name]
+            internal_repr = dist.to_internal_repr(value)
+            contains_result = dist._contains(internal_repr)
+            print(f"{name}: value={value}, contains={contains_result}")
+            
+    except Exception as e:
+        print(f"Error in untransform: {e}")
+
+
+if __name__ == "__main__":
+    test_simple_case()
+    test_boundary_precision() 
+    debug_untransform_issue()

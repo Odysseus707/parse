@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Test specifically for the explode_archive + parameters fix
+This replicates the exact scenario from the issue description
+"""
+
+import unittest.mock as mock
+import io
+from artifactory import _ArtifactoryAccessor, ArtifactoryPath
+
+
+def test_explode_archive_with_parameters():
+    """
+    Test the exact scenario from the issue:
+    deploy_file with explode_archive=True and parameters
+    """
+    
+    print("=== Testing the Exact Issue Scenario ===")
+    
+    # Create accessor
+    accessor = _ArtifactoryAccessor()
+    
+    # Mock the rest_put_stream method to capture what URL gets called
+    original_rest_put_stream = accessor.rest_put_stream
+    called_urls = []
+    
+    def mock_rest_put_stream(url, *args, **kwargs):
+        called_urls.append(url)
+        return ("OK", 201)
+    
+    accessor.rest_put_stream = mock_rest_put_stream
+    
+    try:
+        # Create path object (like in the issue)
+        path_obj = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        
+        # Create dummy file object
+        file_obj = io.BytesIO(b"fake tar content")
+        
+        # Call deploy with the exact parameters from the issue
+        accessor.deploy(
+            pathobj=path_obj,
+            fobj=file_obj, 
+            parameters={"deb.architecture": "amd64"},
+            explode_archive=True  # This is the key flag that was causing issues
+        )
+        
+        # Check what URL was called
+        if called_urls:
+            called_url = called_urls[0]
+            print(f"Called URL: {called_url}")
+            
+            # Verify the fix worked
+            if "?deb.architecture=amd64" in called_url:
+                print("✅ SUCCESS: Using query parameters instead of matrix parameters")
+            elif ";deb.architecture=amd64" in called_url:
+                print("❌ FAILED: Still using matrix parameters that cause the issue")
+                return False
+            else:
+                print("❓ UNCLEAR: No parameters found in URL")
+                return False
+            
+            # Check that filename is clean
+            import urllib.parse
+            parsed = urllib.parse.urlparse(called_url)
+            filename = parsed.path.split('/')[-1]
+            
+            if filename == "test.tar":
+                print("✅ SUCCESS: Clean filename preserved")
+                return True
+            else:
+                print(f"❌ FAILED: Filename corrupted - got '{filename}'")
+                return False
+        else:
+            print("❌ FAILED: No URL was called")
+            return False
+            
+    finally:
+        # Restore original method
+        accessor.rest_put_stream = original_rest_put_stream
+
+
+def test_backward_compatibility():
+    """
+    Ensure that normal usage (without explode_archive) still works
+    """
+    
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Create accessor
+    accessor = _ArtifactoryAccessor()
+    
+    # Mock the rest_put_stream method
+    called_urls = []
+    original_rest_put_stream = accessor.rest_put_stream
+    
+    def mock_rest_put_stream(url, *args, **kwargs):
+        called_urls.append(url)
+        return ("OK", 201)
+    
+    accessor.rest_put_stream = mock_rest_put_stream
+    
+    try:
+        # Create path object
+        path_obj = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        
+        # Create dummy file object
+        file_obj = io.BytesIO(b"fake tar content")
+        
+        # Call deploy with parameters but WITHOUT explode_archive
+        accessor.deploy(
+            pathobj=path_obj,
+            fobj=file_obj, 
+            parameters={"deb.architecture": "amd64"}
+            # Note: explode_archive is not specified, so it defaults to None (falsy)
+        )
+        
+        # Check what URL was called
+        if called_urls:
+            called_url = called_urls[0]
+            print(f"Called URL: {called_url}")
+            
+            # Should use matrix parameters for backward compatibility
+            if ";deb.architecture=amd64" in called_url:
+                print("✅ SUCCESS: Using matrix parameters for backward compatibility")
+                return True
+            else:
+                print("❌ FAILED: Should use matrix parameters for backward compatibility")
+                return False
+        else:
+            print("❌ FAILED: No URL was called")
+            return False
+            
+    finally:
+        # Restore original method
+        accessor.rest_put_stream = original_rest_put_stream
+
+
+if __name__ == "__main__":
+    print("Testing the explode_archive + parameters fix...\n")
+    
+    # Test the fix
+    fix_success = test_explode_archive_with_parameters()
+    
+    # Test backward compatibility
+    compat_success = test_backward_compatibility()
+    
+    print(f"\n=== Final Results ===")
+    print(f"Issue fix: {'✅ PASS' if fix_success else '❌ FAIL'}")
+    print(f"Backward compatibility: {'✅ PASS' if compat_success else '❌ FAIL'}")
+    
+    if fix_success and compat_success:
+        print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")
+    else:
+        print("\n💥 SOME TESTS FAILED - Fix needs adjustment")

@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""
+Final validation script that focuses on verifying the cookie path setting
+without relying on cookie persistence.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def update_session(request):
+    data = {"key": "value"}
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def test_cookie_path_setting():
+    """Test that cookie path is correctly set based on root_path"""
+    print("=== Final Validation: Cookie Path Setting ===")
+    
+    test_cases = [
+        ("", "/", "Empty root_path should become '/'"),
+        ("/", "/", "Root root_path should become '/'"),
+        ("/api", "/api", "Simple subpath should be preserved"),
+        ("/api/v1", "/api/v1", "Nested subpath should be preserved"),
+        ("/trailing/", "/trailing/", "Trailing slash should be preserved"),
+    ]
+    
+    all_passed = True
+    
+    for root_path, expected_path, description in test_cases:
+        print(f"\nTesting: {description}")
+        print(f"  root_path: '{root_path}' -> expected cookie path: '{expected_path}'")
+        
+        app = create_app()
+        app.add_middleware(SessionMiddleware, secret_key="example")
+        client = TestClient(app, root_path=root_path)
+        
+        response = client.post("/update_session", json={"test": "data"})
+        
+        if "set-cookie" not in response.headers:
+            print(f"  ✗ No Set-Cookie header found")
+            all_passed = False
+            continue
+            
+        set_cookie = response.headers["set-cookie"]
+        print(f"  Set-Cookie: {set_cookie}")
+        
+        path_match = re.search(r"; path=([^;]+);", set_cookie)
+        if not path_match:
+            print(f"  ✗ Could not extract path from Set-Cookie header")
+            all_passed = False
+            continue
+            
+        actual_path = path_match.group(1)
+        print(f"  Actual cookie path: '{actual_path}'")
+        
+        if actual_path == expected_path:
+            print(f"  ✓ PASS")
+        else:
+            print(f"  ✗ FAIL: expected '{expected_path}', got '{actual_path}'")
+            all_passed = False
+    
+    return all_passed
+
+
+def test_backward_compatibility():
+    """Test that normal usage (no root_path) still works as before"""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app)  # No root_path specified
+    
+    response = client.post("/update_session", json={"test": "data"})
+    set_cookie = response.headers["set-cookie"]
+    print(f"Normal usage Set-Cookie: {set_cookie}")
+    
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        if path == "/":
+            print("✓ Backward compatibility maintained")
+            return True
+        else:
+            print(f"✗ Expected path='/' but got '{path}'")
+            return False
+    else:
+        print("✗ Could not find path in Set-Cookie header")
+        return False
+
+
+if __name__ == "__main__":
+    path_test_passed = test_cookie_path_setting()
+    compat_test_passed = test_backward_compatibility()
+    
+    if path_test_passed and compat_test_passed:
+        print("\n🎉 ALL TESTS PASSED!")
+        print("✅ Session cookies now correctly use ASGI root_path")
+        exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED!")
+        exit(1)

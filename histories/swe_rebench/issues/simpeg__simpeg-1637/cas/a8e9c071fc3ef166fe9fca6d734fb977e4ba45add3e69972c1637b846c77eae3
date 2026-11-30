@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the matrix dimensions in the working case
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_dimensions_working():
+    """Debug the matrix dimensions for the working case"""
+    print("Debugging matrix dimensions for working case...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382, 1822, 7970, 35920, 130100], dtype=float)
+
+    # Define a single receiver with single location
+    receiver_locations = np.array([10.0, 0.0, 30.0])  # Shape (3,) - single point
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="imag",
+        )
+    )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Defining a 1D Layered Earth Model
+    thicknesses = np.array([10.0, 10.0, 20.0])
+    sigma = np.array([0.001, 0.01, 0.1, 0.1])
+
+    # Define simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=maps.IdentityMap(nP=sigma.size)
+    )
+    
+    # Manually compute the coefficients to inspect dimensions
+    simulation._compute_coefficients()
+    
+    print(f"W matrix shape: {simulation._W.shape}")
+    print(f"C0s shape: {simulation._C0s.shape}")
+    print(f"C1s shape: {simulation._C1s.shape}")
+    print(f"lambs shape: {simulation._lambs.shape}")
+    print(f"unique_lambs shape: {simulation._unique_lambs.shape}")
+    print(f"inv_lambs shape: {simulation._inv_lambs.shape}")
+    
+    # Check the filter dimensions
+    print(f"_fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"_fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+    print(f"_fhtfilt.base shape: {simulation._fhtfilt.base.shape}")
+    
+    # Now let's see what happens in the fields method step by step
+    simulation.model = sigma
+    frequencies_array = np.array(survey.frequencies)
+    print(f"frequencies shape: {frequencies_array.shape}")
+    
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+    print(f"sig shape: {sig.shape}")
+    print(f"mu shape: {mu.shape}")
+    
+    # This is where the issue likely occurs
+    try:
+        import geoana.kernels.tranverse_electric_reflections as rTE_module
+        rTE = rTE_module.rTE_forward(frequencies_array, simulation._unique_lambs, sig, mu, simulation.thicknesses)
+        print(f"rTE shape: {rTE.shape}")
+        
+        rTE_selected = rTE[simulation._i_freq]
+        print(f"rTE_selected shape: {rTE_selected.shape}")
+        
+        rTE_final = np.take_along_axis(rTE_selected, simulation._inv_lambs, axis=1)
+        print(f"rTE_final shape: {rTE_final.shape}")
+        
+        # Now the problematic computation
+        term1 = (simulation._C0s * rTE_final) @ simulation._fhtfilt.j0
+        term2 = (simulation._C1s * rTE_final) @ simulation._fhtfilt.j1
+        intermediate = term1 + term2
+        print(f"term1 shape: {term1.shape}")
+        print(f"term2 shape: {term2.shape}")
+        print(f"intermediate shape: {intermediate.shape}")
+        
+        print(f"Attempting W @ intermediate: W.shape={simulation._W.shape}, intermediate.shape={intermediate.shape}")
+        
+        # This should work
+        v = simulation._W @ intermediate
+        print(f"Success! v shape: {v.shape}")
+        
+    except Exception as e:
+        print(f"Error during computation: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    debug_dimensions_working()

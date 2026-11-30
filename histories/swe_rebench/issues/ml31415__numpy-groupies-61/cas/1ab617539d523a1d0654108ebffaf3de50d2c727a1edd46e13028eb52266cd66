@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+
+import numpy as np
+
+print("Debugging the offset logic")
+print("=" * 40)
+
+# Test data from the issue
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+size = 3  # max(group_idx) + 1
+
+print("Input:")
+print("x.shape =", x.shape)
+print("group_idx =", group_idx)
+print("axis =", axis)
+print("size =", size)
+
+print("\n=== OLD METHOD (ravel_multi_index) ===")
+
+# Recreate the old method
+ndim_a = x.ndim
+group_idx_arrays = []
+sizes = []
+
+for ii, s in enumerate(x.shape):
+    if ii == axis:  # axis 0
+        ii_idx = group_idx  # [1, 2, 2, 0, 1]
+    else:  # axis 1 
+        ii_idx = np.arange(s)  # [0, 1] 
+    
+    # Reshape for broadcasting
+    ii_shape = [1] * ndim_a
+    ii_shape[ii] = s
+    group_idx_arrays.append(ii_idx.reshape(ii_shape))
+    sizes.append(s if ii != axis else size)
+
+print("Sizes for ravel_multi_index:", sizes)
+print("Group idx arrays:")
+for i, arr in enumerate(group_idx_arrays):
+    print(f"  Array {i}: shape {arr.shape}")
+    print(f"    {arr}")
+
+old_result = np.ravel_multi_index(group_idx_arrays, sizes, order='C', mode='raise')
+print("Old method result:")
+print(old_result.ravel())
+
+print("\n=== NEW METHOD (offset) ===")
+
+# Recreate the new method step by step
+inshape = x.shape
+newaxes = tuple(ax for ax in range(len(inshape)) if ax != axis)
+print("newaxes =", newaxes)
+
+# Step 1: expand_dims and broadcast
+expanded = np.expand_dims(group_idx, newaxes)
+print("After expand_dims:", expanded.shape)
+print(expanded)
+
+broadcasted = np.broadcast_to(expanded, inshape)
+print("After broadcast_to:", broadcasted.shape) 
+print(broadcasted)
+
+# Step 2: Handle axis movement if needed
+if axis not in (-1, len(inshape) - 1):
+    moved = np.moveaxis(broadcasted, axis, -1)
+    print("After moveaxis:", moved.shape)
+    print(moved)
+    group_idx_working = moved
+else:
+    group_idx_working = broadcasted
+
+# Step 3: Apply offset formula
+newshape = group_idx_working.shape
+print("newshape =", newshape)
+
+# Create the offset array
+offset_array = np.arange(np.prod(newshape[:-1]), dtype=int).reshape((*newshape[:-1], -1))
+print("Offset array shape:", offset_array.shape)
+print("Offset array:")
+print(offset_array)
+
+# Apply the formula: group_idx + offset_array * size
+print("size =", size)
+offset_component = offset_array * size
+print("Offset component:")
+print(offset_component)
+
+final_result = group_idx_working + offset_component
+print("Final result before potential moveaxis back:")
+print(final_result)
+
+# Step 4: Move axis back if needed
+if axis not in (-1, len(inshape) - 1):
+    final_result = np.moveaxis(final_result, -1, axis)
+    print("After moveaxis back:", final_result.shape)
+    print(final_result)
+
+new_result = final_result
+print("New method result:")
+print(new_result.ravel())
+
+print("\n=== COMPARISON ===")
+print("Old (correct):", old_result.ravel())  
+print("New (buggy):  ", new_result.ravel())
+print("Match:", np.array_equal(old_result.ravel(), new_result.ravel()))
+
+print("\n=== DETAILED POSITION-BY-POSITION ANALYSIS ===")
+old_flat = old_result.ravel()
+new_flat = new_result.ravel()
+x_flat = x.ravel()
+
+print("Position | x_pos | x_val | old_idx | new_idx | match")
+print("---------|-------|-------|---------|---------|------")
+for i in range(len(x_flat)):
+    pos_2d = np.unravel_index(i, x.shape)
+    match = old_flat[i] == new_flat[i]
+    print(f"{i:8d} | {str(pos_2d):5s} | {x_flat[i]:5.1f} | {old_flat[i]:7d} | {new_flat[i]:7d} | {'✓' if match else '✗'}")

@@ -1,0 +1,93 @@
+#!/usr/bin/env python
+"""Comprehensive test replicating the exact issue scenario from the bug report."""
+
+import tornado.testing
+from tornado import gen
+from tornado.concurrent import Future
+from tornado.websocket import WebSocketHandler, websocket_connect
+from tornado.testing import gen_test
+
+
+class OriginalIssueReplicationTest(tornado.testing.AsyncHTTPTestCase):
+    """Replicate the exact scenario from the GitHub issue."""
+    
+    def get_app(self):
+        self.sync_close_future = Future()
+        self.async_close_future = Future()
+        
+        return tornado.web.Application([
+            # Handler WITHOUT @gen.coroutine (working case)
+            (r"/sync/?$", SyncOpenHandler, dict(close_future=self.sync_close_future)),
+            # Handler WITH @gen.coroutine (broken case, now fixed)  
+            (r"/async/?$", AsyncOpenHandler, dict(close_future=self.async_close_future)),
+        ])
+
+    @gen_test
+    def test_original_sync_behavior_still_works(self):
+        """Verify that sync open exception behavior hasn't changed."""
+        print("Testing sync open exception behavior...")
+        
+        ws = yield websocket_connect('ws://127.0.0.1:%d/sync' % self.get_http_port())
+        # Read message - should return None indicating connection closed
+        msg = yield ws.read_message()
+        self.assertIsNone(msg, "Sync open exception should close connection")
+        
+        # Verify on_close was called
+        close_result = yield self.sync_close_future
+        self.assertTrue(close_result, "on_close should be called for sync open exception")
+
+    @gen_test
+    def test_original_async_behavior_now_fixed(self):
+        """Test that async open exception now behaves the same as sync."""
+        print("Testing async open exception behavior (should now be fixed)...")
+        
+        ws = yield websocket_connect('ws://127.0.0.1:%d/async' % self.get_http_port())
+        # Read message - should return None indicating connection closed  
+        msg = yield ws.read_message()
+        self.assertIsNone(msg, "Async open exception should now close connection (FIXED)")
+        
+        # Verify on_close was called (this was the bug!)
+        close_result = yield self.async_close_future
+        self.assertTrue(close_result, "on_close should now be called for async open exception")
+
+
+class SyncOpenHandler(WebSocketHandler):
+    """Original issue: sync open method that raises exception."""
+    
+    def initialize(self, close_future):
+        self.close_future = close_future
+
+    def open(self):
+        print('socket opened')
+        raise Exception('bad')
+
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('closed')
+        self.close_future.set_result(True)
+
+
+class AsyncOpenHandler(WebSocketHandler):
+    """Original issue: async open method that raises exception."""
+    
+    def initialize(self, close_future):
+        self.close_future = close_future
+
+    @gen.coroutine
+    def open(self):
+        print('socket opened') 
+        raise Exception('bad')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('closed')
+        self.close_future.set_result(True)
+
+
+if __name__ == '__main__':
+    tornado.testing.main()

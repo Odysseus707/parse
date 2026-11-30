@@ -1,0 +1,105 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test case that could be added to the existing test suite to verify server_default support.
+This follows the same pattern as the existing create_table_test.py
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+from crate.client.sqlalchemy.types import Object, ObjectArray, Geopoint
+from crate.client.cursor import Cursor
+
+from unittest import TestCase
+from unittest.mock import patch, MagicMock
+
+
+fake_cursor = MagicMock(name='fake_cursor')
+FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+FakeCursor.return_value = fake_cursor
+
+
+@patch('crate.client.connection.Cursor', FakeCursor)
+class SqlAlchemyServerDefaultTest(TestCase):
+
+    def setUp(self):
+        self.engine = sa.create_engine('crate://')
+        self.Base = declarative_base()
+
+    def test_column_server_default_function(self):
+        """Test server_default with function like NOW()"""
+        class EventTable(self.Base):
+            __tablename__ = 'events'
+            id = sa.Column(sa.Integer, primary_key=True)
+            created_at = sa.Column(sa.DateTime, server_default=sa.text('NOW()'))
+            
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE events (\n\t'
+             'id INT NOT NULL, \n\t'
+             'created_at TIMESTAMP DEFAULT NOW(), \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_server_default_literal(self):
+        """Test server_default with literal values"""
+        class ConfigTable(self.Base):
+            __tablename__ = 'config'
+            key = sa.Column(sa.String, primary_key=True)
+            status = sa.Column(sa.String, server_default=sa.text("'active'"))
+            count = sa.Column(sa.Integer, server_default=sa.text('0'))
+            is_enabled = sa.Column(sa.Boolean, server_default=sa.text('true'))
+            
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE config (\n\t'
+             'key STRING NOT NULL, \n\t'
+             "status STRING DEFAULT 'active', \n\t"
+             'count INT DEFAULT 0, \n\t'
+             'is_enabled BOOLEAN DEFAULT true, \n\t'
+             'PRIMARY KEY (key)\n)\n\n'),
+            ()
+        )
+
+    def test_column_server_default_with_not_null(self):
+        """Test server_default combined with NOT NULL constraint"""
+        class UserTable(self.Base):
+            __tablename__ = 'users'
+            id = sa.Column(sa.Integer, primary_key=True)
+            username = sa.Column(sa.String(50), server_default=sa.text("'anonymous'"), nullable=False)
+            
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE users (\n\t'
+             'id INT NOT NULL, \n\t'
+             "username STRING(50) DEFAULT 'anonymous' NOT NULL, \n\t"
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+    def test_column_no_server_default(self):
+        """Test that columns without server_default don't get DEFAULT clause"""
+        class SimpleTable(self.Base):
+            __tablename__ = 'simple'
+            id = sa.Column(sa.Integer, primary_key=True)
+            name = sa.Column(sa.String)
+            
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE simple (\n\t'
+             'id INT NOT NULL, \n\t'
+             'name STRING, \n\t'
+             'PRIMARY KEY (id)\n)\n\n'),
+            ()
+        )
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

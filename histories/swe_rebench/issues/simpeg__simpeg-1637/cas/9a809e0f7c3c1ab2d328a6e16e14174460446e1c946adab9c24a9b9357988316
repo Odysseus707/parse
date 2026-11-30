@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""
+Detailed debug script to understand the W matrix construction.
+"""
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+from scipy.constants import mu_0
+import scipy.sparse as sp
+
+def create_simulation_with_maps(thicknesses, sigma, survey):
+    """Create simulation with proper mappings"""
+    nlayers = len(thicknesses) + 1
+    
+    # Create wire map for parameters
+    wire_map = maps.Wires(
+        ("sigma", nlayers),
+        ("mu", nlayers), 
+        ("thicknesses", nlayers - 1),
+    )
+    
+    sigma_map = maps.ExpMap(nP=nlayers) * wire_map.sigma
+    mu_map = maps.ExpMap(nP=nlayers) * wire_map.mu
+    thicknesses_map = maps.ExpMap(nP=nlayers - 1) * wire_map.thicknesses
+    
+    # Create model vector
+    m_1D = np.r_[
+        np.log(sigma), np.log(np.ones(nlayers) * mu_0), np.log(thicknesses)
+    ]
+    
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        sigmaMap=sigma_map,
+        muMap=mu_map,
+        thicknessesMap=thicknesses_map,
+    )
+    
+    return simulation, m_1D
+
+def debug_coefficient_construction():
+    """Debug how coefficients are constructed"""
+    
+    # Single receiver case
+    print("=== SINGLE RECEIVER COEFFICIENT CONSTRUCTION ===")
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([10.0, 0.0, 30.0])
+    
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+    
+    # Manually walk through coefficient computation to see Is
+    survey_obj = simulation.survey
+    C0s = []
+    C1s = []
+    lambs = []
+    Is = []
+    n_w_past = 0
+    i_count = 0
+    
+    for src in survey_obj.source_list:
+        class_name = type(src).__name__
+        is_circular_loop = class_name == "CircularLoop"
+        is_mag_dipole = class_name == "MagDipole"
+        is_wire_loop = class_name == "LineCurrent"
+
+        if simulation.hMap is not None:
+            h = 0
+        else:
+            h = src.location[2] - simulation.topo[-1]
+
+        for rx in src.receiver_list:
+            print(f"Receiver locations shape: {rx.locations.shape}")
+            
+            # Compute receiver height
+            if rx.use_source_receiver_offset:
+                dxyz = rx.locations
+                z = h + rx.locations[:, 2]
+            else:
+                dxyz = rx.locations - src.location
+                z = h + rx.locations[:, 2] - src.location[2]
+
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"Offsets shape: {offsets.shape}")
+            
+            # computations for hankel transform...
+            lambd = simulation._fhtfilt.base / offsets[:, None]
+            print(f"Lambda shape: {lambd.shape}")
+
+            # Simple coefficients for mag dipole z-oriented
+            C0 = np.zeros_like(lambd)
+            C1 = np.zeros_like(lambd)
+            if src.orientation[2] != 0.0 and rx.orientation[2] != 0.0:
+                C0 += src.orientation[2] * rx.orientation[2] * lambd**2
+            
+            # divide by offsets to pre-do that part from the dft
+            C0s.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+            C1s.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+            lambs.append(lambd)
+            
+            n_w = 1  # Simplified
+            n_w_past += n_w
+            print(f"Is append: {np.ones(n_w, dtype=int) * i_count}")
+            Is.append(np.ones(n_w, dtype=int) * i_count)
+            i_count += 1
+
+    print(f"All Is: {Is}")
+    if Is:
+        Is_hstack = np.hstack(Is)
+        print(f"Is hstacked: {Is_hstack}")
+        print(f"Is size: {Is_hstack.size}")
+        print(f"Is max: {Is_hstack.max()}")
+        
+        n_row = Is_hstack.size
+        n_col = Is_hstack.max() + 1
+        Js = np.arange(n_row)
+        data = np.ones(n_row, dtype=int)
+        W_debug = sp.coo_matrix((data, (Is_hstack, Js)), shape=(n_col, n_row))
+        W_debug = W_debug.tocsr()
+        print(f"W_debug shape: {W_debug.shape}")
+    
+    print("\n=== MULTIPLE RECEIVER COEFFICIENT CONSTRUCTION ===")
+    # Multiple receiver case
+    receiver_locations_multi = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    receiver_multi = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_multi, orientation="z", component="both"
+    )
+    source_multi = fdem.sources.MagDipole(
+        [receiver_multi], frequency=frequencies[0], location=source_location
+    )
+    survey_multi = fdem.Survey([source_multi])
+    
+    simulation_multi, m_1D_multi = create_simulation_with_maps(thicknesses, sigma, survey_multi)
+    
+    # Manually walk through coefficient computation for multiple receivers
+    survey_obj_multi = simulation_multi.survey
+    C0s_multi = []
+    C1s_multi = []
+    lambs_multi = []
+    Is_multi = []
+    n_w_past_multi = 0
+    i_count_multi = 0
+    
+    for src in survey_obj_multi.source_list:
+        class_name = type(src).__name__
+        is_circular_loop = class_name == "CircularLoop"
+        is_mag_dipole = class_name == "MagDipole"
+        is_wire_loop = class_name == "LineCurrent"
+
+        if simulation_multi.hMap is not None:
+            h = 0
+        else:
+            h = src.location[2] - simulation_multi.topo[-1]
+
+        for rx in src.receiver_list:
+            print(f"Multi Receiver locations shape: {rx.locations.shape}")
+            
+            # Compute receiver height
+            if rx.use_source_receiver_offset:
+                dxyz = rx.locations
+                z = h + rx.locations[:, 2]
+            else:
+                dxyz = rx.locations - src.location
+                z = h + rx.locations[:, 2] - src.location[2]
+
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"Multi Offsets shape: {offsets.shape}")
+            
+            # computations for hankel transform...
+            lambd = simulation_multi._fhtfilt.base / offsets[:, None]
+            print(f"Multi Lambda shape: {lambd.shape}")
+
+            # Simple coefficients for mag dipole z-oriented
+            C0 = np.zeros_like(lambd)
+            C1 = np.zeros_like(lambd)
+            if src.orientation[2] != 0.0 and rx.orientation[2] != 0.0:
+                C0 += src.orientation[2] * rx.orientation[2] * lambd**2
+            
+            # divide by offsets to pre-do that part from the dft
+            C0s_multi.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+            C1s_multi.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+            lambs_multi.append(lambd)
+            
+            n_w = 1  # Simplified - THIS IS THE PROBLEM!
+            n_w_past_multi += n_w
+            print(f"Multi Is append: {np.ones(n_w, dtype=int) * i_count_multi}")
+            Is_multi.append(np.ones(n_w, dtype=int) * i_count_multi)
+            i_count_multi += 1
+
+    print(f"Multi All Is: {Is_multi}")
+    if Is_multi:
+        Is_hstack_multi = np.hstack(Is_multi)
+        print(f"Multi Is hstacked: {Is_hstack_multi}")
+        print(f"Multi Is size: {Is_hstack_multi.size}")
+        print(f"Multi Is max: {Is_hstack_multi.max()}")
+        
+        n_row = Is_hstack_multi.size
+        n_col = Is_hstack_multi.max() + 1
+        Js = np.arange(n_row)
+        data = np.ones(n_row, dtype=int)
+        W_debug_multi = sp.coo_matrix((data, (Is_hstack_multi, Js)), shape=(n_col, n_row))
+        W_debug_multi = W_debug_multi.tocsr()
+        print(f"Multi W_debug shape: {W_debug_multi.shape}")
+
+if __name__ == "__main__":
+    debug_coefficient_construction()

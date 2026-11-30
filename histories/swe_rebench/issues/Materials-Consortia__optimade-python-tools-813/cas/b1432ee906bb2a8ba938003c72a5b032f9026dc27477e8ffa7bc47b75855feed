@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""
+Test script to simulate the actual server flow where ParserError occurs.
+This demonstrates that ParserError currently results in 500 instead of 400.
+"""
+
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.exceptions import BadRequest
+from optimade.server.entry_collections import EntryCollection
+from optimade.server.query_params import EntryListingQueryParams
+
+
+class MockEntryCollection:
+    """Mock entry collection to test the parsing flow"""
+    
+    def __init__(self):
+        self.parser = LarkParser()
+        # We won't actually use transformer in this test
+        
+    def handle_query_params_simulated(self, params):
+        """Simulate the actual handle_query_params method behavior"""
+        cursor_kwargs = {}
+
+        if getattr(params, "filter", False):
+            try:
+                tree = self.parser.parse(params.filter)
+                # In real code, this would be: cursor_kwargs["filter"] = self.transformer.transform(tree)
+                cursor_kwargs["filter_tree"] = tree
+            except ParserError:
+                # This is the current problematic behavior - ParserError bubbles up as 500
+                raise
+            except Exception as e:
+                # This would also become 500
+                raise
+                
+        return cursor_kwargs
+
+
+def test_server_flow_with_bad_filter():
+    """Test the server flow with a bad filter to demonstrate the 500 issue"""
+    print("Testing server flow with bad filter...")
+    
+    # Create mock entry collection
+    collection = MockEntryCollection()
+    
+    # Create query params with bad filter
+    class MockParams:
+        def __init__(self, filter_str):
+            self.filter = filter_str
+    
+    bad_params = MockParams("number=0.0.1")  # Invalid filter
+    
+    try:
+        result = collection.handle_query_params_simulated(bad_params)
+        print("ERROR: Expected exception but got result:", result)
+        return False
+    except ParserError as e:
+        print(f"✓ ParserError caught: {e}")
+        print(f"  Type: {type(e)}")
+        
+        # Check if it would result in 400 or 500
+        if isinstance(e, BadRequest):
+            print("✓ Would result in 400 HTTP status")
+            return True
+        else:
+            print("✗ Would result in 500 HTTP status (THE ISSUE)")
+            print(f"  MRO: {type(e).__mro__}")
+            return False
+    except Exception as e:
+        print(f"ERROR: Unexpected exception: {type(e)} - {e}")
+        return False
+
+
+def test_expected_behavior():
+    """Test what the behavior SHOULD be after our fix"""
+    print("\nTesting what behavior SHOULD be after fix...")
+    
+    # Create query params with bad filter
+    class MockParams:
+        def __init__(self, filter_str):
+            self.filter = filter_str
+    
+    bad_params = MockParams("number=0.0.1")  # Invalid filter
+    
+    try:
+        # Simulate what SHOULD happen: ParserError -> BadRequest
+        parser = LarkParser()
+        parser.parse(bad_params.filter)
+        print("ERROR: Expected ParserError but parsing succeeded!")
+        return False
+    except ParserError as original_error:
+        print(f"Original ParserError: {original_error}")
+        
+        # What we want: Convert to BadRequest with same message
+        try:
+            bad_request = BadRequest(detail=str(original_error))
+            print(f"✓ Converted to BadRequest: {bad_request.detail}")
+            print(f"  Status code: {bad_request.status_code}")
+            return True
+        except Exception as e:
+            print(f"ERROR: Failed to create BadRequest: {e}")
+            return False
+    except Exception as e:
+        print(f"ERROR: Unexpected exception: {type(e)} - {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING SERVER FLOW WITH BAD FILTER")
+    print("=" * 70)
+    
+    success1 = test_server_flow_with_bad_filter()
+    success2 = test_expected_behavior()
+    
+    print("\n" + "=" * 70)
+    if success1 and success2:
+        print("SERVER FLOW TEST COMPLETE")
+        print("Issue confirmed: ParserError results in 500, should be 400")
+    else:
+        print("SERVER FLOW TEST INCOMPLETE")
+    print("=" * 70)

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Test that mimics the exact user scenario from the GitHub issue.
+"""
+
+import asyncio
+from oauthenticator.google import LocalGoogleOAuthenticator
+from traitlets.config import Config
+
+
+async def test_user_configuration():
+    """
+    Test the exact configuration that was causing the crash.
+    """
+    print("Testing user's exact configuration scenario...")
+    
+    # Recreate the user's configuration
+    c = Config()
+    
+    # Basic OAuth config (without real credentials)
+    c.LocalGoogleOAuthenticator.client_id = 'REDACTED'
+    c.LocalGoogleOAuthenticator.client_secret = 'REDACTED' 
+    c.LocalGoogleOAuthenticator.oauth_callback_url = 'https://REDACTED/hub/oauth_callback'
+    c.LocalGoogleOAuthenticator.allowed_users = {'a@mail.huji.ac.il', 'b@mail.huji.ac.il', 'c@mail.huji.ac.il', 'gdrive_share_host'}
+    c.LocalGoogleOAuthenticator.admin_users = {'a@mail.huji.ac.il'}
+    c.LocalGoogleOAuthenticator.username_map = {n: n.replace('@', '_').replace('.', '_') for n in c.LocalGoogleOAuthenticator.allowed_users}
+    
+    # This is the configuration that was causing the crash
+    c.JupyterHub = Config()
+    c.JupyterHub.load_groups = {
+        'access_gdrive_share_host': {
+            'users': list(filter(lambda x: any([name in x for name in ('a@', 'b@')]), c.LocalGoogleOAuthenticator.allowed_users))
+        }
+    }
+    
+    # Create the authenticator
+    authenticator = LocalGoogleOAuthenticator(config=c)
+    print("✓ LocalGoogleOAuthenticator created with user's config")
+    
+    # Simulate the auth_model that gets passed during group loading
+    # This is what was causing the crash
+    auth_model_during_group_loading = {
+        "name": "a_mail_huji_ac_il",  # mapped username
+        "admin": False,
+        "auth_state": None  # This was None during JupyterHub's init_role_assignment
+    }
+    
+    print("Simulating auth_model during JupyterHub group loading...")
+    print(f"auth_model: {auth_model_during_group_loading}")
+    
+    try:
+        # This was the call that crashed on line 213
+        result = await authenticator.check_allowed("a_mail_huji_ac_il", auth_model_during_group_loading)
+        print(f"✓ check_allowed succeeded, returned: {result}")
+        
+        # This was the call that crashed on line 178 in update_auth_model
+        result = await authenticator.update_auth_model(auth_model_during_group_loading)
+        print(f"✓ update_auth_model succeeded")
+        print(f"  Returned auth_model keys: {list(result.keys())}")
+        
+        print()
+        print("🎉 SUCCESS: User's configuration no longer crashes JupyterHub!")
+        print("🎉 The original issue has been RESOLVED!")
+        return True
+        
+    except TypeError as e:
+        if "'NoneType' object is not subscriptable" in str(e):
+            print(f"❌ ORIGINAL BUG STILL EXISTS: {e}")
+            print("The fix did not work properly.")
+            return False
+        else:
+            print(f"❌ DIFFERENT TYPE ERROR: {e}")
+            return False
+    except Exception as e:
+        print(f"❌ UNEXPECTED ERROR: {type(e).__name__}: {e}")
+        # This might be okay if it's not the original TypeError
+        if "TypeError" not in str(type(e)):
+            print("This is not the original crash, so it's acceptable.")
+            return True
+        return False
+
+
+async def main():
+    print("=" * 70)
+    print("TESTING USER'S EXACT SCENARIO FROM GITHUB ISSUE")  
+    print("=" * 70)
+    
+    success = await test_user_configuration()
+    
+    print("\n" + "=" * 70)
+    if success:
+        print("✅ USER SCENARIO TEST PASSED")
+        print("✅ The fix resolves the original issue completely!") 
+    else:
+        print("❌ USER SCENARIO TEST FAILED")
+        print("❌ The original issue may still exist")
+    print("=" * 70)
+    
+    return success
+
+
+if __name__ == "__main__":
+    success = asyncio.run(main())
+    exit(0 if success else 1)

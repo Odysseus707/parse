@@ -1,0 +1,119 @@
+#!/usr/bin/env python
+
+"""
+Final script to demonstrate the MD5 recomputation issue.
+This shows that when the state database is lost (simulating inode changes),
+MD5s are recomputed even though they should be cached.
+"""
+
+import os
+import tempfile
+import shutil
+import sqlite3
+import dvc.logger as logger
+from dvc.main import main
+
+def demonstrate_md5_recomputation_issue():
+    """Demonstrate the MD5 recomputation issue."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_final_test_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Change to test directory
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        # Initialize git repo (required for DVC)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        
+        # Initialize DVC repo
+        print("1. Initializing DVC...")
+        main(['init'])
+        
+        # Create a large directory with many files to trigger the MD5 computation message
+        data_dir = "project/data/images"
+        os.makedirs(data_dir, exist_ok=True)
+        
+        print("2. Creating test files (120 files to exceed LARGE_DIR_SIZE=100)...")
+        # Create 120 files to trigger the "Computing md5 for a large directory" message
+        for i in range(120):
+            with open(os.path.join(data_dir, f"image_{i:03d}.jpg"), "w") as f:
+                f.write(f"Fake image data for file {i}\n" * 20)  # Make files big enough
+        
+        print("3. Adding directory to DVC (first computation)...")
+        print("   You should see 'Computing md5 for a large directory project/data/images. This is only done once.'")
+        # Add the directory to DVC - this triggers MD5 computation
+        main(['add', data_dir])
+        
+        # Commit the changes
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add test data' >/dev/null 2>&1")
+        
+        print("\n4. Running status for the first time...")
+        # First status run - should not recompute since MD5s are cached
+        main(['status'])
+        
+        print("\n5. Simulating system reboot by clearing state database...")
+        # This simulates what happens on some systems after reboot:
+        # - inodes change
+        # - or state database gets corrupted/lost
+        # - or cache metadata appears changed
+        state_db_path = os.path.join('.dvc', 'state')
+        if os.path.exists(state_db_path):
+            # Let's examine what's in the database first
+            conn = sqlite3.connect(state_db_path)
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM state")
+            count_before = cursor.fetchone()[0]
+            print(f"   State database had {count_before} entries")
+            conn.close()
+            
+            # Remove the state database to simulate the issue
+            os.remove(state_db_path)
+            print("   Removed state database (simulating inode changes or reboot)")
+        else:
+            print("   No state database found!")
+        
+        print("\n6. Running status again (should recompute MD5s)...")
+        print("   You SHOULD see 'Computing md5 for a large directory...' again")
+        print("   This demonstrates the bug - MD5s should be cached!")
+        # Run status again - this will recompute MD5s because state is gone
+        main(['status'])
+        
+        print("\n" + "="*60)
+        print("ISSUE DEMONSTRATED:")
+        print("The MD5 computation happened twice for the same directory.")
+        print("This is the bug reported by the user.")
+        print("="*60)
+        
+        print("\nRoot Cause Analysis:")
+        print("- DVC caches MD5s in a state database keyed by file inode")
+        print("- After system reboot, file inodes can change")
+        print("- When inodes change, DVC can't find cached MD5s")
+        print("- This forces recomputation even though files haven't changed")
+        print("- The message says 'This is only done once' but it's done multiple times")
+        
+        print("\nProposed Fix:")
+        print("- Use additional fallback keys for state lookup:")
+        print("  * File path + mtime + size combination")
+        print("  * This would survive inode changes")
+        print("  * Only fall back to this if inode lookup fails")
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        print(f"\nCleaned up test directory: {test_dir}")
+
+if __name__ == "__main__":
+    # Enable info logging to see the MD5 computation messages
+    logger.set_level("info")
+    demonstrate_md5_recomputation_issue()

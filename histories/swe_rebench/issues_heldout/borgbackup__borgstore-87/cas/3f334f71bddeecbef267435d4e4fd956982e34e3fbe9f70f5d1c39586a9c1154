@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Detailed script to reproduce the nesting directory issue and measure performance.
+"""
+
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+
+
+def test_performance_comparison():
+    """Compare performance with different nesting levels and precreate settings"""
+    
+    nesting_levels = [0, 1, 2, 3]
+    
+    for level in nesting_levels:
+        print(f"\n=== Testing with nesting level {level} ===")
+        
+        # Test with precreate_dirs = True (current default)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backend = PosixFS(Path(tmpdir) / "store_true")
+            
+            start_time = time.time()
+            store = Store(backend=backend, levels={"test": [level]})
+            store.create()
+            create_time_true = time.time() - start_time
+            
+            # Store multiple items
+            start_time = time.time()
+            with store:
+                for i in range(10):
+                    key = f"test/{i:08x}"  # Creates keys like test/00000000, test/00000001, etc.
+                    store.store(key, f"data for {key}".encode())
+            store_time_true = time.time() - start_time
+            
+            print(f"  precreate_dirs=True:  create={create_time_true:.4f}s, store_10_items={store_time_true:.4f}s")
+        
+        # Test with precreate_dirs = False
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backend = PosixFS(Path(tmpdir) / "store_false")
+            backend.precreate_dirs = False
+            
+            start_time = time.time()
+            store = Store(backend=backend, levels={"test": [level]})
+            store.create()
+            create_time_false = time.time() - start_time
+            
+            # Store multiple items
+            start_time = time.time()
+            with store:
+                for i in range(10):
+                    key = f"test/{i:08x}"
+                    store.store(key, f"data for {key}".encode())
+            store_time_false = time.time() - start_time
+            
+            print(f"  precreate_dirs=False: create={create_time_false:.4f}s, store_10_items={store_time_false:.4f}s")
+            
+            # Calculate ratios
+            create_ratio = create_time_true / max(create_time_false, 0.0001) if create_time_false > 0 else float('inf')
+            store_ratio = store_time_true / max(store_time_false, 0.0001) if store_time_false > 0 else float('inf')
+            print(f"  Ratios: create={create_ratio:.1f}x faster, store={store_ratio:.2f}x")
+
+
+def test_sftp_like_behavior():
+    """Simulate SFTP behavior where directory creation is expensive"""
+    
+    print(f"\n=== Simulating SFTP-like expensive directory operations ===")
+    
+    # We'll monkey-patch the mkdir to simulate latency
+    original_mkdir = PosixFS.mkdir
+    
+    def slow_mkdir(self, name):
+        # Simulate network latency for directory creation
+        time.sleep(0.01)  # 10ms delay per mkdir
+        return original_mkdir(self, name)
+    
+    PosixFS.mkdir = slow_mkdir
+    
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            backend = PosixFS(Path(tmpdir) / "slow_store")
+            
+            start_time = time.time()
+            store = Store(backend=backend, levels={"test": [2]})
+            store.create()
+            create_time_slow = time.time() - start_time
+            print(f"  Slow mkdir simulation - create time: {create_time_slow:.4f}s")
+            
+            # Reset to fast mkdir for storing
+            PosixFS.mkdir = original_mkdir
+            
+            start_time = time.time()
+            with store:
+                for i in range(5):
+                    key = f"test/{i:08x}"
+                    store.store(key, f"data for {key}".encode())
+            store_time_normal = time.time() - start_time
+            print(f"  Normal store time: {store_time_normal:.4f}s")
+            
+    finally:
+        # Restore original method
+        PosixFS.mkdir = original_mkdir
+
+
+if __name__ == "__main__":
+    test_performance_comparison()
+    test_sftp_like_behavior()

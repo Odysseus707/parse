@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+
+"""
+Test that demonstrates the session cookie path fix working correctly
+with actual application mounting.
+"""
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+from starlette.routing import Mount, Route
+import re
+
+
+async def set_session(request):
+    """Endpoint to set a session value"""
+    request.session["user_id"] = "12345"
+    request.session["username"] = "testuser"
+    return JSONResponse({"message": "Session set"})
+
+
+async def get_session(request):
+    """Endpoint to get session values"""
+    return JSONResponse({"session": dict(request.session)})
+
+
+async def clear_session(request):
+    """Endpoint to clear session"""
+    request.session.clear()
+    return JSONResponse({"message": "Session cleared"})
+
+
+def create_user_service():
+    """Create a user service application that will be mounted"""
+    app = Starlette()
+    app.add_route("/login", set_session, methods=["POST"])
+    app.add_route("/profile", get_session, methods=["GET"]) 
+    app.add_route("/logout", clear_session, methods=["POST"])
+    # Add session middleware
+    app.add_middleware(SessionMiddleware, secret_key="super-secret-key")
+    return app
+
+
+def test_mounted_session_scoping():
+    """Test that session cookies are properly scoped when app is mounted"""
+    print("🧪 Testing Session Cookie Path Fix")
+    print("=" * 50)
+    
+    # Create user service app
+    user_service = create_user_service()
+    
+    # Create main API app that mounts the user service
+    routes = [
+        Mount("/users", app=user_service),
+        Route("/health", lambda r: JSONResponse({"status": "ok"})),
+    ]
+    api_app = Starlette(routes=routes)
+    
+    client = TestClient(api_app)
+    
+    # Test 1: Health check on main app
+    print("\n✅ Test 1: Main app health check")
+    response = client.get("/health")
+    assert response.status_code == 200
+    print(f"   Status: {response.status_code}")
+    print(f"   Response: {response.json()}")
+    
+    # Test 2: Login through mounted app
+    print("\n✅ Test 2: Login through mounted app (/users/login)")
+    response = client.post("/users/login")
+    assert response.status_code == 200
+    
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"   Status: {response.status_code}")
+    print(f"   Set-Cookie: {set_cookie}")
+    
+    # Verify cookie path is correct
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    cookie_path = path_match.group(1) if path_match else None
+    print(f"   Cookie Path: {cookie_path}")
+    
+    assert cookie_path == "/users", f"Expected '/users', got '{cookie_path}'"
+    print("   🎯 Cookie path is correctly set to mount point!")
+    
+    # Test 3: Access profile with session cookie
+    print("\n✅ Test 3: Access profile with session (/users/profile)")
+    response = client.get("/users/profile")
+    assert response.status_code == 200
+    
+    session_data = response.json()
+    print(f"   Status: {response.status_code}")
+    print(f"   Session Data: {session_data}")
+    
+    # Verify session data is present
+    assert "user_id" in session_data["session"]
+    assert session_data["session"]["user_id"] == "12345"
+    assert "username" in session_data["session"]
+    assert session_data["session"]["username"] == "testuser"
+    print("   🎯 Session data correctly retrieved!")
+    
+    # Test 4: Logout through mounted app
+    print("\n✅ Test 4: Logout through mounted app (/users/logout)")
+    response = client.post("/users/logout")
+    assert response.status_code == 200
+    
+    clear_cookie = response.headers.get("set-cookie", "")
+    print(f"   Status: {response.status_code}")
+    print(f"   Set-Cookie: {clear_cookie}")
+    
+    # Verify clearing cookie also has correct path
+    if clear_cookie:
+        clear_path_match = re.search(r"path=([^;]+)", clear_cookie)
+        clear_cookie_path = clear_path_match.group(1) if clear_path_match else None
+        print(f"   Clear Cookie Path: {clear_cookie_path}")
+        assert clear_cookie_path == "/users", f"Expected '/users', got '{clear_cookie_path}'"
+        print("   🎯 Clear cookie path is correctly set!")
+    
+    # Test 5: Verify session is cleared
+    print("\n✅ Test 5: Verify session is cleared")
+    response = client.get("/users/profile")
+    assert response.status_code == 200
+    
+    session_data = response.json()
+    print(f"   Status: {response.status_code}")
+    print(f"   Session Data: {session_data}")
+    
+    # Verify session is empty
+    assert session_data["session"] == {}
+    print("   🎯 Session correctly cleared!")
+    
+    print("\n" + "=" * 50)
+    print("🎉 ALL TESTS PASSED!")
+    print("✅ Session cookies are properly scoped to mount points")
+    print("✅ Fix is working correctly!")
+
+
+def test_multiple_mounts():
+    """Test with multiple mounted applications"""
+    print("\n\n🧪 Testing Multiple Mounted Applications")
+    print("=" * 50)
+    
+    # Create two different services
+    user_service = create_user_service()
+    admin_service = create_user_service()  # Reuse for simplicity
+    
+    # Mount both services
+    routes = [
+        Mount("/api/v1/users", app=user_service),
+        Mount("/api/v1/admin", app=admin_service),
+        Route("/health", lambda r: JSONResponse({"status": "ok"})),
+    ]
+    app = Starlette(routes=routes)
+    
+    client = TestClient(app)
+    
+    # Test user service
+    print("\n✅ Testing user service at /api/v1/users")
+    response = client.post("/api/v1/users/login")
+    assert response.status_code == 200
+    
+    set_cookie = response.headers.get("set-cookie", "")
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    cookie_path = path_match.group(1) if path_match else None
+    
+    print(f"   User service cookie path: {cookie_path}")
+    assert cookie_path == "/api/v1/users"
+    print("   🎯 User service cookie path correct!")
+    
+    # Test admin service
+    print("\n✅ Testing admin service at /api/v1/admin")
+    response = client.post("/api/v1/admin/login")
+    assert response.status_code == 200
+    
+    set_cookie = response.headers.get("set-cookie", "")
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    cookie_path = path_match.group(1) if path_match else None
+    
+    print(f"   Admin service cookie path: {cookie_path}")
+    assert cookie_path == "/api/v1/admin"
+    print("   🎯 Admin service cookie path correct!")
+    
+    print("\n" + "=" * 50)
+    print("🎉 MULTIPLE MOUNTS TEST PASSED!")
+    print("✅ Each mounted app has its own properly scoped cookies")
+
+
+if __name__ == "__main__":
+    test_mounted_session_scoping()
+    test_multiple_mounts()
+    print("\n🎊 COMPLETE SUCCESS! 🎊")
+    print("The session cookie path fix is working perfectly!")

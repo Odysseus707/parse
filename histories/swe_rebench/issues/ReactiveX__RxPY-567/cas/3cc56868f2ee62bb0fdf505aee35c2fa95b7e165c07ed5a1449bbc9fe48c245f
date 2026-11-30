@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Script to reproduce the deadlock in AsyncIOThreadSafeScheduler"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import logging
+import sys
+import time
+
+def print_threads_traces(_):
+    import traceback
+    print("\n*** STACKTRACE - START ***\n")
+    code = []
+    for threadId, stack in sys._current_frames().items():
+        code.append("\n# ThreadID: %s" % threadId)
+        for filename, lineno, name, line in traceback.extract_stack(stack):
+            code.append('File: "%s", line %d, in %s' % (filename,
+                                                        lineno, name))
+            if line:
+                code.append("  %s" % (line.strip()))
+
+    for line in code:
+        print(line)
+    print("\n*** STACKTRACE - END ***\n")
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='[%(threadName)s|%(levelname).5s|%(name).32s:%(lineno)d] %(message)s'
+)
+
+logger = logging.getLogger('repro')
+
+print("Creating event loop and scheduler...")
+loop = asyncio.get_event_loop()
+scheduler = AsyncIOThreadSafeScheduler(loop)
+
+print("Creating subject...")
+src = Subject()
+
+def log_and_push_another_one(msg):
+    logger.info(f"Received: {msg}")
+    src.on_next(msg + "0")  # This pushes back to the same source
+    logger.info('Done processing')
+
+print("Setting up observable chain with two delays...")
+# Two delays are needed to break the cycle of action self-rescheduling in delay.py.
+# That will cause setting cancelable.disposable = mad, which will cause previous
+# disposable to be disposed, which will cause scheduler to wait for confirmation,
+# which causes deadlock.
+obs = src.pipe(ops.delay(1.0, scheduler=scheduler), ops.delay(1.0, scheduler=scheduler))
+obs.subscribe(log_and_push_another_one)
+
+print("Setting up stack trace printer...")
+# After few seconds print stack trace of each thread, in another thread.
+rx.of(1).pipe(ops.delay(6.0)).subscribe(print_threads_traces)
+
+print("Starting the chain...")
+loop.call_soon(src.on_next, "Message0")
+
+print("Running event loop... (should deadlock after ~6 seconds)")
+try:
+    loop.run_forever()
+except KeyboardInterrupt:
+    print("Interrupted!")
+    loop.stop()

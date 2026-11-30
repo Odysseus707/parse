@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix for STIX datastore version field issues.
+"""
+
+import stix2.datastore
+import stix2.datastore.memory
+import stix2.v21
+
+def test_scos_without_timestamps():
+    """Test that SCOs without created/modified fields work correctly."""
+    print("Testing SCOs without timestamp fields...")
+    
+    # Set up data stores
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    # Test various SCOs
+    test_objects = [
+        stix2.v21.Software(name="test-software"),
+        stix2.v21.IPv4Address(value="192.168.1.1"),
+        stix2.v21.File(name="test.txt"),
+    ]
+    
+    for obj in test_objects:
+        print(f"\nTesting {obj.type} object...")
+        print(f"  Has 'created': {'created' in obj}")
+        print(f"  Has 'modified': {'modified' in obj}")
+        
+        # Add to both stores
+        m1.add(obj)
+        m2.add(obj)
+        
+        # Retrieve from composite store - this should not fail
+        try:
+            result = c.get(obj.id)
+            print(f"  SUCCESS: Retrieved {result.type} with ID {result.id}")
+            
+            # Test all_versions as well
+            all_versions = c.all_versions(obj.id)
+            print(f"  SUCCESS: Found {len(all_versions)} version(s)")
+            
+        except Exception as e:
+            print(f"  ERROR: {e}")
+            return False
+            
+    return True
+
+def test_sdos_with_timestamps():
+    """Test that SDOs with created/modified fields still work correctly."""
+    print("\nTesting SDOs with timestamp fields...")
+    
+    # Set up data stores
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    # Test SDOs
+    test_objects = [
+        stix2.v21.Indicator(
+            pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+            pattern_type="stix"
+        ),
+        stix2.v21.Malware(name="test-malware", is_family=False),
+    ]
+    
+    for obj in test_objects:
+        print(f"\nTesting {obj.type} object...")
+        print(f"  Has 'created': {'created' in obj}")
+        print(f"  Has 'modified': {'modified' in obj}")
+        
+        # Add to both stores
+        m1.add(obj)
+        m2.add(obj)
+        
+        # Retrieve from composite store
+        try:
+            result = c.get(obj.id)
+            print(f"  SUCCESS: Retrieved {result.type} with ID {result.id}")
+            print(f"  Created: {result.created}")
+            print(f"  Modified: {result.modified}")
+            
+            # Test all_versions
+            all_versions = c.all_versions(obj.id)
+            print(f"  SUCCESS: Found {len(all_versions)} version(s)")
+            
+        except Exception as e:
+            print(f"  ERROR: {e}")
+            return False
+            
+    return True
+
+def test_mixed_objects():
+    """Test mixed scenarios with both versioned and non-versioned objects."""
+    print("\nTesting mixed object types...")
+    
+    # Set up data stores
+    store = stix2.datastore.memory.MemoryStore()
+    
+    # Add both SDOs and SCOs
+    sdo = stix2.v21.Indicator(
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    sco = stix2.v21.Software(name="mixed-test")
+    
+    store.add(sdo)
+    store.add(sco)
+    
+    # Query should work for both
+    try:
+        sdo_result = store.get(sdo.id)
+        sco_result = store.get(sco.id)
+        print(f"  SUCCESS: Retrieved SDO {sdo_result.type}")
+        print(f"  SUCCESS: Retrieved SCO {sco_result.type}")
+        
+        # Query all objects
+        all_objects = store.query()
+        print(f"  SUCCESS: Queried {len(all_objects)} total objects")
+        
+    except Exception as e:
+        print(f"  ERROR: {e}")
+        return False
+        
+    return True
+
+def test_deduplication_scenarios():
+    """Test deduplication with various object types."""
+    print("\nTesting deduplication scenarios...")
+    
+    from stix2.utils import deduplicate
+    
+    # Test SCOs (no timestamps)
+    sco1 = stix2.v21.Software(name="test1")
+    sco2 = stix2.v21.Software(name="test2") 
+    sco3 = stix2.v21.Software(name="test1")  # Duplicate name but different ID
+    
+    sco_list = [sco1, sco2, sco3]
+    deduped_scos = deduplicate(sco_list)
+    print(f"  SCO deduplication: {len(sco_list)} -> {len(deduped_scos)} objects")
+    
+    # Test SDOs (with timestamps)
+    sdo1 = stix2.v21.Indicator(
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    sdo2 = stix2.v21.Indicator(
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )  # Same pattern, same ID, same timestamps - should deduplicate to 1
+    
+    sdo_list = [sdo1, sdo2]
+    deduped_sdos = deduplicate(sdo_list)
+    print(f"  SDO deduplication: {len(sdo_list)} -> {len(deduped_sdos)} objects")
+    
+    # Mixed list
+    mixed_list = [sco1, sco2, sdo1, sdo2]
+    deduped_mixed = deduplicate(mixed_list)
+    print(f"  Mixed deduplication: {len(mixed_list)} -> {len(deduped_mixed)} objects")
+    
+    return True
+
+def test_sorting_scenarios():
+    """Test sorting with various object types.""" 
+    print("\nTesting sorting scenarios...")
+    
+    from stix2.utils import sort_objects_by_version
+    
+    # Test with SDOs (have timestamps)
+    sdo1 = stix2.v21.Indicator(
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    
+    # Test with SCOs (no timestamps)
+    sco1 = stix2.v21.Software(name="test-software")
+    sco2 = stix2.v21.File(name="test-file")
+    
+    mixed_objects = [sco1, sdo1, sco2]
+    
+    try:
+        sorted_objects = sort_objects_by_version(mixed_objects)
+        print(f"  SUCCESS: Sorted {len(mixed_objects)} mixed objects")
+        for obj in sorted_objects:
+            has_timestamps = 'created' in obj or 'modified' in obj
+            print(f"    {obj.type}: {'has timestamps' if has_timestamps else 'no timestamps'}")
+        return True
+    except Exception as e:
+        print(f"  ERROR in sorting: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("COMPREHENSIVE TEST OF STIX DATASTORE FIXES")
+    print("=" * 70)
+    
+    all_passed = True
+    
+    all_passed &= test_scos_without_timestamps()
+    all_passed &= test_sdos_with_timestamps() 
+    all_passed &= test_mixed_objects()
+    all_passed &= test_deduplication_scenarios()
+    all_passed &= test_sorting_scenarios()
+    
+    print("\n" + "=" * 70)
+    if all_passed:
+        print("ALL TESTS PASSED - FIX IS WORKING CORRECTLY!")
+    else:
+        print("SOME TESTS FAILED - NEEDS MORE WORK")
+    print("=" * 70)

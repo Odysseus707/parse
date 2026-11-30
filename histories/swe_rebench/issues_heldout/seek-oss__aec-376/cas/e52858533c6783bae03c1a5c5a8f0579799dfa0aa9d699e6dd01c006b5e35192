@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Test that the fix prevents empty name parameters from affecting all instances.
+"""
+
+from moto import mock_ec2
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import start, stop, terminate, describe, launch
+
+
+def test_function_with_empty_name_fixed(func_name, func):
+    """Test that a function now properly rejects empty name parameter."""
+    
+    print(f"\n=== Testing {func_name} with empty name (should be rejected) ===")
+    
+    # Mock AWS
+    mock = mock_ec2()
+    mock.start()
+    
+    try:
+        # Set up mock config
+        config = {
+            "region": "us-east-1",
+        }
+        
+        ami_id = AMIS[0]["ami_id"]
+        
+        # Create some test instances
+        print("Creating test instances...")
+        instance1 = launch(config, "test-instance-1", ami=ami_id)
+        instance2 = launch(config, "test-instance-2", ami=ami_id)
+        instance3 = launch(config, "test-instance-3", ami=ami_id)
+        
+        instance_ids_before = [inst["InstanceId"] for inst in describe(config)]
+        print(f"Created {len(instance_ids_before)} instances: {instance_ids_before}")
+        
+        # Call function with empty name - should now raise an error
+        print(f"Calling {func_name} with empty name (should be rejected)...")
+        try:
+            result = func(config, "")  # Empty name
+            print(f"❌ UNEXPECTED: Function succeeded with result: {result}")
+            return False  # Should not reach here
+                
+        except ValueError as e:
+            if "Instance name cannot be empty" in str(e):
+                print(f"✅ EXPECTED: Function properly rejected empty name: {e}")
+                # Verify instances are still there
+                instances_after = describe(config)
+                instance_ids_after = [inst["InstanceId"] for inst in instances_after]
+                if len(instance_ids_after) == len(instance_ids_before):
+                    print(f"✅ CONFIRMED: No instances were affected ({len(instance_ids_after)} remain)")
+                    return True
+                else:
+                    print(f"❌ ERROR: Instances were affected despite rejection")
+                    return False
+            else:
+                print(f"❌ UNEXPECTED: Wrong error message: {e}")
+                return False
+        except Exception as e:
+            print(f"❌ UNEXPECTED: Different exception occurred: {e}")
+            return False
+            
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    print("Testing that the fix prevents empty name parameters...")
+    
+    functions_to_test = [
+        ("terminate", terminate),
+        ("start", start),
+        ("stop", stop),
+    ]
+    
+    results = {}
+    for func_name, func in functions_to_test:
+        results[func_name] = test_function_with_empty_name_fixed(func_name, func)
+    
+    print("\n=== SUMMARY ===")
+    all_fixed = True
+    for func_name, properly_rejected in results.items():
+        if properly_rejected:
+            print(f"✅ {func_name}: PROPERLY REJECTS empty name")
+        else:
+            print(f"❌ {func_name}: Still has the issue")
+            all_fixed = False
+    
+    if all_fixed:
+        print("\n🎉 ALL FUNCTIONS FIXED: Empty name parameters are now properly rejected!")
+    else:
+        print("\n⚠️  Some functions still need fixing")

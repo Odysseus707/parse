@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for treq.collect() closing transport on collector exception.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from treq.client import _BufferedResponse
+from treq import collect
+
+
+class FailingCollector:
+    """A collector that fails after receiving some data."""
+    
+    def __init__(self, fail_after_chunks=1):
+        self.chunks_received = 0
+        self.fail_after_chunks = fail_after_chunks
+        
+    def __call__(self, data):
+        self.chunks_received += 1
+        print(f"Collector received chunk {self.chunks_received}: {data}")
+        if self.chunks_received >= self.fail_after_chunks:
+            raise ValueError("Intentional failure in collector")
+
+
+class MockTransport:
+    """Mock transport to track if loseConnection is called."""
+    
+    def __init__(self):
+        self.lose_connection_called = False
+        self.write_calls = []
+        
+    def loseConnection(self):
+        print("Transport.loseConnection() called!")
+        self.lose_connection_called = True
+        
+    def write(self, data):
+        self.write_calls.append(data)
+
+
+class MockHTTPProtocol:
+    """Mock HTTP protocol that properly connects transport."""
+    
+    def __init__(self):
+        self.transport = None
+        self.connected = 0
+        
+    def makeConnection(self, transport):
+        self.transport = transport
+        self.connected = 1
+        
+    def dataReceived(self, data):
+        # Simulate delivering data to our collector
+        pass
+
+
+def test_collect_with_realistic_setup():
+    """Test collect() with a more realistic setup that mimics real Twisted usage."""
+    
+    print("=== Testing collect() with realistic transport setup ===")
+    
+    # Mock response setup
+    response = mock.Mock()
+    body_collector = None
+    mock_protocol = MockHTTPProtocol()
+    
+    def deliverBody(collector):
+        nonlocal body_collector
+        body_collector = collector
+        # Simulate Twisted's makeConnection call
+        transport = MockTransport()
+        collector.makeConnection(transport)
+        print(f"Body collector connected with transport: {transport}")
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create failing collector
+    failing_collector = FailingCollector(fail_after_chunks=1)
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    print(f"Collect called, got deferred: {d}")
+    
+    print("Sending data chunks...")
+    
+    # Send first chunk - should trigger failure
+    print("About to send chunk1...")
+    try:
+        body_collector.dataReceived(b'chunk1')
+        print("ERROR: Should have thrown exception!")
+    except Exception as e:
+        print(f"Exception caught: {e}")
+        # Check if transport was closed
+        transport = body_collector.transport
+        if transport and transport.lose_connection_called:
+            print("✓ SUCCESS: Transport.loseConnection() was called")
+        else:
+            print("✗ FAILURE: Transport.loseConnection() was NOT called")
+    
+    print(f"Chunks received by collector: {failing_collector.chunks_received}")
+    
+    return body_collector.transport.lose_connection_called if body_collector.transport else False
+
+
+def test_collect_success_case():
+    """Test that successful collection still works normally."""
+    
+    print("\n=== Testing collect() with successful collector ===")
+    
+    # Mock response setup
+    response = mock.Mock()
+    body_collector = None
+    
+    def deliverBody(collector):
+        nonlocal body_collector
+        body_collector = collector
+        # Simulate Twisted's makeConnection call
+        transport = MockTransport()
+        collector.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create successful collector
+    data_received = []
+    successful_collector = lambda data: data_received.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, successful_collector)
+    
+    # Send chunks
+    body_collector.dataReceived(b'chunk1')
+    body_collector.dataReceived(b'chunk2')
+    body_collector.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    result = d.result
+    print(f"Deferred result: {result}")
+    print(f"Data received: {data_received}")
+    
+    # Transport should NOT be closed in success case
+    transport = body_collector.transport
+    if transport and transport.lose_connection_called:
+        print("✗ FAILURE: Transport was incorrectly closed in success case")
+        return False
+    else:
+        print("✓ SUCCESS: Transport correctly remained open in success case")
+        return True
+
+
+if __name__ == "__main__":
+    success_test_result = test_collect_success_case()
+    failure_test_result = test_collect_with_realistic_setup()
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Success case test: {'PASS' if success_test_result else 'FAIL'}")
+    print(f"Failure case test: {'PASS' if failure_test_result else 'FAIL'}")
+    
+    if success_test_result and failure_test_result:
+        print("✓ All tests passed!")
+        sys.exit(0)
+    else:
+        print("✗ Some tests failed!")
+        sys.exit(1)

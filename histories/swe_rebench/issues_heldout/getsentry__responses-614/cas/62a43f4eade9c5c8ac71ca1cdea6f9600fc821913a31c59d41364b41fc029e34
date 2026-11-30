@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to validate our fix works and doesn't break existing functionality.
+"""
+
+import requests
+import responses
+
+
+def test_original_issue_fixed():
+    """Test that the original issue from GitHub is fixed."""
+    print("Testing original issue fix...")
+    
+    def make_request(verb):
+        try:
+            requests.request(verb, "https://httpbin.org/delay/2", timeout=1)
+        except requests.ReadTimeout as exc:
+            return type(exc.request)
+
+    @responses.activate
+    def test_get():
+        responses.get("https://httpbin.org/delay/2", body=requests.ReadTimeout("Timeout"))
+        result = make_request("GET")
+        assert result == requests.models.PreparedRequest, f"Expected PreparedRequest, got {result}"
+        print("✅ GET request exception has request attached")
+
+    @responses.activate
+    def test_post():
+        responses.post("https://httpbin.org/delay/2", body=requests.ReadTimeout("Timeout"))
+        result = make_request("POST")
+        assert result == requests.models.PreparedRequest, f"Expected PreparedRequest, got {result}"
+        print("✅ POST request exception has request attached")
+
+    test_get()
+    test_post()
+
+
+def test_normal_responses_still_work():
+    """Ensure normal responses still work correctly."""
+    print("Testing normal responses still work...")
+    
+    @responses.activate
+    def test():
+        responses.get("https://api.example.com/users", json={"users": ["alice", "bob"]}, status=200)
+        responses.post("https://api.example.com/users", json={"id": 123}, status=201)
+        
+        # Test GET
+        resp = requests.get("https://api.example.com/users")
+        assert resp.status_code == 200
+        assert resp.json() == {"users": ["alice", "bob"]}
+        
+        # Test POST
+        resp = requests.post("https://api.example.com/users", json={"name": "charlie"})
+        assert resp.status_code == 201
+        assert resp.json() == {"id": 123}
+        
+        print("✅ Normal responses work correctly")
+
+    test()
+
+
+def test_various_exception_types():
+    """Test that various exception types work with request attachment."""
+    print("Testing various exception types...")
+    
+    @responses.activate
+    def test():
+        # Test different exception types
+        responses.get("https://fail1.com", body=requests.ConnectionError("Connection failed"))
+        responses.post("https://fail2.com", body=requests.Timeout("Timeout occurred"))
+        responses.put("https://fail3.com", body=requests.HTTPError("HTTP Error"))
+        
+        # Test ConnectionError
+        try:
+            requests.get("https://fail1.com")
+            assert False, "Should have raised ConnectionError"
+        except requests.ConnectionError as exc:
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "https://fail1.com/"
+            print("✅ ConnectionError has request attached")
+        
+        # Test Timeout
+        try:
+            requests.post("https://fail2.com")
+            assert False, "Should have raised Timeout"
+        except requests.Timeout as exc:
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "https://fail2.com/"
+            print("✅ Timeout has request attached")
+            
+        # Test HTTPError
+        try:
+            requests.put("https://fail3.com")
+            assert False, "Should have raised HTTPError"
+        except requests.HTTPError as exc:
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "https://fail3.com/"
+            print("✅ HTTPError has request attached")
+
+    test()
+
+
+def test_callback_exceptions():
+    """Test that callback exceptions also work."""
+    print("Testing callback exceptions...")
+    
+    @responses.activate
+    def test():
+        def failing_callback(request):
+            return requests.RequestException("Callback failed")
+            
+        def body_exception_callback(request):
+            return (200, {}, requests.ConnectionError("Body connection error"))
+        
+        responses.add_callback(responses.GET, "https://callback1.com", callback=failing_callback)
+        responses.add_callback(responses.POST, "https://callback2.com", callback=body_exception_callback)
+        
+        # Test callback that returns exception
+        try:
+            requests.get("https://callback1.com")
+            assert False, "Should have raised RequestException"
+        except requests.RequestException as exc:
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "https://callback1.com/"
+            print("✅ Callback exception has request attached")
+            
+        # Test callback that returns exception in body
+        try:
+            requests.post("https://callback2.com")
+            assert False, "Should have raised ConnectionError"
+        except requests.ConnectionError as exc:
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "https://callback2.com/"
+            print("✅ Callback body exception has request attached")
+
+    test()
+
+
+def test_request_attributes():
+    """Test that request attributes are properly accessible."""
+    print("Testing request attributes accessibility...")
+    
+    @responses.activate
+    def test():
+        responses.get("https://attr-test.com/api/data?param=test", 
+                     body=requests.HTTPError("Forbidden"))
+        
+        try:
+            requests.get("https://attr-test.com/api/data?param=test",
+                        headers={"Authorization": "Bearer token123"},
+                        json={"key": "value"})
+            assert False, "Should have raised HTTPError"
+        except requests.HTTPError as exc:
+            assert isinstance(exc.request, requests.PreparedRequest)
+            
+            # Check request attributes
+            assert exc.request.method == "GET"
+            assert exc.request.url == "https://attr-test.com/api/data?param=test"
+            assert "Authorization" in exc.request.headers
+            assert exc.request.headers["Authorization"] == "Bearer token123"
+            
+            print("✅ Request attributes are accessible and correct")
+
+    test()
+
+
+if __name__ == "__main__":
+    print("Running comprehensive tests...")
+    print("=" * 60)
+    
+    test_original_issue_fixed()
+    test_normal_responses_still_work()
+    test_various_exception_types()
+    test_callback_exceptions()
+    test_request_attributes()
+    
+    print("=" * 60)
+    print("✅ ALL COMPREHENSIVE TESTS PASSED!")
+    print("The fix works correctly and doesn't break existing functionality.")

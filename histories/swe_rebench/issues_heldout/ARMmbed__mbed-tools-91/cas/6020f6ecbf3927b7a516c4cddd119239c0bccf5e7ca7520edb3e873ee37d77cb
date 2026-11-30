@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+Test various problematic .lib file scenarios that could cause clone failures.
+"""
+
+import tempfile
+import pathlib
+import os
+from unittest.mock import patch, MagicMock
+
+from mbed_tools.project._internal.libraries import LibraryReferences, MbedLibReference
+from mbed_tools.project.exceptions import VersionControlError
+from mbed_tools.project._internal import git_utils
+
+
+def test_various_lib_scenarios():
+    """Test different .lib file content scenarios."""
+    
+    test_cases = [
+        # Normal case with hash
+        "https://github.com/ARMmbed/mbed-os/#17dc3dc2e6e2817a8bd3df62f38583319f0e4fed",
+        
+        # URL without hash
+        "https://github.com/ARMmbed/mbed-os/",
+        
+        # URL without trailing slash  
+        "https://github.com/ARMmbed/mbed-os",
+        
+        # Different URL format
+        "https://github.com/ARMmbed/mbed-os.git",
+        
+        # URL with trailing slash and hash
+        "https://github.com/ARMmbed/mbed-os/#abcdef1234567890",
+        
+        # Malformed - extra spaces
+        " https://github.com/ARMmbed/mbed-os/#17dc3dc2e6e2817a8bd3df62f38583319f0e4fed ",
+        
+        # Empty line
+        "",
+        
+        # Just whitespace
+        "   \n\t  ",
+    ]
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = pathlib.Path(tmpdir)
+        
+        for i, content in enumerate(test_cases):
+            print(f"\n--- Test case {i+1}: {repr(content)} ---")
+            
+            # Create .lib file
+            lib_file = tmp_path / f"test{i}.lib"
+            try:
+                lib_file.write_text(content)
+            except Exception as e:
+                print(f"Failed to write lib file: {e}")
+                continue
+                
+            # Create lib reference
+            lib_ref = MbedLibReference(lib_file, tmp_path / f"test{i}")
+            
+            try:
+                git_ref = lib_ref.get_git_reference()
+                print(f"Parsed URL: {repr(git_ref.repo_url)}")
+                print(f"Parsed ref: {repr(git_ref.ref)}")
+                
+                # Test if URL is valid-ish
+                if not git_ref.repo_url or git_ref.repo_url.isspace():
+                    print("Invalid URL - empty or whitespace")
+                    continue
+                    
+            except Exception as e:
+                print(f"Failed to parse git reference: {e}")
+                continue
+
+
+def test_clone_failure_scenarios():
+    """Test scenarios where git clone actually fails."""
+    print("\n=== Testing actual clone failure scenarios ===")
+    
+    failure_cases = [
+        # Non-existent repository
+        "https://github.com/ARMmbed/non-existent-repo/",
+        
+        # Invalid URL format
+        "not-a-valid-url",
+        
+        # URL without protocol
+        "github.com/ARMmbed/mbed-os/",
+        
+        # Private repository (should fail auth)
+        "https://github.com/ARMmbed/private-repo/",
+    ]
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dst_path = pathlib.Path(tmpdir) / "clone_dest"
+        
+        for url in failure_cases:
+            print(f"\n--- Testing clone of: {url} ---")
+            
+            try:
+                # This should fail
+                repo = git_utils.clone(url, dst_path)
+                print("UNEXPECTED: Clone succeeded!")
+                # Clean up if it somehow succeeds
+                if dst_path.exists():
+                    import shutil
+                    shutil.rmtree(dst_path)
+            except VersionControlError as e:
+                print(f"Expected failure: {e}")
+            except Exception as e:
+                print(f"Unexpected error: {type(e).__name__}: {e}")
+
+
+def test_network_issues_simulation():
+    """Simulate network issues by mocking git operations."""
+    print("\n=== Simulating network/Git issues ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dst_path = pathlib.Path(tmpdir) / "test_clone"
+        
+        # Test 1: Network timeout simulation
+        print("\n--- Simulating network timeout ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError(
+                "git clone",
+                128,
+                stderr=b"fatal: unable to access 'https://github.com/ARMmbed/mbed-os/': Failed to connect to github.com port 443: Connection timed out"
+            )
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                print(f"Expected error: {e}")
+        
+        # Test 2: Authentication required
+        print("\n--- Simulating authentication failure ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError(
+                "git clone",
+                128,
+                stderr=b"fatal: could not read Username for 'https://github.com': No such device or address"
+            )
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                print(f"Expected error: {e}")
+        
+        # Test 3: Repository not found
+        print("\n--- Simulating repository not found ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError(
+                "git clone",
+                128,
+                stderr=b"fatal: repository 'https://github.com/ARMmbed/nonexistent/' not found"
+            )
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/nonexistent/", dst_path)
+                print("UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                print(f"Expected error: {e}")
+
+
+if __name__ == "__main__":
+    print("Testing various .lib file and clone failure scenarios...")
+    
+    test_various_lib_scenarios()
+    test_clone_failure_scenarios()
+    test_network_issues_simulation()
+    
+    print("\n=== Summary ===")
+    print("Various edge cases tested. The most likely real-world issues are:")
+    print("1. Network connectivity problems")
+    print("2. Authentication issues") 
+    print("3. Repository moved/removed")
+    print("4. GitHub rate limiting")
+    print("5. Temporary service outages")

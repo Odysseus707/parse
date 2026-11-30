@@ -1,0 +1,94 @@
+#!/usr/bin/env python
+"""
+Test case that could be added to the official test suite to verify 
+the utility factory permission fix.
+"""
+
+import unittest
+from zope.interface import Interface, implementer
+
+try:
+    from zope.security.checker import CheckerPublic
+except ImportError: # pragma: no cover
+    CheckerPublic = None
+
+try:
+    from zope.component.tests.test_zcml import skipIfNoSecurity
+except ImportError:
+    def skipIfNoSecurity(func):
+        return func
+
+def _makeConfigContext():
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, discriminator, callable, args, kw=None):
+            if kw is None:
+                kw = {}
+            self._actions.append((discriminator, {
+                'callable': callable,
+                'args': args,
+                'kw': kw}))
+    return _Context()
+
+
+class TestUtilityFactoryPermission(unittest.TestCase):
+    """Test that utility registrations with factory and permission work correctly."""
+
+    def _callFUT(self, *args, **kw):
+        from zope.component.zcml import utility
+        return utility(*args, **kw)
+
+    @skipIfNoSecurity
+    def test_w_factory_w_provides_w_permission(self):
+        """Test utility with factory, provides, and permission.
+        
+        This test verifies that when a utility is registered with both
+        a factory and a permission, the factory is properly wrapped
+        with protectedFactory to ensure security is applied to 
+        instances created by the factory.
+        """
+        from zope.interface import Interface
+        from zope.component.security import PermissionProxy
+        
+        class IFoo(Interface):
+            def bar(self):
+                "bar"
+                
+        @implementer(IFoo)
+        class Foo(object):
+            bar = lambda self: "test"
+            
+        _cfg_ctx = _makeConfigContext()
+        self._callFUT(_cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+        
+        self.assertEqual(len(_cfg_ctx._actions), 2)
+        self.assertEqual(_cfg_ctx._actions[0][0], ())
+        
+        # Register the utility
+        action = _cfg_ctx._actions[0][1]
+        self.assertEqual(action['args'][0], 'registerUtility')
+        self.assertEqual(action['args'][1], None)  # No component
+        self.assertEqual(action['args'][2], IFoo)
+        self.assertEqual(action['args'][3], '')  # default name
+        self.assertEqual(action['args'][4], 'TESTING')
+        
+        # The factory should be wrapped with protectedFactory
+        factory_kwarg = action['kw'].get('factory')
+        self.assertIsNotNone(factory_kwarg)
+        self.assertIsNot(factory_kwarg, Foo)  # Should NOT be the original
+        
+        # Test that the wrapped factory produces secured instances
+        instance = factory_kwarg()  # Call the protected factory
+        
+        # Instance should have security checker with correct permissions
+        self.assertTrue(hasattr(instance, '__Security_checker__'))
+        checker = getattr(instance, '__Security_checker__')
+        permissions = getattr(checker, 'get_permissions', {})
+        self.assertIn('bar', permissions)
+        self.assertEqual(permissions['bar'], 'testing')
+
+
+if __name__ == '__main__':
+    unittest.main()

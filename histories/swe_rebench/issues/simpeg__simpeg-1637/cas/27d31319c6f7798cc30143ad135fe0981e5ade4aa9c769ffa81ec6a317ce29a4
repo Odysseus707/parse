@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+
+def debug_coefficient_shapes():
+    """Debug the shapes in coefficient computation"""
+    print("Debugging coefficient computation shapes...")
+    
+    frequencies = np.array([382, 1822], dtype=float)
+    # Multi-dimensional receiver locations - this is the problematic case
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # (2, 3)
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,  # Pass the whole array
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0, 40.0])
+
+    model_mapping = maps.IdentityMap(nP=3)
+    model = np.array([0.1, 1.0, 0.1])
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        sigmaMap=model_mapping,
+    )
+    
+    # Let's manually inspect what happens in coefficient computation
+    print(f"Receiver locations shape: {receiver_locations.shape}")
+    print(f"Survey has {len(survey.source_list)} sources")
+    print(f"First source has {len(survey.source_list[0].receiver_list)} receivers")
+    
+    rx = survey.source_list[0].receiver_list[0]
+    print(f"First receiver locations shape: {rx.locations.shape}")
+    print(f"Number of receiver locations (rx.nD): {rx.nD}")
+    
+    # Check what happens in the coefficient computation
+    # Let's look at the base class _compute_hankel_coefficients method
+    survey = simulation.survey
+    
+    print("\nAnalyzing coefficient computation...")
+    for src in survey.source_list[:1]:  # Just first source
+        print(f"Source frequency: {src.frequency}")
+        for rx in src.receiver_list[:1]:  # Just first receiver
+            print(f"Receiver locations shape: {rx.locations.shape}")
+            
+            # This is the key part from _compute_hankel_coefficients
+            if rx.use_source_receiver_offset:
+                dxyz = rx.locations
+                print(f"use_source_receiver_offset=True, dxyz shape: {dxyz.shape}")
+            else:
+                dxyz = rx.locations - src.location
+                print(f"use_source_receiver_offset=False, dxyz shape: {dxyz.shape}")
+                
+            # Compute offsets 
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"Offsets shape: {offsets.shape}")
+            print(f"Offsets values: {offsets}")
+            
+            # This is where the issue likely occurs
+            # lambd = self._fhtfilt.base / offsets[:, None]
+            # Assuming filter base size is 101 (common)
+            dummy_base = np.ones(101)  # Just for shape analysis
+            lambd = dummy_base / offsets[:, None]
+            print(f"Lambda shape: {lambd.shape}")
+
+if __name__ == "__main__":
+    debug_coefficient_shapes()

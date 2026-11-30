@@ -1,0 +1,151 @@
+edit r3/reproduce_issue.py
+- #!/usr/bin/env python3
+
+"""
+Script to reproduce the df -Bk/-BK parsing issue.
+
+The issue: df -Bk and df -BK should be interpreted as binary (KiB) but jc treats them as decimal (KB).
+"""
+
+import jc
+
+# Simulate df -Bk output - this would show sizes with 'k' suffix
+# For example, if a filesystem has 1048576 bytes, df -Bk would show "1024k"
+# But jc currently interprets "1024k" as 1024 * 1000 = 1024000 bytes (decimal)
+# When it should be 1024 * 1024 = 1048576 bytes (binary)
+
+# Sample simulated df -Bk output
+df_bk_output = """Filesystem     1k-blocks  Used Available Use% Mounted on
+/dev/sda1          10240k  2048k     8192k  20% /
+tmpfs               1024k     0k     1024k   0% /tmp
+"""
+
+print("=== Reproducing df -Bk parsing issue ===")
+print("Sample df -Bk output:")
+print(df_bk_output)
+
+# Parse with jc
+result = jc.parse('df', df_bk_output)
+
+print("Parsed result:")
+for entry in result:
+    print(f"Filesystem: {entry.get('filesystem')}")
+    print(f"  1k_blocks (raw): {entry.get('1k_blocks')}")  
+    print(f"  Used (bytes): {entry.get('used')}")
+    print(f"  Available (bytes): {entry.get('available')}")
+    print()
+
+print("=== Analysis ===")
+print("Issue: When df uses -Bk flag, 'k' suffix should mean KiB (binary, 1024 bytes)")
+print("But jc currently treats 'k' as KB (decimal, 1000 bytes)")
+print()
+print("Example from above:")
+print("- df shows '1024k' for /dev/sda1 total size")
+print("- This represents 1024 KiB = 1024 * 1024 = 1,048,576 bytes (binary)") 
+print(f"- But jc converts to: {result[0]['1k_blocks']} bytes (wrong - using decimal)")
+print()
+print("Expected behavior:")
+print("- '1024k' should convert to 1048576 bytes (1024 * 1024)")
+print("- '2048k' should convert to 2097152 bytes (2048 * 1024)")
+print("- '8192k' should convert to 8388608 bytes (8192 * 1024)")
+
+# Test the underlying convert_size_to_int function directly
+print("\n=== Testing convert_size_to_int function directly ===")
+from jc.utils import convert_size_to_int
+
+test_values = ['1024k', '2048k', '8192k']
+
+print("Current behavior (default - decimal):")
+for val in test_values:
+    result_decimal = convert_size_to_int(val)
+    print(f"  {val} -> {result_decimal} bytes")
+
+print("\nExpected behavior (binary):")  
+for val in test_values:
+    result_binary = convert_size_to_int(val, binary=True)
+    print(f"  {val} -> {result_binary} bytes")
++ #!/usr/bin/env python3
+
+"""
+Script to reproduce the df -Bk/-BK parsing issue.
+
+The issue: df -Bk and df -BK should be interpreted as binary (KiB) but jc treats them as decimal (KB).
+"""
+
+import jc
+
+# Let's first test the underlying convert_size_to_int function to demonstrate the core issue
+print("=== Demonstrating the core issue ===")
+from jc.utils import convert_size_to_int
+
+test_values = ['1024k', '2048k', '8192k']
+
+print("Current behavior (default - decimal interpretation):")
+for val in test_values:
+    result_decimal = convert_size_to_int(val)
+    print(f"  {val} -> {result_decimal} bytes")
+
+print("\nExpected behavior (binary interpretation):")  
+for val in test_values:
+    result_binary = convert_size_to_int(val, binary=True)
+    print(f"  {val} -> {result_binary} bytes")
+
+print("\n=== Analysis ===")
+print("Issue: df -Bk and df -BK should interpret 'k'/'K' as binary (KiB = 1024 bytes)")
+print("But jc.utils.convert_size_to_int() defaults to decimal (KB = 1000 bytes)")
+print()
+print("GNU Coreutils specifies that -Bk and -BK are equivalent to -BKiB (binary)")
+print("Reference: https://www.gnu.org/software/coreutils/manual/html_node/Block-size.html")
+print()
+
+# Now let's test what happens when we parse df output that contains size fields
+# that would come from df -Bk command
+print("=== Testing df parser with k-suffixed values ===")
+
+# This simulates what df -Bk might output for size columns
+# Note: df -Bk typically shows a header like "1K-blocks" but the actual values might have 'k' suffix
+# Let's test both scenarios
+
+# Scenario 1: Values have 'k' suffix (this is the problematic case)
+df_with_k_suffix = """Filesystem     Size  Used Avail Use% Mounted on
+/dev/sda1      1024k  512k  512k  50% /
+tmpfs          100k     0k  100k   0% /tmp
+"""
+
+print("Testing df output with 'k' suffixed values:")
+print(df_with_k_suffix)
+try:
+    result = jc.parse('df', df_with_k_suffix)
+    print("Parsed successfully:")
+    for entry in result:
+        print(f"  {entry.get('filesystem')}: size={entry.get('size')}, used={entry.get('used')}, available={entry.get('available')}")
+except Exception as e:
+    print(f"Error parsing: {e}")
+
+print()
+
+# Scenario 2: Test the convert_size_to_int function directly with various suffixes
+print("=== Testing various suffix interpretations ===")
+suffix_tests = [
+    ('1024k', 'lowercase k'),
+    ('1024K', 'uppercase K'), 
+    ('1024KB', 'KB (decimal)'),
+    ('1024KiB', 'KiB (binary)'),
+]
+
+print("Decimal interpretation (current default):")
+for value, desc in suffix_tests:
+    result = convert_size_to_int(value)
+    print(f"  {value:8} ({desc:12}) -> {result:10} bytes")
+
+print("\nBinary interpretation (what df -Bk/-BK should use):")
+for value, desc in suffix_tests:
+    result = convert_size_to_int(value, binary=True)
+    print(f"  {value:8} ({desc:12}) -> {result:10} bytes")
+
+print("\n=== Summary ===")
+print("The issue is that when df is run with -Bk or -BK flags:")
+print("1. The output contains values with 'k' or 'K' suffixes")
+print("2. These should be interpreted as binary (1024-based) according to GNU coreutils")
+print("3. But jc currently interprets them as decimal (1000-based)")
+print("4. This leads to incorrect byte calculations")

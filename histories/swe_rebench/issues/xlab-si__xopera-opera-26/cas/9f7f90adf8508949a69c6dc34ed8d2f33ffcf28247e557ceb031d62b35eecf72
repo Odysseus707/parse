@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+
+# Add the source to the path
+sys.path.insert(0, '/workspace/xlab-si__xopera-opera__0.5/src')
+
+def test_actual_issue():
+    """Create a test that actually reproduces the path resolution issue"""
+    
+    # Create a temporary directory structure
+    test_dir = Path(tempfile.mkdtemp(prefix="actual_issue_test_"))
+    print(f"Testing in directory: {test_dir}")
+    
+    try:
+        # Create the directory structure that mimics a real CSAR with subdirectories
+        lib_dir = test_dir / "lib"
+        lib_dir.mkdir()
+        
+        component_dir = lib_dir / "component"
+        component_dir.mkdir()
+        
+        scripts_dir = component_dir / "scripts"
+        scripts_dir.mkdir()
+        
+        # Create script files in the component directory
+        (scripts_dir / "setup.sh").write_text("#!/bin/bash\necho 'Setup complete'")
+        (scripts_dir / "teardown.sh").write_text("#!/bin/bash\necho 'Teardown complete'")
+        
+        # Create a component TOSCA file that references scripts in its own directory
+        (component_dir / "component.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  Component.Node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: scripts/setup.sh
+          delete:
+            implementation: scripts/teardown.sh
+
+""")
+
+        # Create main service file that imports the component
+        (test_dir / "service.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - lib/component/component.yaml
+
+topology_template:
+  node_templates:
+    my_component:
+      type: Component.Node
+    my_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+      requirements:
+        - host: my_component
+""")
+        
+        print("Created test structure:")
+        print(f"  {test_dir}/service.yaml")
+        print(f"  {test_dir}/lib/component/component.yaml")
+        print(f"  {test_dir}/lib/component/scripts/setup.sh")
+        print(f"  {test_dir}/lib/component/scripts/teardown.sh")
+        
+        # Now test the parsing and see what paths get resolved
+        from opera.parser import tosca
+        from opera.error import ParseError
+        
+        print("\nTesting parsing...")
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        try:
+            # Parse the service
+            ast = tosca.load(Path('.'), PurePath('service.yaml'))
+            print("✓ Initial parsing successful")
+            
+            # Force path resolution to see if it fails
+            print("Attempting path resolution...")
+            try:
+                # This is where the error should occur according to the issue
+                ast.visit("resolve_path", Path('.'))
+                print("✓ Path resolution successful")
+                
+                # Check what paths were resolved
+                print("\nChecking resolved paths...")
+                # Let's manually dig into the AST to see what artifact paths exist
+                
+            except ParseError as e:
+                if "does not exist" in str(e):
+                    print(f"✗ REPRODUCED THE ISSUE: {e}")
+                    return True
+                else:
+                    print(f"✗ Different error: {e}")
+                    return False
+            except Exception as e:
+                print(f"✗ Unexpected error: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+                
+        except Exception as e:
+            print(f"✗ Parsing error: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+        finally:
+            os.chdir(original_cwd)
+            
+        print("Issue was not reproduced - paths resolved correctly")
+        return False
+            
+    finally:
+        # Clean up
+        shutil.rmtree(test_dir)
+
+if __name__ == "__main__":
+    success = test_actual_issue()
+    sys.exit(0 if success else 1)

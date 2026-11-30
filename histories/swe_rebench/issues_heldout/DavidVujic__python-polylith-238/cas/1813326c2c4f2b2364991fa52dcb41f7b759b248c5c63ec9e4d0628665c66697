@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the pyjwt case sensitivity issue.
+
+This script simulates the scenario where:
+- Import name: jwt (what's imported in code)
+- PyPI package name: pyjwt (what you install with pip) 
+- Installed library name: PyJWT (actual name in site-packages)
+"""
+
+from polylith.alias import core as alias_core
+from polylith.distributions.collect import known_aliases_and_sub_dependencies
+from polylith.libs.report import calculate_diff
+
+
+def test_pyjwt_case_sensitivity_issue():
+    """Test the pyjwt case sensitivity issue."""
+    
+    print("=== Testing pyjwt case sensitivity issue ===")
+    
+    # Simulate the deps data structure that would come from a project
+    deps = {
+        "items": {"pyjwt": "2.8.0"},  # This is what's in pyproject.toml/lock file
+        "source": "pyproject.toml"
+    }
+    
+    # Simulate the distribution packages mapping
+    # This represents what's actually installed in site-packages
+    dist_packages = {
+        "PyJWT": ["jwt"],  # Actual installed package name maps to import name
+    }
+    
+    # Custom aliases (empty for this test)
+    custom_aliases = {}
+    
+    # Sub-dependencies (empty for this test)  
+    sub_deps = {}
+    
+    # The third-party libraries extracted from deps
+    third_party_libs = {"pyjwt"}  # From deps["items"]
+    
+    print(f"Third party libs from deps: {third_party_libs}")
+    print(f"Distribution packages mapping: {dist_packages}")
+    
+    # Test the alias picking mechanism (this is where the bug occurs)
+    picked_aliases = alias_core.pick(dist_packages, third_party_libs)
+    print(f"Picked aliases (should include 'jwt' but doesn't): {picked_aliases}")
+    
+    # The issue: alias_core.pick uses case-sensitive matching
+    # "pyjwt" != "PyJWT" so the mapping is missed
+    
+    # Full test with the actual function
+    print("\n--- Testing with full known_aliases_and_sub_dependencies ---")
+    
+    # Mock the distributions function to return our test data
+    def mock_get_distributions():
+        # This would normally return actual distribution objects
+        # We'll simulate the behavior by mocking the core functions
+        class MockDist:
+            def __init__(self, name):
+                self.metadata = {"name": name}
+            
+            def read_text(self, filename):
+                if filename == "top_level.txt":
+                    if self.metadata["name"] == "PyJWT":
+                        return "jwt\n"
+                return None
+                
+            def requires(self):
+                return None
+        
+        return [MockDist("PyJWT")]
+    
+    # Test with the real function but mocked distributions
+    options = {"dists_fn": mock_get_distributions}
+    library_alias = []  # No custom aliases
+    
+    try:
+        result = known_aliases_and_sub_dependencies(deps, library_alias, options)
+        print(f"Known aliases result: {result}")
+        
+        # Now test the diff calculation
+        print("\n--- Testing diff calculation ---")
+        brick_imports = {
+            "bases": {},
+            "components": {
+                "some_component": {"jwt"}  # This is what's imported in the code
+            }
+        }
+        
+        is_strict = True
+        diff = calculate_diff(brick_imports, result, is_strict)
+        print(f"Diff result (should be empty but shows 'jwt' as missing): {diff}")
+        
+        if "jwt" in diff:
+            print("❌ BUG REPRODUCED: 'jwt' is incorrectly reported as missing!")
+            print("   Even though pyjwt/PyJWT/jwt are all the same library.")
+            return True
+        else:
+            print("✅ No issue found - this might mean the bug is fixed")
+            return False
+            
+    except Exception as e:
+        print(f"Error during test: {e}")
+        return False
+
+
+def test_direct_alias_picking():
+    """Test the alias picking directly to isolate the issue."""
+    
+    print("\n=== Direct alias picking test ===")
+    
+    # Test case-sensitive matching
+    aliases = {"PyJWT": ["jwt"]}  # Actual installed name -> import name
+    keys = {"pyjwt"}              # Dependency name (lowercase)
+    
+    result = alias_core.pick(aliases, keys)
+    print(f"Case-sensitive test:")
+    print(f"  Aliases: {aliases}")
+    print(f"  Keys: {keys}")  
+    print(f"  Result: {result} (should be {{'jwt'}} but is empty)")
+    
+    # Test case-insensitive matching manually
+    print(f"\nManual case-insensitive test:")
+    case_insensitive_result = set()
+    aliases_lower = {k.lower(): v for k, v in aliases.items()}
+    keys_lower = {k.lower() for k in keys}
+    
+    for k_lower, v in aliases_lower.items():
+        if k_lower in keys_lower:
+            case_insensitive_result.update(v)
+    
+    print(f"  Lowercased aliases: {aliases_lower}")
+    print(f"  Lowercased keys: {keys_lower}")
+    print(f"  Case-insensitive result: {case_insensitive_result}")
+
+
+if __name__ == "__main__":
+    print("Reproducing pyjwt case sensitivity issue...\n")
+    
+    # Test the direct alias picking issue
+    test_direct_alias_picking()
+    
+    # Test the full reproduction
+    bug_reproduced = test_pyjwt_case_sensitivity_issue()
+    
+    print(f"\n=== SUMMARY ===")
+    if bug_reproduced:
+        print("🐛 Bug successfully reproduced!")
+        print("The issue is in alias/core.py pick() function - it uses case-sensitive matching.")
+    else:
+        print("❓ Bug not reproduced - may already be fixed or test needs adjustment.")

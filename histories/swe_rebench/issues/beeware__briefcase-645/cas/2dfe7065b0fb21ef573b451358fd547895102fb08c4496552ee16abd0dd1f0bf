@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Test to validate that the fix for cleaning app_packages works within the existing test framework.
+"""
+
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+# Add src to path
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCleanAppPackagesCommand(CreateCommand):
+    """Test command that verifies the cleaning behavior"""
+    
+    def __init__(self, base_path, app_packages_dir):
+        self._base_path = Path(base_path)
+        self._platform = 'linux'
+        self._output_format = 'appimage'
+        self.description = 'Test create command'
+        
+        # Mock subprocess but track calls
+        self.subprocess = MagicMock()
+        self.shutil = __import__('shutil')
+        self.cookiecutter = MagicMock()
+        
+        self.test_app_packages_dir = Path(app_packages_dir)
+        self.clean_calls = []  # Track when we clean the directory
+        
+        self.platform_path.mkdir(parents=True, exist_ok=True)
+        self.dot_briefcase_path.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def base_path(self):
+        return self._base_path
+    
+    @property
+    def platform(self):
+        return self._platform
+    
+    @property  
+    def output_format(self):
+        return self._output_format
+
+    @property
+    def platform_path(self):
+        return self.base_path / self.platform
+    
+    @property
+    def dot_briefcase_path(self):
+        return self.base_path / '.briefcase'
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def app_packages_path(self, app):
+        return self.test_app_packages_dir
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+    # Override the actual rmtree to track when it's called
+    def install_app_dependencies(self, app):
+        """Override to track cleaning behavior"""
+        if app.requires:
+            # Track the cleaning behavior from our fix
+            app_packages_dir = self.app_packages_path(app)
+            existed_before = app_packages_dir.exists()
+            
+            # Call the actual implementation
+            super().install_app_dependencies(app)
+            
+            # Record whether cleaning occurred
+            exists_after = app_packages_dir.exists()
+            self.clean_calls.append({
+                'existed_before': existed_before,
+                'exists_after': exists_after,
+                'directory': str(app_packages_dir)
+            })
+
+
+def test_cleaning_behavior():
+    """Test that app_packages directory is cleaned when it exists"""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir) / "project"
+        app_packages_dir = Path(temp_dir) / "app_packages"
+        
+        # Create test app
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='A test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        
+        # Test Case 1: Directory doesn't exist initially
+        print("Test 1: Directory doesn't exist initially")
+        command = TestCleanAppPackagesCommand(base_path=base_path, app_packages_dir=app_packages_dir)
+        
+        command.install_app_dependencies(app)
+        
+        if command.clean_calls:
+            call_info = command.clean_calls[0]
+            print(f"  Existed before: {call_info['existed_before']}")
+            print(f"  Exists after: {call_info['exists_after']}")
+            if not call_info['existed_before']:
+                print("  ✅ Correctly handled non-existent directory")
+            else:
+                print("  ❌ Incorrectly tried to clean non-existent directory")
+        else:
+            print("  ℹ️  No cleaning attempted (expected for non-existent directory)")
+        
+        # Test Case 2: Directory exists with old content
+        print("\nTest 2: Directory exists with old content")
+        app_packages_dir.mkdir(parents=True, exist_ok=True)
+        (app_packages_dir / "old_file.txt").write_text("old content")
+        (app_packages_dir / "old_package.dist-info").mkdir()
+        
+        # Reset command for second test
+        command2 = TestCleanAppPackagesCommand(base_path=base_path, app_packages_dir=app_packages_dir)
+        
+        command2.install_app_dependencies(app)
+        
+        if command2.clean_calls:
+            call_info = command2.clean_calls[0]
+            print(f"  Existed before: {call_info['existed_before']}")
+            print(f"  Exists after: {call_info['exists_after']}")
+            
+            if call_info['existed_before'] and call_info['exists_after']:
+                # Directory should be empty now (except what pip installs)
+                remaining_items = list(app_packages_dir.iterdir())
+                print(f"  Remaining items: {[item.name for item in remaining_items]}")
+                print("  ✅ Directory was cleaned and recreated")
+                return True
+            else:
+                print("  ❌ Directory handling incorrect")
+                return False
+        else:
+            print("  ❌ No cleaning attempted when directory existed")
+            return False
+
+
+if __name__ == "__main__":
+    success = test_cleaning_behavior()
+    print(f"\nTest result: {'PASSED' if success else 'FAILED'}")
+    sys.exit(0 if success else 1)

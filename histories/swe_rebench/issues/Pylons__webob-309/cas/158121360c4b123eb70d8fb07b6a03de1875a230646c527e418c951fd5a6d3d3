@@ -1,0 +1,94 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the multipart field names None issue.
+This version patches the assertion to see the original decode error.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Request, Transcoder
+
+# Patch _encode_multipart to skip the assertion for testing
+import webob.request
+original_encode_multipart = webob.request._encode_multipart
+
+def patched_encode_multipart(vars, content_type, fout=None):
+    """Patched version that allows None field names for testing"""
+    # Import the original function components
+    import io, binascii, re, os
+    from webob.compat import native_, bytes_
+    
+    f = fout or io.BytesIO()
+    w = f.write
+    def wt(t):
+        w(t.encode('utf8') if isinstance(t, str) else t)
+
+    CRLF = b'\r\n'
+    boundary = webob.request._get_multipart_boundary(content_type)
+    if not boundary:
+        boundary = native_(binascii.hexlify(os.urandom(10)))
+        content_type += ('; boundary=%s' % boundary)
+    
+    for name, value in vars:
+        w(b'--')
+        wt(boundary)
+        w(CRLF)
+        # REMOVED THE ASSERTION: assert name is not None, 'Value associated with no name: %r' % value
+        if name is not None:
+            wt('Content-Disposition: form-data; name="%s"' % name)
+        else:
+            wt('Content-Disposition: form-data;')
+        w(CRLF)
+        w(CRLF)
+        if hasattr(value, 'value'):
+            wt(value.value)
+        else:
+            wt(str(value) if name is not None else str(value))
+        w(CRLF)
+    w(b'--')
+    wt(boundary)
+    w(b'--')
+    w(CRLF)
+    return content_type, f
+
+# Apply the patch
+webob.request._encode_multipart = patched_encode_multipart
+
+try:
+    # Create a dummy Transcoder and call transcode_fs directly
+    t = Transcoder('latin1')
+    
+    # Manually create a mock FieldStorage-like object with None name
+    class MockField:
+        def __init__(self, name, value):
+            self.name = name
+            self.value = value
+            self.filename = None
+    
+    class MockFS:
+        def __init__(self):
+            self.list = [MockField('normal_field', 'value1'), MockField(None, 'value2')]
+    
+    mock_fs = MockFS()
+    
+    # This should now trigger the original decode error
+    print("Testing with patched _encode_multipart...")
+    result = t.transcode_fs(mock_fs, 'multipart/form-data; boundary=FOO')
+    print("SUCCESS: No error occurred")
+    
+except AttributeError as e:
+    if "'NoneType' object has no attribute 'decode'" in str(e):
+        print("REPRODUCED ORIGINAL ERROR:", str(e))
+        import traceback
+        traceback.print_exc()
+    else:
+        print("DIFFERENT ERROR:", str(e))
+        import traceback
+        traceback.print_exc()
+except Exception as e:
+    print("OTHER ERROR:", str(e))
+    import traceback
+    traceback.print_exc()
+finally:
+    # Restore the original function
+    webob.request._encode_multipart = original_encode_multipart

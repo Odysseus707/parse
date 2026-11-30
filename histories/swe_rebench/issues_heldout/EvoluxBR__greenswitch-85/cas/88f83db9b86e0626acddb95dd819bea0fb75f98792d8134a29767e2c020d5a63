@@ -1,0 +1,91 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Regression test for socket cleanup issue in OutboundSession.connect()
+
+This test ensures that when OutboundSession.connect() fails due to socket
+errors, the socket is properly cleaned up to prevent file descriptor leaks.
+"""
+
+import mock
+import pytest
+import socket
+from greenswitch import esl
+
+
+def test_connect_cleans_up_socket_on_send_failure():
+    """Test that socket is closed when send() fails during connect()."""
+    # Setup
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = socket.error("Socket closed")
+    sock_mock.close = mock.MagicMock()
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Verify initial state
+    assert session.connected == True
+    assert session.sock == sock_mock
+    
+    # Execute and verify exception is raised
+    with pytest.raises(socket.error):
+        session.connect()
+    
+    # Verify socket was cleaned up
+    sock_mock.close.assert_called_once()
+
+
+def test_connect_cleans_up_socket_on_outbound_gone_away():
+    """Test that socket is closed when OutboundSessionHasGoneAway is raised."""
+    # Setup
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = esl.OutboundSessionHasGoneAway()
+    sock_mock.close = mock.MagicMock()
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Execute and verify exception is raised
+    with pytest.raises(esl.OutboundSessionHasGoneAway):
+        session.connect()
+    
+    # Verify socket was cleaned up
+    sock_mock.close.assert_called_once()
+
+
+def test_connect_does_not_close_socket_on_success():
+    """Test that successful connect does not close the socket."""
+    # Setup
+    sock_mock = mock.MagicMock()
+    sock_mock.close = mock.MagicMock()
+    
+    mock_response = esl.ESLEvent('Content-Type: command/reply\nReply-Text: +OK\n')
+    mock_response.headers = {'variable_uuid': 'test-uuid'}
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    session.send = mock.MagicMock(return_value=mock_response)
+    
+    # Execute
+    result = session.connect()
+    
+    # Verify success state and socket not closed
+    assert session._outbound_connected == True
+    assert session.session_data == {'variable_uuid': 'test-uuid'}
+    assert not sock_mock.close.called
+    assert result is None
+
+
+if __name__ == "__main__":
+    # Run the tests manually if executed directly
+    test_connect_cleans_up_socket_on_send_failure()
+    print("✓ test_connect_cleans_up_socket_on_send_failure PASSED")
+    
+    test_connect_cleans_up_socket_on_outbound_gone_away()
+    print("✓ test_connect_cleans_up_socket_on_outbound_gone_away PASSED")
+    
+    test_connect_does_not_close_socket_on_success()
+    print("✓ test_connect_does_not_close_socket_on_success PASSED")
+    
+    print("\n*** All regression tests passed ***")

@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with inconsistent variable ordering for integer-labeled responses.
+
+The issue is that when using integer labels [0, 1, 2, ..., n-1], the samples in response.record.sample 
+are not necessarily ordered by these indices, requiring dictionary lookups like 
+response.record.sample[label_to_idx[0]] instead of direct indexing.
+"""
+
+import numpy as np
+import dimod
+
+def test_current_behavior():
+    """Test the current behavior to understand the issue."""
+    print("=== Testing Current Behavior ===")
+    
+    # Case 1: Using dictionary samples with integer keys in random order
+    print("\nCase 1: Dictionary samples with integer keys in random order")
+    samples = [{'2': 1, '0': -1, '1': 1}, {'2': -1, '0': 1, '1': -1}]
+    response = dimod.SampleSet.from_samples(samples, 'SPIN', energy=[-1, 1])
+    
+    print(f"Variables: {list(response.variables)}")
+    print(f"Variable indices: {response.variables.index}")
+    print(f"Sample shape: {response.record.sample.shape}")
+    print(f"First sample: {response.record.sample[0]}")
+    print(f"Second sample: {response.record.sample[1]}")
+    
+    # Show the problem - columns are not in 0,1,2 order
+    print("Column order issue:")
+    for i, var in enumerate(response.variables):
+        print(f"  Column {i} corresponds to variable {var}")
+    
+    # This is what users currently have to do:
+    print("\nCurrent workaround needed:")
+    print(f"  To get variable 0: response.record.sample[0][{response.variables.index[0]}] = {response.record.sample[0][response.variables.index[0]]}")
+    print(f"  To get variable 1: response.record.sample[0][{response.variables.index[1]}] = {response.record.sample[0][response.variables.index[1]]}")
+    print(f"  To get variable 2: response.record.sample[0][{response.variables.index[2]}] = {response.record.sample[0][response.variables.index[2]]}")
+
+    # Case 2: Using explicit arrays with labels
+    print("\nCase 2: Explicit array with labels in random order")
+    samples_array = np.array([[1, -1, 1], [-1, 1, -1]])  # [var2, var0, var1] order
+    labels = [2, 0, 1]
+    response2 = dimod.SampleSet.from_samples((samples_array, labels), 'SPIN', energy=[-1, 1])
+    
+    print(f"Variables: {list(response2.variables)}")
+    print(f"Variable indices: {response2.variables.index}")
+    print(f"First sample: {response2.record.sample[0]}")
+    
+    # Show the inconsistency
+    print("Column mapping:")
+    for i, var in enumerate(response2.variables):
+        print(f"  Column {i} corresponds to variable {var}")
+
+
+def test_desired_behavior():
+    """Show what the desired behavior should be."""
+    print("\n\n=== Desired Behavior ===")
+    
+    # When labels are [0, 1, 2, ..., n-1], columns should be ordered accordingly
+    print("When variables are [0, 1, 2], columns should be in that order")
+    
+    # Case 3: Natural order case
+    print("\nCase 3: Natural order (what we want)")
+    samples_natural = [{'0': -1, '1': 1, '2': -1}, {'0': 1, '1': -1, '2': 1}]
+    response3 = dimod.SampleSet.from_samples(samples_natural, 'SPIN', energy=[-1, 1])
+    
+    print(f"Variables: {list(response3.variables)}")
+    print(f"First sample: {response3.record.sample[0]}")
+    print("In this case, it happens to work because dict iteration order matches [0,1,2]")
+    
+    # But we want to guarantee this ordering regardless of input order
+
+
+def test_performance_impact():
+    """Demonstrate the performance impact of the current approach."""
+    print("\n\n=== Performance Impact Demo ===")
+    
+    # Create larger dataset
+    n_vars = 100
+    n_samples = 1000
+    
+    # Generate samples with shuffled variable order
+    variables = list(range(n_vars))
+    import random
+    random.shuffle(variables)
+    
+    samples_dict = []
+    for _ in range(n_samples):
+        sample = {str(var): random.choice([-1, 1]) for var in variables}
+        samples_dict.append(sample)
+    
+    response = dimod.SampleSet.from_samples(samples_dict, 'SPIN', energy=[0]*n_samples)
+    
+    print(f"Created response with {n_samples} samples and {n_vars} variables")
+    print(f"Variables (first 10): {list(response.variables)[:10]}")
+    print(f"Variable index for 0: {response.variables.index[0]}")
+    print(f"Variable index for 1: {response.variables.index[1]}")
+    
+    # Show the performance issue
+    import time
+    
+    # Inefficient way (current)
+    start = time.time()
+    for i in range(100):  # 100 accesses
+        col_0 = response.record.sample[0][response.variables.index[0]]
+    time_dict_lookup = time.time() - start
+    
+    # Efficient way (desired) - would be direct indexing
+    start = time.time()
+    for i in range(100):  # 100 accesses
+        col_0 = response.record.sample[0][0]  # This currently doesn't work reliably
+    time_direct_index = time.time() - start
+    
+    print(f"\nTime for 100 dictionary lookups: {time_dict_lookup:.6f}s")
+    print(f"Time for 100 direct accesses: {time_direct_index:.6f}s")
+    print(f"Dictionary lookup is {time_dict_lookup/time_direct_index:.1f}x slower")
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_desired_behavior()
+    test_performance_impact()

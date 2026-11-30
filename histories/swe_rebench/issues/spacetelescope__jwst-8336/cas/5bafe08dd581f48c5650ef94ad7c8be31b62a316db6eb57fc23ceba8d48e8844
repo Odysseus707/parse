@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""
+Edge case tests for CHARGELOSS propagation fix.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_test_ramp(ngroups, nints, nrows, ncols):
+    """Create a basic ramp model for testing."""
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def test_threshold_based_flagging_still_works():
+    """Ensure that the original threshold-based flagging still works."""
+    print("=" * 60)
+    print("Testing that threshold-based flagging still works")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 8, 1, 1, 1
+    signal_threshold = 20000.0
+    
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    
+    # Set data where groups 4+ exceed threshold
+    ramp_model.data[0, :, 0, 0] = np.array([5000., 10000., 15000., 25000., 26000., 27000., 28000., 29000.], dtype=np.float32)
+    
+    print(f"Input data: {ramp_model.data[0, :, 0, 0]}")
+    print(f"Threshold: {signal_threshold}")
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO_DNU = dqflags.group["CHARGELOSS"] + dqflags.group["DO_NOT_USE"]
+    result_gdq = out_model.groupdq[0, :, 0, 0]
+    
+    print(f"Output GDQ: {result_gdq}")
+    
+    # Groups 3+ should be flagged (threshold exceedance triggers flagging and propagation)
+    # Note: The algorithm flags the exceedance group AND its neighbors, then propagates
+    expected_non_zero = np.where(result_gdq > 0)[0]
+    if len(expected_non_zero) > 0:
+        print("✅ PASS: Threshold-based flagging is still working")
+        return True
+    else:
+        print("❌ FAIL: Threshold-based flagging is broken")
+        return False
+
+def test_first_group_chargeloss():
+    """Test when the first group is flagged as CHARGELOSS."""
+    print("\n" + "=" * 60)
+    print("Testing CHARGELOSS propagation when first group is flagged")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 5, 1, 1, 1
+    signal_threshold = 20000.0
+    
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    ramp_model.data[0, :, 0, 0] = np.array([5000.] * ngroups, dtype=np.float32)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    # Flag the very first group
+    ramp_model.groupdq[0, 0, 0, 0] = CHLO
+    
+    print(f"Input GDQ: {ramp_model.groupdq[0, :, 0, 0]}")
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    result_gdq = out_model.groupdq[0, :, 0, 0]
+    expected_gdq = np.array([CHLO, CHLO, CHLO, CHLO, CHLO], dtype=np.uint8)
+    
+    print(f"Output GDQ: {result_gdq}")
+    print(f"Expected:   {expected_gdq}")
+    
+    if np.array_equal(result_gdq, expected_gdq):
+        print("✅ PASS: First group CHARGELOSS propagation works")
+        return True
+    else:
+        print("❌ FAIL: First group CHARGELOSS propagation broken")
+        return False
+
+def test_last_group_chargeloss():
+    """Test when the last group is flagged as CHARGELOSS (no propagation needed)."""
+    print("\n" + "=" * 60)
+    print("Testing when last group is flagged as CHARGELOSS")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 5, 1, 1, 1
+    signal_threshold = 20000.0
+    
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    ramp_model.data[0, :, 0, 0] = np.array([5000.] * ngroups, dtype=np.float32)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    # Flag the last group
+    ramp_model.groupdq[0, 4, 0, 0] = CHLO
+    
+    print(f"Input GDQ: {ramp_model.groupdq[0, :, 0, 0]}")
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    result_gdq = out_model.groupdq[0, :, 0, 0]
+    expected_gdq = np.array([0, 0, 0, 0, CHLO], dtype=np.uint8)
+    
+    print(f"Output GDQ: {result_gdq}")
+    print(f"Expected:   {expected_gdq}")
+    
+    if np.array_equal(result_gdq, expected_gdq):
+        print("✅ PASS: Last group CHARGELOSS handling works")
+        return True
+    else:
+        print("❌ FAIL: Last group CHARGELOSS handling broken")
+        return False
+
+def test_multiple_integrations():
+    """Test CHARGELOSS propagation with multiple integrations."""
+    print("\n" + "=" * 60)
+    print("Testing CHARGELOSS propagation with multiple integrations")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 6, 2, 1, 1
+    signal_threshold = 20000.0
+    
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    ramp_model.data[:, :, 0, 0] = np.array([5000.] * ngroups, dtype=np.float32)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    # Flag different groups in different integrations
+    ramp_model.groupdq[0, 2, 0, 0] = CHLO  # Integration 0, group 2
+    ramp_model.groupdq[1, 4, 0, 0] = CHLO  # Integration 1, group 4
+    
+    print(f"Integration 0 Input GDQ: {ramp_model.groupdq[0, :, 0, 0]}")
+    print(f"Integration 1 Input GDQ: {ramp_model.groupdq[1, :, 0, 0]}")
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    result_gdq_int0 = out_model.groupdq[0, :, 0, 0]
+    result_gdq_int1 = out_model.groupdq[1, :, 0, 0]
+    
+    expected_int0 = np.array([0, 0, CHLO, CHLO, CHLO, CHLO], dtype=np.uint8)
+    expected_int1 = np.array([0, 0, 0, 0, CHLO, CHLO], dtype=np.uint8)
+    
+    print(f"Integration 0 Output GDQ: {result_gdq_int0}")
+    print(f"Integration 1 Output GDQ: {result_gdq_int1}")
+    
+    int0_ok = np.array_equal(result_gdq_int0, expected_int0)
+    int1_ok = np.array_equal(result_gdq_int1, expected_int1)
+    
+    if int0_ok and int1_ok:
+        print("✅ PASS: Multi-integration CHARGELOSS propagation works")
+        return True
+    else:
+        print("❌ FAIL: Multi-integration CHARGELOSS propagation broken")
+        if not int0_ok:
+            print(f"  Integration 0 - Expected: {expected_int0}, Got: {result_gdq_int0}")
+        if not int1_ok:
+            print(f"  Integration 1 - Expected: {expected_int1}, Got: {result_gdq_int1}")
+        return False
+
+def test_existing_flags_preserved():
+    """Test that existing flags are preserved when adding CHARGELOSS."""
+    print("\n" + "=" * 60)
+    print("Testing that existing flags are preserved")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 5, 1, 1, 1
+    signal_threshold = 20000.0
+    
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    ramp_model.data[0, :, 0, 0] = np.array([5000.] * ngroups, dtype=np.float32)
+    
+    DNU = dqflags.group["DO_NOT_USE"]
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Start with a group flagged as DNU
+    ramp_model.groupdq[0, 1, 0, 0] = DNU  # Group 1: DNU only
+    # Flag group 2 as CHARGELOSS 
+    ramp_model.groupdq[0, 2, 0, 0] = CHLO  # Group 2: CHARGELOSS
+    
+    print(f"Input GDQ: {ramp_model.groupdq[0, :, 0, 0]}")
+    print(f"DNU={DNU}, CHLO={CHLO}")
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    result_gdq = out_model.groupdq[0, :, 0, 0]
+    # Group 1 should remain DNU only
+    # Group 2 should be CHARGELOSS, and groups 3,4 should get CHARGELOSS added
+    # If group 1 had other flags, they should be preserved
+    expected_gdq = np.array([0, DNU, CHLO, CHLO, CHLO], dtype=np.uint8)
+    
+    print(f"Output GDQ: {result_gdq}")
+    print(f"Expected:   {expected_gdq}")
+    
+    if np.array_equal(result_gdq, expected_gdq):
+        print("✅ PASS: Existing flags are preserved correctly")
+        return True
+    else:
+        print("❌ FAIL: Existing flags not preserved correctly")
+        return False
+
+if __name__ == "__main__":
+    # Run edge case tests
+    test1 = test_threshold_based_flagging_still_works()
+    test2 = test_first_group_chargeloss()
+    test3 = test_last_group_chargeloss()
+    test4 = test_multiple_integrations()
+    test5 = test_existing_flags_preserved()
+    
+    print("\n" + "=" * 60)
+    print("EDGE CASE TEST SUMMARY")
+    print("=" * 60)
+    if all([test1, test2, test3, test4, test5]):
+        print("✅ All edge case tests PASSED")
+    else:
+        print("❌ Some edge case tests FAILED")
+        failed_tests = []
+        if not test1: failed_tests.append("Threshold-based flagging")
+        if not test2: failed_tests.append("First group CHARGELOSS")
+        if not test3: failed_tests.append("Last group CHARGELOSS")
+        if not test4: failed_tests.append("Multi-integration")
+        if not test5: failed_tests.append("Existing flags preservation")
+        print(f"Failed tests: {', '.join(failed_tests)}")

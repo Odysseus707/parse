@@ -1,0 +1,110 @@
+#!/usr/bin/env python
+"""Integration test to verify the open coroutine exception fix."""
+
+import tornado.websocket
+import tornado.web
+import tornado.ioloop
+from tornado import gen
+from tornado.concurrent import Future
+import asyncio
+import threading
+import time
+import websocket
+
+
+class CloseTrackingHandler(tornado.websocket.WebSocketHandler):
+    """Base handler that tracks closure."""
+    
+    def initialize(self, test_obj):
+        self.test_obj = test_obj
+        self.handler_id = None
+    
+    def on_close(self):
+        if self.handler_id:
+            self.test_obj.handlers_closed.add(self.handler_id)
+
+
+class SyncOpenException(CloseTrackingHandler):
+    """Handler with sync open that raises exception."""
+    
+    def open(self):
+        self.handler_id = 'sync'
+        raise Exception('sync open failed')
+
+
+class AsyncOpenException(CloseTrackingHandler):
+    """Handler with async open that raises exception."""
+    
+    @gen.coroutine
+    def open(self):
+        self.handler_id = 'async'
+        raise Exception('async open failed')
+
+
+def create_test_app(test_obj):
+    return tornado.web.Application([
+        ('/sync', SyncOpenException, dict(test_obj=test_obj)),
+        ('/async', AsyncOpenException, dict(test_obj=test_obj)),
+    ])
+
+
+class WebSocketOpenExceptionTest:
+    def __init__(self):
+        self.handlers_closed = set()
+    
+    def run_test(self):
+        # Start server
+        app = create_test_app(self)
+        app.listen(8002)
+        
+        def run_loop():
+            tornado.ioloop.IOLoop.current().start()
+            
+        loop_thread = threading.Thread(target=run_loop, daemon=True)
+        loop_thread.start()
+        time.sleep(0.5)  # Wait for server to start
+        
+        print("Testing sync open exception handling...")
+        try:
+            ws = websocket.create_connection("ws://localhost:8002/sync")
+            ws.close()
+        except Exception as e:
+            print(f"Sync connection failed as expected: {type(e).__name__}")
+        time.sleep(0.1)
+        
+        sync_closed = 'sync' in self.handlers_closed
+        print(f"Sync handler closed: {sync_closed}")
+        
+        print("Testing async open exception handling...")
+        try:
+            ws = websocket.create_connection("ws://localhost:8002/async")
+            ws.close()
+        except Exception as e:
+            print(f"Async connection failed as expected: {type(e).__name__}")
+        time.sleep(0.1)
+        
+        async_closed = 'async' in self.handlers_closed
+        print(f"Async handler closed: {async_closed}")
+        
+        # Stop the loop
+        tornado.ioloop.IOLoop.current().stop()
+        
+        return sync_closed, async_closed
+
+
+if __name__ == "__main__":
+    test = WebSocketOpenExceptionTest()
+    sync_closed, async_closed = test.run_test()
+    
+    print("\nResults:")
+    print(f"Sync handler properly closed: {sync_closed}")
+    print(f"Async handler properly closed: {async_closed}")
+    
+    if sync_closed and async_closed:
+        print("✅ All tests PASSED - Fix is working correctly!")
+    else:
+        print("❌ Tests FAILED - Fix is not working")
+        if not sync_closed:
+            print("  - Sync handler not closing properly")
+        if not async_closed:
+            print("  - Async handler not closing properly")

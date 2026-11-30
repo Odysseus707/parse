@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+
+"""
+Validate that the fix resolves the exact GitHub issue scenario.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(__file__))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def main():
+    """Main validation function."""
+    print("Validating fix for GitHub issue:")
+    print("  'default value followed by non default value in operation signature'")
+    print()
+    
+    # Recreate the scenario from the GitHub issue
+    # Based on the images, it looks like there's a filter parameter with a default
+    # that was appearing before a scope parameter without a default
+    
+    # Filter parameter (like in the issue) - required but with default value
+    filter_parameter = Parameter(
+        schema=AnySchema(
+            namespace="costmanagement",
+            yaml_data={
+                "defaultValue": "properties/usageEnd eq 2019-01-01"
+            }
+        ),
+        yaml_data={},
+        rest_api_name="filter",
+        serialized_name="filter",
+        description="The filter to apply on the operation",
+        implementation="Method",
+        required=True,  # Key point: required but has default!
+        location=ParameterLocation.Query,
+        skip_url_encoding=False,
+        constraints=[],
+        client_default_value=None  # Important: no client default, but schema has default
+    )
+    
+    # Scope parameter (like in the issue) - required without default
+    scope_parameter = Parameter(
+        schema=AnySchema(
+            namespace="costmanagement",
+            yaml_data={}  # No default value
+        ),
+        yaml_data={},
+        rest_api_name="scope",
+        serialized_name="scope",
+        description="The scope associated with query operations. This combines subscription and resource group",
+        implementation="Method",
+        required=True,  # Also required, but no default
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[]
+    )
+    
+    print("Created parameters:")
+    print(f"  Filter: required={filter_parameter.required}, schema_default='{filter_parameter.schema.default_value}'")
+    print(f"  Scope:  required={scope_parameter.required}, schema_default={scope_parameter.schema.default_value}")
+    print()
+    
+    # Test the problematic ordering (filter first, then scope)
+    print("Testing parameter list: [filter, scope]")
+    parameter_list = ParameterList([filter_parameter, scope_parameter])
+    ordered_parameters = parameter_list.method
+    
+    print("Result ordering:")
+    for i, param in enumerate(ordered_parameters, 1):
+        default_value = param._default_value()[0]
+        has_default = default_value is not None
+        default_str = f"'{default_value}'" if has_default else "None"
+        print(f"  {i}. {param.serialized_name} (required={param.required}, default={default_str})")
+    
+    print()
+    
+    # Validate the fix
+    if len(ordered_parameters) >= 2:
+        first_param = ordered_parameters[0]
+        second_param = ordered_parameters[1]
+        
+        first_default = first_param._default_value()[0]
+        second_default = second_param._default_value()[0]
+        
+        first_has_default = first_default is not None
+        second_has_default = second_default is not None
+        
+        print("Validation result:")
+        if first_has_default and not second_has_default:
+            print("  ❌ FAILED: Parameter with default comes BEFORE parameter without default")
+            print("     This would cause Python syntax error!")
+            print("     Generated signature would be invalid!")
+            return False
+        else:
+            print("  ✅ SUCCESS: Proper parameter ordering achieved")
+            print("     Parameters without defaults come before parameters with defaults")
+            
+            # Show what the generated method signature would look like
+            print("\nGenerated Python method signature:")
+            sig_parts = []
+            for param in ordered_parameters:
+                sig_parts.append(param.sync_method_signature.strip())
+            method_sig = f"def operation({', '.join(sig_parts)}):"
+            print(f"  {method_sig}")
+            
+            print("\nThis signature is VALID Python syntax! 🎉")
+            return True
+    else:
+        print("Unexpected result")
+        return False
+
+
+if __name__ == "__main__":
+    success = main()
+    print(f"\n{'='*50}")
+    if success:
+        print("✅ FIX VALIDATED: GitHub issue has been resolved!")
+        print("   Parameter ordering now follows Python syntax rules.")
+    else:
+        print("❌ VALIDATION FAILED: Issue not properly fixed.")
+    print("="*50)
+    sys.exit(0 if success else 1)

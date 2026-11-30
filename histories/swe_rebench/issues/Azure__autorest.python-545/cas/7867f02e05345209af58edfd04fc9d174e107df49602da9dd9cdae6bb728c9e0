@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+
+"""
+Final test to expose the actual bug.
+"""
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    """Create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def test_actual_bug():
+    """Create the exact scenario that causes the bug."""
+    
+    print("=== Testing Actual Bug Scenario ===")
+    
+    # Case: Required parameter WITHOUT client default (should have no default in signature)
+    #       Optional parameter WITH client default (should have default in signature)
+    # The bug occurs when the current logic misclassifies them
+    
+    required_no_client_default = get_parameter(
+        name="required_no_client_default",
+        required=True,
+        default_value=None  # No client default
+    )
+    
+    optional_with_client_default = get_parameter(
+        name="optional_with_client_default",
+        required=False,
+        default_value="some_default"  # Has client default
+    )
+    
+    print("Parameters:")
+    print(f"  required_no_client_default: required={required_no_client_default.required}, client_default_value={required_no_client_default.client_default_value}")
+    print(f"  optional_with_client_default: required={optional_with_client_default.required}, client_default_value={optional_with_client_default.client_default_value}")
+    
+    # Check what the current logic does:
+    param1 = required_no_client_default
+    condition1 = not param1.client_default_value and param1.required
+    print(f"\nCurrent logic for required_no_client_default:")
+    print(f"  not {param1.client_default_value} and {param1.required} = {condition1}")
+    print(f"  Goes to {'NO DEFAULT' if condition1 else 'DEFAULT'} group")
+    
+    param2 = optional_with_client_default
+    condition2 = not param2.client_default_value and param2.required
+    print(f"\nCurrent logic for optional_with_client_default:")
+    print(f"  not {param2.client_default_value} and {param2.required} = {condition2}")
+    print(f"  Goes to {'NO DEFAULT' if condition2 else 'DEFAULT'} group")
+    
+    # Check what signature behavior should be:
+    default_val1, _, _ = param1._default_value()
+    has_default1 = (default_val1 is not None or not param1.required)
+    print(f"\nSignature behavior for required_no_client_default:")
+    print(f"  default_value={default_val1}, required={param1.required}")
+    print(f"  has_default_in_signature = {has_default1}")
+    print(f"  Should go to {'DEFAULT' if has_default1 else 'NO DEFAULT'} group")
+    
+    default_val2, _, _ = param2._default_value()
+    has_default2 = (default_val2 is not None or not param2.required)
+    print(f"\nSignature behavior for optional_with_client_default:")
+    print(f"  default_value={default_val2}, required={param2.required}")
+    print(f"  has_default_in_signature = {has_default2}")
+    print(f"  Should go to {'DEFAULT' if has_default2 else 'NO DEFAULT'} group")
+    
+    # The bug: Current logic puts required_no_client_default in NO DEFAULT (correct)
+    #          and optional_with_client_default in DEFAULT (correct)
+    # So this case actually works!
+    
+    # Let's try the reverse case that might cause issues:
+    # required=True, client_default_value=SOMETHING
+    # According to current logic: not SOMETHING and True = False and True = False -> DEFAULT group
+    # But signature behavior: has_default = True -> DEFAULT group (same, so correct)
+    
+    # Wait, let me check the issue description again.
+    # Maybe the issue is when we have:
+    # - A truly required parameter (no default in signature)  
+    # - Followed by a parameter that the current logic incorrectly thinks has no default
+    
+    truly_required_no_default = get_parameter(
+        name="truly_required_no_default",
+        required=True,
+        default_value=None
+    )
+    
+    # This is the tricky one - what if we have a parameter that LOOKS like it has no default
+    # to the current flawed logic, but actually does have a default?
+    # That's not really possible because the current logic is checking client_default_value
+    # and required status, which aligns with signature generation.
+    
+    # Let me check what the actual issue might be by looking at the existing test more carefully
+    
+    print(f"\n=== Running existing test logic ===")
+    
+    # Recreate the existing test
+    required_default_value_parameter = get_parameter(
+        name="required_default_value_parameter",
+        required=True,
+        default_value="hello"
+    )
+    required_parameter = get_parameter(
+        name="required_parameter",
+        required=True,
+        default_value=None
+    )
+    
+    print("Existing test parameters:")
+    print(f"  required_default_value_parameter: required={required_default_value_parameter.required}, client_default_value={required_default_value_parameter.client_default_value}")
+    print(f"  required_parameter: required={required_parameter.required}, client_default_value={required_parameter.client_default_value}")
+    
+    # Current logic:
+    cond1 = not required_default_value_parameter.client_default_value and required_default_value_parameter.required
+    cond2 = not required_parameter.client_default_value and required_parameter.required
+    
+    print(f"Current logic results:")
+    print(f"  required_default_value_parameter: {cond1} -> {'NO DEFAULT' if cond1 else 'DEFAULT'}")
+    print(f"  required_parameter: {cond2} -> {'NO DEFAULT' if cond2 else 'DEFAULT'}")
+    
+    # Signature behavior:
+    dv1, _, _ = required_default_value_parameter._default_value()
+    hd1 = (dv1 is not None or not required_default_value_parameter.required)
+    dv2, _, _ = required_parameter._default_value()
+    hd2 = (dv2 is not None or not required_parameter.required)
+    
+    print(f"Signature behavior:")
+    print(f"  required_default_value_parameter: has_default={hd1}")
+    print(f"  required_parameter: has_default={hd2}")
+    
+    # Both have defaults in signature, so order doesn't matter for Python syntax
+    # But conceptually, required parameters should probably come first
+    
+    parameter_list = [required_default_value_parameter, required_parameter]
+    ordered_params = ParameterList(parameter_list).method
+    
+    print(f"\nOrder: {[p.serialized_name for p in ordered_params]}")
+    for p in ordered_params:
+        dv, _, _ = p._default_value()
+        print(f"  {p.serialized_name}: required={p.required}, has_default={dv is not None or not p.required}, signature='{p.sync_method_signature}'")
+    
+    # Actually, let me think about this differently.
+    # What if we have a case where the current logic is WRONG about whether something has a default?
+    
+    # The current logic: not client_default_value and required -> no default group
+    # But what determines if something HAS a default in the signature is:
+    # (default_value is not None or not required)
+    
+    # These should be equivalent, right?
+    # If not client_default_value and required, then:
+    #   - client_default_value is None, so default_value will be None  
+    #   - required is True
+    #   - So (default_value is not None or not required) = (None is not None or not True) = (False or False) = False
+    #   - So it correctly goes to NO DEFAULT group
+    
+    # If NOT (not client_default_value and required), then:
+    #   - Either client_default_value is not None, or required is False (or both)
+    #   - If client_default_value is not None, then default_value is not None, so has_default = True
+    #   - If required is False, then not required is True, so has_default = True
+    #   - So it correctly goes to DEFAULT group
+    
+    # Hmm, the logic seems correct. Let me check if there's another issue.
+    
+    # Wait! What about the ORDER within each group?
+    # The current implementation just appends parameters in the order they appear.
+    # Maybe the issue is that parameters within the same group aren't sorted properly?
+    
+    print(f"\n=== Testing order preservation within groups ===")
+    
+    # Put them in reverse order
+    parameter_list2 = [required_parameter, required_default_value_parameter]
+    ordered_params2 = ParameterList(parameter_list2).method
+    
+    print(f"Input order: required_parameter, required_default_value_parameter")
+    print(f"Output order: {[p.serialized_name for p in ordered_params2]}")
+    
+    # They should still be ordered correctly: required first, then required-with-default
+    # But since both are in the "no default" group according to current logic, they maintain input order
+    # Wait, no - required_parameter goes to NO DEFAULT, required_default_value_parameter goes to DEFAULT
+    # So the output should be [required_parameter, required_default_value_parameter]
+    
+    # But let me double-check the logic:
+    required_param_cond = not required_parameter.client_default_value and required_parameter.required
+    required_with_default_cond = not required_default_value_parameter.client_default_value and required_default_value_parameter.required
+    
+    print(f"required_parameter condition: not {required_parameter.client_default_value} and {required_parameter.required} = {required_param_cond}")
+    print(f"required_default_value_parameter condition: not {required_default_value_parameter.client_default_value} and {required_default_value_parameter.required} = {required_with_default_cond}")
+    
+    # Ah! Here's the issue:
+    # required_parameter: client_default_value=None, required=True -> not None and True = True and True = True -> NO DEFAULT
+    # required_default_value_parameter: client_default_value="hello", required=True -> not "hello" and True = False and True = False -> DEFAULT
+    
+    # So required_parameter goes to NO DEFAULT group, required_default_value_parameter goes to DEFAULT group
+    # Result order: [required_parameter, required_default_value_parameter] ✓ Correct!
+    
+    # But let's check the signatures:
+    sig1 = required_parameter.sync_method_signature
+    sig2 = required_default_value_parameter.sync_method_signature
+    
+    print(f"Signatures:")
+    print(f"  required_parameter: {sig1}")
+    print(f"  required_default_value_parameter: {sig2}")
+    
+    # required_parameter: default_value=None, required=True -> (None is not None or not True) = False -> no default in signature
+    # required_default_value_parameter: default_value="hello", required=True -> ("hello" is not None or not True) = True -> has default in signature
+    
+    # So we get:
+    # def func(required_parameter, required_default_value_parameter="hello") ✓ Correct!
+    
+    # But what if the INPUT order was reversed?
+    print(f"\nTesting reversed input order:")
+    reversed_list = [required_default_value_parameter, required_parameter]
+    reversed_ordered = ParameterList(reversed_list).method
+    print(f"Input: [required_default_value_parameter, required_parameter]")
+    print(f"Output: {[p.serialized_name for p in reversed_ordered]}")
+    
+    # This should still be [required_parameter, required_default_value_parameter]
+    # Because NO DEFAULT group comes before DEFAULT group regardless of input order
+    
+    # OK, so the current logic IS correct. But maybe the issue description refers to a different scenario?
+    
+    # Let me think about what could go wrong...
+    # What if we have:
+    # - Optional parameter WITHOUT client default (but still has default=None in signature)  
+    # - Required parameter WITH client default (also has default in signature)
+    
+    optional_no_default = get_parameter(
+        name="optional_no_default",
+        required=False,
+        default_value=None
+    )
+    
+    required_with_default = get_parameter(
+        name="required_with_default", 
+        required=True,
+        default_value="some_value"
+    )
+    
+    print(f"\n=== Testing potentially problematic case ===")
+    print("Parameters:")
+    print(f"  optional_no_default: required={optional_no_default.required}, client_default_value={optional_no_default.client_default_value}")
+    print(f"  required_with_default: required={required_with_default.required}, client_default_value={required_with_default.client_default_value}")
+    
+    # Current logic:
+    cond_opt = not optional_no_default.client_default_value and optional_no_default.required
+    cond_req = not required_with_default.client_default_value and required_with_default.required
+    print(f"Current logic:")
+    print(f"  optional_no_default: {cond_opt} -> {'NO DEFAULT' if cond_opt else 'DEFAULT'}")
+    print(f"  required_with_default: {cond_req} -> {'NO DEFAULT' if cond_req else 'DEFAULT'}")
+    
+    # Signature behavior:
+    dv_opt, _, _ = optional_no_default._default_value()
+    hd_opt = (dv_opt is not None or not optional_no_default.required)
+    dv_req, _, _ = required_with_default._default_value()
+    hd_req = (dv_req is not None or not required_with_default.required)
+    print(f"Signature behavior:")
+    print(f"  optional_no_default: has_default={hd_opt}")
+    print(f"  required_with_default: has_default={hd_req}")
+    
+    # Both have defaults in signature, so both go to DEFAULT group
+    # Order within group is preserved from input order
+    
+    # Input: [optional_no_default, required_with_default]
+    mixed_list = [optional_no_default, required_with_default]
+    mixed_ordered = ParameterList(mixed_list).method
+    print(f"Input order: {[p.serialized_name for p in mixed_list]}")
+    print(f"Output order: {[p.serialized_name for p in mixed_ordered]}")
+    
+    print("Generated signatures:")
+    for p in mixed_ordered:
+        print(f"  {p.sync_method_signature}")
+    
+    # The issue! If optional_no_default comes first in the signature, that's bad design
+    # Even though both have defaults, conceptually required parameters should come before optional ones
+    first_param = mixed_ordered[0]
+    if first_param.required == False:
+        print("✗ DESIGN ISSUE: Optional parameter comes before required parameter!")
+        print("Even though both have defaults, required should conceptually come first")
+    else:
+        print("✓ Good design: Required parameter comes before optional parameter")
+
+if __name__ == "__main__":
+    test_actual_bug()

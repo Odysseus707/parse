@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that OSError handling works properly.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+# Add src to path so we can import black modules
+sys.path.insert(0, 'src')
+
+from black.mode import Mode
+from black.cache import Cache, get_cache_file
+
+
+def test_oserror_handling():
+    """Test that Cache.read() handles OSError gracefully."""
+    print("Testing OSError handling in Cache.read()...")
+    
+    # Monkey patch to simulate filesystem with filename length limits
+    import pathlib
+    
+    original_exists = pathlib.Path.exists
+    
+    def mocked_exists(self):
+        # Force an OSError for any cache file access
+        if self.name.startswith('cache.') and self.name.endswith('.pickle'):
+            raise OSError(36, "File name too long", str(self))
+        return original_exists(self)
+    
+    # Apply monkey patch
+    pathlib.Path.exists = mocked_exists
+    
+    try:
+        mode = Mode()
+        print("Attempting to read cache (should handle OSError gracefully)...")
+        cache = Cache.read(mode)
+        print("✅ SUCCESS: OSError handled gracefully, returned empty cache")
+        print(f"Cache object: mode={cache.mode}, cache_file={cache.cache_file}")
+        print(f"Cache file data length: {len(cache.file_data)}")
+        return True
+    except Exception as e:
+        print(f"❌ ERROR: Exception was not handled: {e}")
+        return False
+    finally:
+        # Restore original method
+        pathlib.Path.exists = original_exists
+
+
+def test_cache_still_works_normally():
+    """Test that cache functionality still works normally with our changes."""
+    print("\nTesting normal cache functionality...")
+    
+    mode = Mode()
+    cache_file = get_cache_file(mode)
+    
+    # Make sure cache directory exists
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    
+    try:
+        # Test reading non-existent cache
+        cache = Cache.read(mode)
+        print("✅ Reading non-existent cache works")
+        
+        # Test writing cache
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as tmp:
+            tmp.write("# Test file\nprint('hello')\n")
+            tmp_path = Path(tmp.name)
+        
+        try:
+            cache.write([tmp_path])
+            print("✅ Writing cache works")
+            
+            # Test reading written cache
+            cache2 = Cache.read(mode)
+            print("✅ Reading written cache works")
+            print(f"Cached files: {len(cache2.file_data)}")
+            
+        finally:
+            tmp_path.unlink(missing_ok=True)
+            
+        return True
+    except Exception as e:
+        print(f"❌ ERROR in normal cache operations: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_oserror_handling()
+    success2 = test_cache_still_works_normally()
+    
+    if success1 and success2:
+        print("\n🎉 ALL TESTS PASSED")
+        sys.exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED")
+        sys.exit(1)

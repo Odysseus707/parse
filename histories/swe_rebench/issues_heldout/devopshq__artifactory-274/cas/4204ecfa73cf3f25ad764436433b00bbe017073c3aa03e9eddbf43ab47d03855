@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario from the issue description
+"""
+
+import os
+import tempfile
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+from unittest.mock import Mock, patch
+
+
+def test_exact_issue_scenario():
+    """Replicate the exact code from the issue"""
+    print("=== Testing Exact Issue Scenario ===")
+    
+    # Create test files as in the original reproducer
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_file = os.path.join(temp_dir, "test-file")
+        test_tar = os.path.join(temp_dir, "test.tar")
+        
+        # Create files like the original reproducer
+        with open(test_file, "w") as f:
+            f.write("test content")
+            
+        import subprocess
+        subprocess.check_call(["tar", "cf", test_tar, "-C", temp_dir, "test-file"])
+        print(f"✓ Created test tar file: {test_tar}")
+        
+        # Mock ArtifactoryPath like in the original issue
+        artifactory_path = Mock()
+        artifactory_path.__str__ = Mock(return_value="http://example.com/artifactory/test-repo/test.tar")
+        artifactory_path.session = Mock()
+        artifactory_path.verify = True
+        artifactory_path.cert = None
+        artifactory_path.timeout = None
+        
+        # Test the deploy_file equivalent call
+        accessor = _ArtifactoryAccessor()
+        
+        # Capture what URL gets sent
+        captured_urls = []
+        def capture_rest_put_stream(url, *args, **kwargs):
+            captured_urls.append(url)
+            # Return success to avoid the original error
+            return '{"success": true}', 201
+        
+        with patch.object(accessor, 'rest_put_stream', side_effect=capture_rest_put_stream):
+            with open(test_tar, "rb") as fobj:
+                print("Calling deploy with explode_archive=True and parameters...")
+                try:
+                    # This is what deploy_file ultimately calls
+                    accessor.deploy(
+                        artifactory_path,
+                        fobj,
+                        parameters={"deb.architecture": "amd64"},
+                        explode_archive=True
+                    )
+                    print("✓ SUCCESS: No RuntimeError raised!")
+                    
+                    if captured_urls:
+                        url = captured_urls[0]
+                        print(f"  URL sent to server: {url}")
+                        
+                        # Verify it's the correct format that avoids the extension parsing issue
+                        if "?deb.architecture=amd64" in url and ";deb.architecture=amd64" not in url:
+                            print("  ✓ Using query parameters (fix working correctly)")
+                            print("  ✓ Server will correctly parse extension as '.tar'")
+                            return True
+                        else:
+                            print("  ✗ Still using problematic matrix parameters")
+                            return False
+                            
+                except RuntimeError as e:
+                    if "Unsupported archive extension" in str(e):
+                        print("  ✗ FAILED: Still getting the original error")
+                        print(f"  Error: {e}")
+                        return False
+                    else:
+                        print(f"  ✗ FAILED: Different RuntimeError: {e}")
+                        return False
+                except Exception as e:
+                    print(f"  ✗ FAILED: Unexpected error: {e}")
+                    return False
+
+
+if __name__ == "__main__":
+    success = test_exact_issue_scenario()
+    if success:
+        print("\n🎉 The exact issue from the bug report is FIXED!")
+    else:
+        print("\n❌ The issue still exists!")

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with unnamed mounts stripping path arguments.
+Based on the actual StaticFiles pattern.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router
+from starlette.responses import Response
+
+
+# Mock StaticFiles-like behavior - an ASGI app that handles paths
+class PathHandlingApp:
+    async def __call__(self, scope, receive, send):
+        # Simple mock response
+        response = Response(f"File: {scope.get('path', 'unknown')}")
+        await response(scope, receive, send)
+
+
+def test_unnamed_mount_issue():
+    """Reproduce the issue described in the bug report."""
+    
+    # Create the exact structure from the issue description
+    # But use our mock app instead of StaticFiles to avoid dependency issues
+    app = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=PathHandlingApp(), name='static'),
+        ])),
+    ])
+    
+    print("Testing url_path_for with unnamed outer mount...")
+    print("Route structure:")
+    print(f"  app.routes[0] = unnamed Mount('/stuff')")
+    print(f"  app.routes[0].routes[0] = Router")
+    print(f"  app.routes[0].routes[0].routes[0] = Mount('/static', name='static')")
+    
+    # This should work but currently fails according to the issue
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: app.url_path_for('static', path='css/bootstrap.min.css') = {result}")
+    except Exception as e:
+        print(f"FAILED: app.url_path_for('static', path='css/bootstrap.min.css') raised {type(e).__name__}: {e}")
+        
+    # This should work (direct access to the child mount)  
+    try:
+        result = app.routes[0].routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: Direct access works: {result}")
+    except Exception as e:
+        print(f"FAILED: Direct access failed: {type(e).__name__}: {e}")
+        
+    # Let's also test with a named outer mount to show the difference
+    print("\n" + "="*50)
+    print("Testing with named outer mount...")
+    app_named = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=PathHandlingApp(), name='static'),
+        ]), name='stuff'),  # Named mount
+    ])
+    
+    try:
+        result = app_named.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: Named mount works: {result}")
+    except Exception as e:
+        print(f"FAILED: Named mount failed: {type(e).__name__}: {e}")
+
+    print("\n" + "="*50) 
+    print("Debugging: Let's manually trace what should happen")
+    
+    # Manual tracing of the unnamed mount case
+    unnamed_mount = app.routes[0]
+    print(f"Unnamed mount path_format: {unnamed_mount.path_format}")
+    print(f"Unnamed mount name: {unnamed_mount.name}")
+    
+    # When we call unnamed_mount.url_path_for('static', path='css/bootstrap.min.css')
+    # It should:
+    # 1. Check if name == self.name (it's None, so no) OR name.startswith(self.name + ":") (None + ":" = error, so no)
+    # 2. Actually it goes to the elif clause because self.name is None
+    # 3. Set remaining_name = name = 'static' 
+    # 4. Clear path_params["path"] = ""  <-- THIS IS THE BUG
+    # 5. Call replace_params with empty path, losing the css/bootstrap.min.css part
+    # 6. Forward to children with empty path params
+    
+    print("The issue: line 339 in Mount.url_path_for sets path_params['path'] = ''")
+    print("This loses the 'css/bootstrap.min.css' path that should be forwarded to children")
+
+
+if __name__ == "__main__":
+    test_unnamed_mount_issue()

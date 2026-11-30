@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the setuptools_scm regression issue.
+This simulates the scenario where setuptools_scm_git_archive fails to install
+due to version being detected as 0.0 instead of the actual version.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+
+def create_test_package():
+    """Create a test package similar to setuptools_scm_git_archive"""
+    temp_dir = tempfile.mkdtemp(prefix="test_setuptools_scm_")
+    print(f"Created temp directory: {temp_dir}")
+    
+    # Create a fake setuptools_scm_git_archive package structure
+    pkg_dir = Path(temp_dir) / "setuptools_scm_git_archive-1.2"
+    pkg_dir.mkdir()
+    
+    # Create setup.py
+    setup_content = '''
+from setuptools import setup
+
+setup(
+    name="setuptools_scm_git_archive",
+    version="1.2",
+    use_scm_version={"local_scheme": "no-local-version"},
+    setup_requires=["setuptools_scm"],
+)
+'''
+    (pkg_dir / "setup.py").write_text(setup_content)
+    
+    # Create a minimal PKG-INFO to simulate what would be in a real package
+    pkg_info_dir = pkg_dir / "setuptools_scm_git_archive.egg-info"
+    pkg_info_dir.mkdir()
+    pkg_info_content = '''Metadata-Version: 2.1
+Name: setuptools_scm_git_archive
+Version: 1.2
+Summary: A custom setuptools_scm plugin for git archives
+Home-page: UNKNOWN
+Author: UNKNOWN
+Author-email: UNKNOWN
+License: UNKNOWN
+Platform: UNKNOWN
+
+UNKNOWN
+'''
+    (pkg_info_dir / "PKG-INFO").write_text(pkg_info_content)
+    
+    # Create .git_archival.txt to simulate git archive content
+    git_archival_content = '''node: abc123def456
+node-date: 1234567890
+ref-names: refs/heads/main, tag: v1.2
+describe-name: v1.2
+archive-derived: git archive
+'''
+    (pkg_dir / ".git_archival.txt").write_text(git_archival_content)
+    
+    return str(pkg_dir), temp_dir
+
+def test_version_detection(package_dir):
+    """Test version detection using setuptools_scm"""
+    print(f"\nTesting version detection in: {package_dir}")
+    
+    # Change to package directory
+    old_cwd = os.getcwd()
+    os.chdir(package_dir)
+    
+    try:
+        # Import setuptools_scm and test version detection
+        import setuptools_scm
+        
+        print(f"setuptools_scm version: {setuptools_scm.__version__}")
+        
+        # Try to get version using setuptools_scm
+        try:
+            version = setuptools_scm.get_version()
+            print(f"Detected version: {version}")
+            return version
+        except Exception as e:
+            print(f"Error getting version: {e}")
+            return None
+            
+    finally:
+        os.chdir(old_cwd)
+
+def test_with_fallback_version(package_dir):
+    """Test version detection with fallback version specified"""
+    print(f"\nTesting with fallback version in: {package_dir}")
+    
+    old_cwd = os.getcwd()
+    os.chdir(package_dir)
+    
+    try:
+        import setuptools_scm
+        
+        try:
+            version = setuptools_scm.get_version(fallback_version="1.2")
+            print(f"Detected version with fallback: {version}")
+            return version
+        except Exception as e:
+            print(f"Error getting version with fallback: {e}")
+            return None
+            
+    finally:
+        os.chdir(old_cwd)
+
+def test_with_override(package_dir):
+    """Test version detection with environment override"""
+    print(f"\nTesting with environment override in: {package_dir}")
+    
+    old_cwd = os.getcwd()
+    old_env = os.environ.get('SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SETUPTOOLS_SCM_GIT_ARCHIVE')
+    
+    os.chdir(package_dir)
+    os.environ['SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SETUPTOOLS_SCM_GIT_ARCHIVE'] = '1.2'
+    
+    try:
+        import setuptools_scm
+        
+        try:
+            version = setuptools_scm.get_version()
+            print(f"Detected version with override: {version}")
+            return version
+        except Exception as e:
+            print(f"Error getting version with override: {e}")
+            return None
+            
+    finally:
+        os.chdir(old_cwd)
+        if old_env is not None:
+            os.environ['SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SETUPTOOLS_SCM_GIT_ARCHIVE'] = old_env
+        elif 'SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SETUPTOOLS_SCM_GIT_ARCHIVE' in os.environ:
+            del os.environ['SETUPTOOLS_SCM_PRETEND_VERSION_FOR_SETUPTOOLS_SCM_GIT_ARCHIVE']
+
+def main():
+    print("Reproducing setuptools_scm regression issue...")
+    
+    # Create test package
+    package_dir, temp_dir = create_test_package()
+    
+    try:
+        # Test normal version detection
+        version1 = test_version_detection(package_dir)
+        
+        # Test with fallback
+        version2 = test_with_fallback_version(package_dir)
+        
+        # Test with override  
+        version3 = test_with_override(package_dir)
+        
+        print("\n=== Results ===")
+        print(f"Normal detection: {version1}")
+        print(f"With fallback: {version2}") 
+        print(f"With override: {version3}")
+        
+        # Check if we reproduced the issue
+        if version1 == "0.0":
+            print("\n✓ Successfully reproduced the issue: version detected as '0.0'")
+            return True
+        else:
+            print(f"\n✗ Issue not reproduced. Expected '0.0', got '{version1}'")
+            return False
+            
+    finally:
+        # Cleanup
+        shutil.rmtree(temp_dir)
+        print(f"\nCleaned up temp directory: {temp_dir}")
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

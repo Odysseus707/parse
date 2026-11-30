@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+
+import sys
+sys.path.insert(0, '/workspace/duo-labs__parliament__0.3')
+import re
+
+# Copy the original function to trace it
+def is_arn_match(resource_type, arn_format, resource):
+    """
+    Match the arn_format specified in the docs, with the resource
+    given in the IAM policy.  These can each be strings with globbing. For example, we
+    want to match the following two strings:
+    - arn:*:s3:::*/*
+    - arn:aws:s3:::*personalize*
+
+    That should return true because you could have "arn:aws:s3:::personalize/" which matches both.
+
+    Input:
+    - resource_type: Example "bucket", this is only used to identify special cases.
+    - arn_format: ARN regex from the docs
+    - resource: ARN regex from IAM policy
+    """
+    print(f"\n=== is_arn_match called ===")
+    print(f"resource_type: {resource_type}")
+    print(f"arn_format: {arn_format}")
+    print(f"resource: {resource}")
+    
+    if arn_format == "*" or resource == "*":
+        print("Returning True (wildcard)")
+        return True
+
+    if "bucket" in resource_type:
+        # We have to do a special case here for S3 buckets
+        if "/" in resource:
+            print("Returning False (bucket with slash)")
+            return False
+
+    arn_parts = arn_format.split(":")
+    if len(arn_parts) < 6:
+        raise Exception("Unexpected format for ARN: {}".format(arn_format))
+    resource_parts = resource.split(":")
+    if len(resource_parts) < 6:
+        raise Exception("Unexpected format for resource: {}".format(resource))
+    
+    print(f"arn_parts: {arn_parts}")
+    print(f"resource_parts: {resource_parts}")
+    
+    for position in range(0, 5):
+        print(f"Comparing position {position}: '{arn_parts[position]}' vs '{resource_parts[position]}'")
+        if arn_parts[position] == "*" or arn_parts[position] == "":
+            print(f"  arn_parts[{position}] is wildcard/empty, continue")
+            continue
+        elif resource_parts[position] == "*" or resource_parts[position] == "":
+            print(f"  resource_parts[{position}] is wildcard/empty, continue")
+            continue
+        elif arn_parts[position] == resource_parts[position]:
+            print(f"  Match, continue")
+            continue
+        else:
+            print(f"  No match, return False")
+            return False
+
+    # BUG: This is the problematic line
+    arn_id = "".join(arn_parts[5:])
+    resource_id = "".join(resource_parts[5:])
+    
+    print(f"arn_id (BUGGY): {arn_id}")
+    print(f"resource_id (BUGGY): {resource_id}")
+
+    # At this point we might have something like:
+    # log-group:* for arn_id and
+    # log-group:/aws/elasticbeanstalk* for resource_id
+
+    # Look for exact match
+    # Examples:
+    # "mybucket", "mybucket" -> True
+    # "*", "*" -> True
+    if arn_id == resource_id:
+        print("Exact match, return True")
+        return True
+
+    # Some of the arn_id's contain regexes of the form "[key]" so replace those with "*"
+    arn_id = re.sub(r"\[.+?\]", "*", arn_id)
+    print(f"After regex sub: arn_id={arn_id}")
+
+    # If neither contain an asterisk they can't match
+    # Example:
+    # "mybucket", "mybucketotherthing" -> False
+    if "*" not in arn_id and "*" not in resource_id:
+        print(f"Neither contains *, arn_id_has_star={'*' in arn_id}, resource_id_has_star={'*' in resource_id}")
+        print("Return False")
+        return False
+
+    # If either is an asterisk it matches
+    # Examples:
+    # "*", "mybucket" -> True
+    # "mybucket", "*" -> True
+    if arn_id == "*" or resource_id == "*":
+        print("Either is *, return True")
+        return True
+
+    # We already checked if they are equal, so we know both aren't "", but if one is, and the other is not,
+    # and the other is not "*" (which we just checked), then these do not match
+    # Examples:
+    # "", "mybucket" -> False
+    if arn_id == "" or resource_id == "":
+        print("One is empty, return False")
+        return False
+
+    # If one begins with an asterisk and the other ends with one, it should match
+    # Examples:
+    # "*/*" and "*personalize*" -> True
+    print(f"Checking pattern match: arn_id[0]=='*'={arn_id[0] == '*'} and resource_id[-1]=='*'={resource_id[-1] == '*'}")
+    print(f"or arn_id[-1]=='*'={arn_id[-1] == '*'} and resource_id[0]=='*'={resource_id[0] == '*'}")
+    if (arn_id[0] == "*" and resource_id[-1] == "*") or (
+        arn_id[-1] == "*" and resource_id[0] == "*"
+    ):
+        print("Pattern match found, return True")
+        return True
+
+    # At this point, we are trying to check the following
+    # "*/*", "mybucket" -> False
+    # "*/*", "mybucket/abc" -> True
+    # "mybucket*", "mybucketotherthing" -> True
+    # "*mybucket", "*myotherthing" -> False
+
+    # We are going to cheat and miss some possible situations, because writing something
+    # to do this correctly by generating a state machine seems much harder.
+
+    # Check situation where it begins and ends with asterisks, such as "*/*"
+    print(f"Checking double asterisk pattern: arn_id[0]=='*'={arn_id[0] == '*'} and arn_id[-1]=='*'={arn_id[-1] == '*'}")
+    if arn_id[0] == "*" and arn_id[-1] == "*":
+        middle = arn_id[1:-1]
+        print(f"arn_id has * at both ends, middle='{middle}'")
+        if middle in resource_id:
+            print(f"'{middle}' found in '{resource_id}', return True")
+            return True
+    print(f"Checking double asterisk pattern: resource_id[0]=='*'={resource_id[0] == '*'} and resource_id[-1]=='*'={resource_id[-1] == '*'}")
+    if resource_id[0] == "*" and resource_id[-1] == "*":
+        middle = resource_id[1:-1]
+        print(f"resource_id has * at both ends, middle='{middle}'")
+        if middle in arn_id:
+            print(f"'{middle}' found in '{arn_id}', return True")
+            return True
+
+    # Check where one ends with an asterisk
+    print(f"Checking suffix pattern: arn_id[-1]=='*'={arn_id[-1] == '*'}")
+    if arn_id[-1] == "*":
+        prefix = arn_id[:-1]
+        print(f"arn_id ends with *, prefix='{prefix}'")
+        print(f"Comparing resource_id[:{len(prefix)}]='{resource_id[:len(prefix)]}' with prefix='{prefix}'")
+        if resource_id[: len(arn_id) - 1] == prefix:
+            print("Prefix match, return True")
+            return True
+    print(f"Checking suffix pattern: resource_id[-1]=='*'={resource_id[-1] == '*'}")
+    if resource_id[-1] == "*":
+        prefix = resource_id[:-1]
+        print(f"resource_id ends with *, prefix='{prefix}'")
+        print(f"Comparing arn_id[:{len(prefix)}]='{arn_id[:len(prefix)]}' with prefix='{prefix}'")
+        if arn_id[: len(resource_id) - 1] == resource_id[:-1]:
+            print("Prefix match, return True")
+            return True
+
+    print("All checks failed, return False")
+    return False
+
+# Test the redshift case
+result = is_arn_match("dbuser", "arn:*:redshift:*:*:dbuser:*/*", "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user")
+print(f"\nFinal result: {result}")

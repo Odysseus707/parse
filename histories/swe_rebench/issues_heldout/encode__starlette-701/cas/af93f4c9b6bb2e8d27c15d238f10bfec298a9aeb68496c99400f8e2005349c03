@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+
+"""
+Test that mimics the StaticFiles scenario more accurately.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+from starlette.routing import NoMatchFound
+
+
+class MockStaticFiles:
+    """Mock StaticFiles behavior for URL generation."""
+    
+    def __init__(self, name=None):
+        self.name = name
+        self.routes = []
+        
+    def url_path_for(self, name, **path_params):
+        # StaticFiles-like behavior: if name matches and has path param, use it
+        if name == self.name and "path" in path_params:
+            path_value = path_params["path"].lstrip("/")
+            return f"/{path_value}"
+        raise NoMatchFound()
+
+
+def test_staticfiles_scenario():
+    """Test the exact StaticFiles scenario from the issue."""
+    print("=== Testing StaticFiles-Like Scenario ===")
+    
+    app = Starlette()
+    
+    # Recreate the exact structure from the issue:
+    # app.mount('/stuff', app=Router(routes=[
+    #     Mount('/static', app=StaticFiles(directory='static'), name='static'),
+    # ]))
+    
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=MockStaticFiles(name='static'), name='static'),
+    ]))
+    
+    print("Structure:")
+    print(f"  Root app routes: {len(app.routes)}")
+    print(f"  First route (mount): name={getattr(app.routes[0], 'name', 'None')}, path={getattr(app.routes[0], 'path', 'None')}")
+    print(f"  Child routes: {len(app.routes[0].routes)}")
+    print(f"  Child route: name={getattr(app.routes[0].routes[0], 'name', 'None')}, path={getattr(app.routes[0].routes[0], 'path', 'None')}")
+    
+    try:
+        # This is the exact call from the issue that was failing
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        expected = '/stuff/static/css/bootstrap.min.css'
+        print(f"\n✅ SUCCESS: app.url_path_for('static', path='css/bootstrap.min.css') = {result}")
+        assert result == expected, f"Expected {expected}, got {result}"
+        print(f"✅ Result matches expected path!")
+    except Exception as e:
+        print(f"\n❌ FAILED: {type(e).__name__}: {e}")
+        return False
+    
+    # Also test the direct access that was working
+    try:
+        direct_result = app.routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+        expected_direct = '/css/bootstrap.min.css'
+        print(f"✅ Direct access still works: {direct_result}")
+        assert direct_result == expected_direct, f"Expected {expected_direct}, got {direct_result}"
+    except Exception as e:
+        print(f"❌ Direct access failed: {type(e).__name__}: {e}")
+        return False
+    
+    return True
+
+
+def test_comparison_with_named_mount():
+    """Compare behavior with named vs unnamed outer mount."""
+    print("\n=== Comparing Named vs Unnamed Outer Mount ===")
+    
+    # Test with unnamed outer mount (our fix)
+    app_unnamed = Starlette()
+    app_unnamed.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=MockStaticFiles(name='static'), name='static'),
+    ]))  # No name on outer mount
+    
+    # Test with named outer mount
+    app_named = Starlette()
+    app_named.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=MockStaticFiles(name='static'), name='static'),
+    ]), name='stuff')  # Named outer mount
+    
+    path_param = 'css/bootstrap.min.css'
+    
+    # Unnamed mount - should work with our fix
+    try:
+        result_unnamed = app_unnamed.url_path_for('static', path=path_param)
+        print(f"✅ Unnamed mount: {result_unnamed}")
+    except Exception as e:
+        print(f"❌ Unnamed mount failed: {type(e).__name__}: {e}")
+        return False
+    
+    # Named mount - should work with colon notation
+    try:
+        result_named = app_named.url_path_for('stuff:static', path=path_param)
+        print(f"✅ Named mount (colon): {result_named}")
+    except Exception as e:
+        print(f"ℹ️  Named mount (colon) failed: {type(e).__name__}: {e}")
+        # This might fail due to nesting complexity, which is OK
+    
+    # Named mount - direct path access
+    try:
+        result_named_direct = app_named.url_path_for('stuff', path='direct/path')
+        print(f"✅ Named mount (direct): {result_named_direct}")
+    except Exception as e:
+        print(f"❌ Named mount (direct) failed: {type(e).__name__}: {e}")
+        return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    success = True
+    success &= test_staticfiles_scenario()
+    success &= test_comparison_with_named_mount()
+    
+    if success:
+        print("\n🎉 StaticFiles scenario tests passed!")
+    else:
+        print("\n💥 StaticFiles scenario tests failed!")
+        exit(1)

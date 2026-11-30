@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+Test to verify that treq.collect() closes transport when collector throws exception.
+This test demonstrates the fix for the reported issue.
+"""
+
+from unittest import mock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+from treq import collect
+
+
+class FailingCollector:
+    """A collector that always fails."""
+    
+    def __call__(self, data):
+        raise ValueError("Intentional collector failure")
+
+
+class TrackingTransport:
+    """A transport that tracks if loseConnection is called."""
+    
+    def __init__(self):
+        self.lose_connection_called = False
+        
+    def loseConnection(self):
+        self.lose_connection_called = True
+        
+    def write(self, data):
+        pass
+        
+    def getPeer(self):
+        return None
+        
+    def getHost(self):
+        return None
+
+
+class MockProtocol(Protocol):
+    """A mock protocol that simulates real protocol behavior."""
+    
+    def __init__(self):
+        self.transport = None
+        
+    def makeConnection(self, transport):
+        self.transport = transport
+        super().makeConnection(transport)
+
+
+def test_collect_closes_transport_on_collector_exception():
+    """
+    Test that when the collector function throws an exception,
+    the HTTP transport is closed.
+    
+    This verifies the fix for the issue where treq.collect() should
+    close the HTTP transport when the collector function throws an exception.
+    """
+    
+    # Mock response setup
+    response = mock.Mock()
+    protocol_instance = None
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        
+        # Simulate real Twisted behavior where transport is connected
+        transport = TrackingTransport()
+        if hasattr(protocol, 'makeConnection'):
+            protocol.makeConnection(transport)
+        else:
+            # For wrapped protocols, we need to set transport manually
+            protocol.transport = transport
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero to trigger body collection
+    
+    # Create failing collector
+    failing_collector = FailingCollector()
+    
+    # Call collect
+    d = collect(response, failing_collector)
+    
+    # Trigger data reception which should cause collector to fail
+    try:
+        protocol_instance.dataReceived(b'some data')
+        assert False, "Expected exception was not raised"
+    except ValueError as e:
+        assert str(e) == "Intentional collector failure"
+    
+    # Verify that transport was closed
+    transport = getattr(protocol_instance, 'transport', None)
+    assert transport is not None, "Protocol should have a transport"
+    assert transport.lose_connection_called, "Transport.loseConnection() should have been called"
+    
+    print("✓ Test passed: Transport was closed when collector failed")
+
+
+def test_collect_normal_operation_unchanged():
+    """
+    Test that normal collect operation is unchanged by the fix.
+    """
+    
+    # Mock response setup
+    response = mock.Mock()
+    protocol_instance = None
+    collected_data = []
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        
+        # Simulate real Twisted behavior
+        transport = TrackingTransport()
+        if hasattr(protocol, 'makeConnection'):
+            protocol.makeConnection(transport)
+        else:
+            protocol.transport = transport
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Create normal collector
+    normal_collector = lambda data: collected_data.append(data)
+    
+    # Call collect
+    d = collect(response, normal_collector)
+    
+    # Send data normally
+    protocol_instance.dataReceived(b'data1')
+    protocol_instance.dataReceived(b'data2')
+    protocol_instance.connectionLost(Failure(ResponseDone()))
+    
+    # Verify normal operation worked
+    assert collected_data == [b'data1', b'data2']
+    
+    # Verify transport was NOT closed in normal case
+    transport = getattr(protocol_instance, 'transport', None)
+    assert transport is not None
+    assert not transport.lose_connection_called, "Transport should not be closed in normal operation"
+    
+    print("✓ Test passed: Normal operation unchanged")
+
+
+if __name__ == "__main__":
+    test_collect_normal_operation_unchanged()
+    test_collect_closes_transport_on_collector_exception()
+    print("🎉 All tests passed!")

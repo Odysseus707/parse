@@ -1,0 +1,92 @@
+#!/usr/bin/env python
+"""Final verification that the fix works for various coroutine types."""
+
+import tornado.testing
+import tornado.websocket
+import tornado.web
+from tornado import gen
+from tornado.testing import gen_test
+
+
+class GeneratorCoroutineHandler(tornado.websocket.WebSocketHandler):
+    """WebSocket handler with generator-based coroutine open."""
+    
+    def initialize(self, close_future):
+        self.close_future = close_future
+        
+    @gen.coroutine
+    def open(self):
+        print('Generator coroutine opened')
+        raise Exception('bad from generator coroutine')
+
+    def on_close(self):
+        print('Generator coroutine closed')
+        if self.close_future and not self.close_future.done():
+            self.close_future.set_result(None)
+
+
+if sys.version_info >= (3, 5):
+    # Test native coroutines if available
+    exec("""
+import asyncio
+
+class NativeCoroutineHandler(tornado.websocket.WebSocketHandler):
+    \"\"\"WebSocket handler with native coroutine open.\"\"\"
+    
+    def initialize(self, close_future):
+        self.close_future = close_future
+        
+    async def open(self):
+        print('Native coroutine opened')
+        raise Exception('bad from native coroutine')
+
+    def on_close(self):
+        print('Native coroutine closed')
+        if self.close_future and not self.close_future.done():
+            self.close_future.set_result(None)
+""")
+    NativeCoroutineHandlerAvailable = True
+else:
+    NativeCoroutineHandlerAvailable = False
+
+
+class FinalVerificationTest(tornado.testing.AsyncHTTPTestCase):
+    def get_app(self):
+        self.close_future = gen.Future()
+        handlers = [
+            ('/generator', GeneratorCoroutineHandler, dict(close_future=self.close_future)),
+        ]
+        if NativeCoroutineHandlerAvailable:
+            handlers.append(('/native', NativeCoroutineHandler, dict(close_future=self.close_future)))
+        return tornado.web.Application(handlers)
+
+    @gen_test
+    def test_generator_coroutine_exception(self):
+        """Test generator-based coroutine exception handling."""
+        print("\n=== Testing GENERATOR coroutine exception ===")
+        ws = yield tornado.websocket.websocket_connect(
+            'ws://127.0.0.1:%d/generator' % self.get_http_port())
+        print("Connected to generator coroutine")
+        
+        response = yield ws.read_message()
+        print(f"Response: {response}")
+        self.assertIsNone(response, "Generator coroutine connection should be closed")
+
+    if NativeCoroutineHandlerAvailable:
+        @gen_test
+        def test_native_coroutine_exception(self):
+            """Test native coroutine exception handling."""
+            print("\n=== Testing NATIVE coroutine exception ===")
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/native' % self.get_http_port())
+            print("Connected to native coroutine")
+            
+            response = yield ws.read_message()
+            print(f"Response: {response}")
+            self.assertIsNone(response, "Native coroutine connection should be closed")
+
+
+if __name__ == '__main__':
+    import sys
+    import unittest
+    unittest.main()

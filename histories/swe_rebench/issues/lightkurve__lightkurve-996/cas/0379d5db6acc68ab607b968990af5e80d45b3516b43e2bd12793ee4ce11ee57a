@@ -1,0 +1,204 @@
+#!/usr/bin/env python
+"""
+Test script to verify that the fix resolves the unmergeable object classes issue.
+"""
+
+import warnings
+import traceback
+from astropy.table import QTable
+from astropy.units import Quantity
+import numpy as np
+
+# Import the classes we need to test
+from lightkurve.lightcurve import QColumn, TessLightCurve
+from lightkurve.collections import LightCurveCollection
+from astropy.time import Time
+
+# Suppress warnings for cleaner output
+warnings.filterwarnings('ignore')
+
+def create_problematic_light_curves():
+    """Create light curves that would cause the original error."""
+    
+    print("Creating light curves with mixed column types...")
+    
+    # Create first light curve (normal case with Quantity columns)
+    time1 = Time([1, 2, 3], format='btjd')
+    lc1 = TessLightCurve(
+        time=time1,
+        flux=Quantity([1.0, 1.1, 1.2], 'electron/s'),
+        flux_err=Quantity([0.01, 0.01, 0.01], 'electron/s')
+    )
+    
+    print("LC1 column types:")
+    for colname in lc1.colnames:
+        print(f"  {colname}: {type(lc1[colname]).__name__}")
+    
+    # Create second light curve manually with QColumn to simulate the problematic case
+    lc2_data = QTable()
+    lc2_data['time'] = Time([4, 5, 6], format='btjd')
+    lc2_data['flux'] = QColumn([1.3, 1.4, 1.5])  # QColumn instead of Quantity
+    lc2_data['flux_err'] = QColumn([0.02, 0.02, 0.02])  # QColumn instead of Quantity
+    
+    # Add other typical columns that might be QColumn
+    lc2_data['cadenceno'] = QColumn([10, 11, 12])
+    
+    lc2 = TessLightCurve(data=lc2_data)
+    
+    print("LC2 column types:")
+    for colname in lc2.colnames:
+        col_type = type(lc2[colname]).__name__
+        col_unit = getattr(lc2[colname], 'unit', None)
+        print(f"  {colname}: {col_type} (unit: {col_unit})")
+    
+    return lc1, lc2
+
+def test_stitch_with_mixed_types():
+    """Test that stitching works with mixed column types after the fix."""
+    
+    print("\n=== Testing Stitch with Mixed Column Types ===")
+    
+    try:
+        lc1, lc2 = create_problematic_light_curves()
+        
+        # Create a collection
+        collection = LightCurveCollection([lc1, lc2])
+        
+        print(f"\nCollection has {len(collection)} light curves")
+        
+        # Try to stitch them - this should work now with our fix
+        print("Attempting to stitch light curves...")
+        stitched_lc = collection.stitch()
+        
+        print("SUCCESS: Stitching completed without error!")
+        print(f"Stitched light curve has {len(stitched_lc)} data points")
+        
+        # Verify the result has the expected structure
+        print("Stitched LC column types:")
+        for colname in stitched_lc.colnames:
+            col_type = type(stitched_lc[colname]).__name__
+            col_unit = getattr(stitched_lc[colname], 'unit', None)
+            print(f"  {colname}: {col_type} (unit: {col_unit})")
+        
+        return True
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        traceback.print_exc()
+        return False
+
+def test_original_user_scenario():
+    """Test a scenario similar to what the user reported."""
+    
+    print("\n=== Testing Original User Scenario Simulation ===")
+    
+    try:
+        # Create multiple light curves that might have mixed types
+        light_curves = []
+        
+        # LC 1: Normal light curve
+        time1 = Time([1, 2, 3, 4], format='btjd')
+        lc1 = TessLightCurve(
+            time=time1,
+            flux=Quantity([1.0, 1.1, 1.2, 1.1], 'electron/s'),
+            flux_err=Quantity([0.01, 0.01, 0.01, 0.01], 'electron/s'),
+            cadenceno=[1, 2, 3, 4]
+        )
+        light_curves.append(lc1)
+        
+        # LC 2: Light curve with some QColumn columns
+        lc2_data = QTable()
+        lc2_data['time'] = Time([5, 6, 7, 8], format='btjd')
+        lc2_data['flux'] = Quantity([1.05, 1.15, 1.25, 1.15], 'electron/s')  # Quantity
+        lc2_data['flux_err'] = QColumn([0.02, 0.02, 0.02, 0.02])  # QColumn - problematic!
+        lc2_data['cadenceno'] = QColumn([5, 6, 7, 8])  # QColumn
+        
+        lc2 = TessLightCurve(data=lc2_data)
+        light_curves.append(lc2)
+        
+        # LC 3: Another variant
+        lc3_data = QTable()
+        lc3_data['time'] = Time([9, 10, 11, 12], format='btjd')
+        lc3_data['flux'] = QColumn([1.02, 1.12, 1.22, 1.12])  # QColumn - problematic!
+        lc3_data['flux_err'] = Quantity([0.015, 0.015, 0.015, 0.015], 'electron/s')  # Quantity
+        lc3_data['cadenceno'] = [9, 10, 11, 12]  # Regular list
+        
+        lc3 = TessLightCurve(data=lc3_data)
+        light_curves.append(lc3)
+        
+        print(f"Created {len(light_curves)} light curves with mixed column types")
+        
+        # Create collection and stitch
+        collection = LightCurveCollection(light_curves)
+        print("Attempting to stitch multiple light curves with mixed types...")
+        
+        stitched = collection.stitch()
+        print("SUCCESS: Multi-light curve stitching completed!")
+        print(f"Result has {len(stitched)} data points")
+        
+        # Test chaining with remove_nans (as in original user code)
+        final_lc = stitched.remove_nans()
+        print("SUCCESS: remove_nans() worked on stitched light curve!")
+        
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in user scenario test: {e}")
+        traceback.print_exc()
+        return False
+
+def test_edge_cases():
+    """Test edge cases to ensure robustness."""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    try:
+        # Test with empty collection
+        empty_collection = LightCurveCollection([])
+        print("✓ Empty collection handled correctly")
+        
+        # Test with single light curve
+        time = Time([1, 2, 3], format='btjd')
+        single_lc = TessLightCurve(
+            time=time,
+            flux=Quantity([1.0, 1.1, 1.2], 'electron/s'),
+            flux_err=QColumn([0.01, 0.01, 0.01])  # Mix it up
+        )
+        
+        single_collection = LightCurveCollection([single_lc])
+        result = single_collection.stitch()
+        print("✓ Single light curve stitching works")
+        
+        # Test with corrector function
+        def dummy_corrector(lc):
+            return lc.normalize()
+            
+        corrected_result = single_collection.stitch(corrector_func=dummy_corrector)
+        print("✓ Stitching with corrector function works")
+        
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in edge cases: {e}")
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    print("Testing the fix for unmergeable object classes issue...")
+    print("=" * 60)
+    
+    success1 = test_stitch_with_mixed_types()
+    success2 = test_original_user_scenario()
+    success3 = test_edge_cases()
+    
+    print("\n" + "=" * 60)
+    if success1 and success2 and success3:
+        print("🎉 ALL TESTS PASSED! The fix works correctly.")
+    else:
+        print("❌ Some tests failed. The fix needs more work.")
+        if not success1:
+            print("  - Basic mixed types test failed")
+        if not success2:
+            print("  - User scenario simulation failed")  
+        if not success3:
+            print("  - Edge cases test failed")

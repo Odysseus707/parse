@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the inconsistency between 3D inputs and 4D templates issue.
+
+The issue occurs when dealing with one contrast where input images are 3D 
+but the template is initialized as a 1 sample 4D image, raising an error 
+during shape comparison in preprocessing.
+"""
+
+import numpy as np
+from nibabel.nifti1 import Nifti1Image
+from fmralign.template_alignment import TemplateAlignment
+from fmralign.preprocessing import ParcellationMasker
+from nilearn.maskers import NiftiMasker
+
+def create_test_data():
+    """Create test 3D and 4D images for testing."""
+    # Create a simple 3D brain-like image
+    shape_3d = (10, 10, 10)
+    data_3d = np.random.rand(*shape_3d)
+    affine = np.eye(4)
+    img_3d = Nifti1Image(data_3d, affine)
+    
+    # Create mask
+    mask_data = np.ones(shape_3d[:3])  # 3D mask
+    mask_img = Nifti1Image(mask_data, affine)
+    
+    return img_3d, mask_img
+
+def test_3d_inputs_with_template_alignment():
+    """Test the issue with 3D inputs and template alignment."""
+    print("Testing 3D inputs with TemplateAlignment...")
+    
+    # Create test data
+    img_3d, mask_img = create_test_data()
+    
+    # Create multiple 3D images (simulating different subjects/timepoints)
+    imgs_3d_list = [img_3d] * 5  # 5 identical 3D images
+    
+    # Try to use TemplateAlignment with 3D inputs
+    try:
+        masker = NiftiMasker(mask_img=mask_img)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker)
+        
+        # This should work with list of 3D images according to docs
+        print("Fitting TemplateAlignment with list of 3D images...")
+        algo.fit([imgs_3d_list] * 2)  # 2 subjects, each with 5 3D images
+        print("SUCCESS: TemplateAlignment worked with 3D inputs")
+        
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+def test_parcellation_masker_3d_vs_4d():
+    """Test ParcellationMasker with mixed 3D and 4D inputs."""
+    print("\nTesting ParcellationMasker with mixed 3D and 4D inputs...")
+    
+    # Create test data
+    img_3d, mask_img = create_test_data()
+    
+    # Create a 4D image by stacking the 3D image
+    data_4d = img_3d.get_fdata()[..., np.newaxis]  # Add time dimension
+    img_4d = Nifti1Image(data_4d, img_3d.affine)
+    
+    try:
+        # Test with both 3D and 4D images together - this should trigger the shape error
+        parcel_masker = ParcellationMasker(mask=mask_img)
+        print("Fitting ParcellationMasker with mixed 3D and 4D images...")
+        parcel_masker.fit([img_3d, img_4d])
+        print("UNEXPECTED SUCCESS: Should have failed with shape mismatch")
+        return False
+    except NotImplementedError as e:
+        if "different shapes" in str(e):
+            print(f"EXPECTED ERROR: {e}")
+            return True
+        else:
+            print(f"UNEXPECTED ERROR: {e}")
+            return False
+    except Exception as e:
+        print(f"UNEXPECTED ERROR TYPE: {type(e).__name__}: {e}")
+        return False
+
+def test_single_contrast_scenario():
+    """Test the specific scenario mentioned in the issue: one contrast with 3D inputs."""
+    print("\nTesting single contrast scenario (the reported issue)...")
+    
+    # Create 3D images (typical for single contrast)
+    img_3d, mask_img = create_test_data()
+    
+    # Simulate typical usage: one subject with multiple 3D images (contrasts)
+    subject_data = [img_3d] * 3  # 3 different contrasts for one subject
+    
+    # Another subject with same structure
+    subject_data2 = [img_3d] * 3  # 3 different contrasts for another subject
+    
+    try:
+        masker = NiftiMasker(mask_img=mask_img)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker, n_pieces=2)
+        
+        print("Fitting TemplateAlignment with list of lists of 3D images...")
+        # According to docs, this should work: "List of lists of 3D Niimg-like"
+        algo.fit([subject_data, subject_data2])
+        
+        print("Template shape:", algo.template.shape if hasattr(algo.template, 'shape') else 'No template shape')
+        print("SUCCESS: Single contrast scenario worked")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in single contrast scenario: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("REPRODUCING INCONSISTENCY BETWEEN 3D INPUTS AND 4D TEMPLATES")
+    print("=" * 60)
+    
+    success1 = test_3d_inputs_with_template_alignment()
+    success2 = test_parcellation_masker_3d_vs_4d()  
+    success3 = test_single_contrast_scenario()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"3D TemplateAlignment test: {'PASS' if success1 else 'FAIL'}")
+    print(f"Mixed 3D/4D ParcellationMasker test: {'PASS' if success2 else 'FAIL'}")
+    print(f"Single contrast scenario test: {'PASS' if success3 else 'FAIL'}")
+    print("=" * 60)

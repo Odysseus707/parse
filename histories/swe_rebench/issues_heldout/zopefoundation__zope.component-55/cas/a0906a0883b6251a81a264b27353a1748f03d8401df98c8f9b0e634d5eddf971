@@ -1,0 +1,82 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the issue:
+Utilities registered in zcml with a factory do not respect permission attribute
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+
+def _makeConfigContext():
+    """Mock configuration context like in tests"""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_utility_factory_with_permission():
+    """Test that demonstrates the issue"""
+    print("Testing utility registration with factory and permission...")
+    
+    class IFoo(Interface):
+        def bar(self):
+            "bar"
+            
+    @implementer(IFoo)
+    class Foo(object):
+        def bar(self):
+            return "called bar"
+    
+    # Test 1: Utility with component and permission (this works)
+    print("\n1. Testing utility with COMPONENT and permission:")
+    _cfg_ctx = _makeConfigContext()
+    component_instance = Foo()
+    utility(_cfg_ctx, component=component_instance, provides=IFoo, permission='testing')
+    
+    # Check if component is properly proxied
+    action = _cfg_ctx._actions[0][1]
+    registered_component = action['args'][1]
+    print(f"   Component type: {type(registered_component)}")
+    if hasattr(registered_component, '__Security_checker__'):
+        print(f"   Has security checker: YES")
+        permissions = registered_component.__Security_checker__.get_permissions
+        print(f"   Permissions: {permissions}")
+    else:
+        print(f"   Has security checker: NO")
+    
+    # Test 2: Utility with factory and permission (this is BROKEN)
+    print("\n2. Testing utility with FACTORY and permission (CURRENTLY BROKEN):")
+    _cfg_ctx2 = _makeConfigContext()
+    utility(_cfg_ctx2, factory=Foo, provides=IFoo, permission='testing')
+    
+    # Check if factory is properly wrapped with protectedFactory
+    action = _cfg_ctx2._actions[0][1]
+    factory_kw = action['kw']
+    registered_factory = factory_kw.get('factory')
+    print(f"   Factory type: {type(registered_factory)}")
+    print(f"   Factory is original Foo: {registered_factory is Foo}")
+    
+    # Check if it's a protected factory (should be but currently isn't)
+    if hasattr(registered_factory, 'factory'):
+        print(f"   Factory has 'factory' attribute: YES (wrapped)")
+        print(f"   Original factory: {registered_factory.factory}")
+    else:
+        print(f"   Factory has 'factory' attribute: NO (NOT wrapped)")
+        
+    # What SHOULD happen:
+    print("\n3. What SHOULD happen with protectedFactory:")
+    protected_foo = protectedFactory(Foo, IFoo, 'testing')
+    print(f"   Protected factory type: {type(protected_foo)}")
+    print(f"   Protected factory has 'factory' attribute: {hasattr(protected_foo, 'factory')}")
+    if hasattr(protected_foo, 'factory'):
+        print(f"   Original factory in protected wrapper: {protected_foo.factory is Foo}")
+
+
+if __name__ == "__main__":
+    test_utility_factory_with_permission()

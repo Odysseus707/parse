@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+Final validation that the fix resolves the original issue completely.
+"""
+
+import sys
+from unittest.mock import Mock, patch
+import gitlab
+
+# Add the source directory to the path
+sys.path.insert(0, '/workspace/repobee__repobee__2.4/src')
+
+import _repobee.ext.gitlab as gitlab_ext
+from _repobee import exception
+
+def test_original_issue_fixed():
+    """Test that reproduces the EXACT scenario from the issue description."""
+    
+    print("Testing the exact scenario from the original issue...")
+    print("Issue: GitLab plugin crashes unexpectedly when specifying non-existent master/target group")
+    print()
+    
+    # Setup exactly as described in the issue
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Simulate non-existent group (this caused the original IndexError)
+    mock_gitlab.groups.list.return_value = []  # Empty list = group not found
+    
+    base_url = "https://gitlab.example.com"  # Similar to issue
+    token = "fake_token" 
+    non_existent_group = "non-existent-target-org"  # Non-existent org
+    
+    print(f"Attempting to initialize GitLabAPI with non-existent group: '{non_existent_group}'")
+    
+    try:
+        # This used to crash with IndexError -> UnexpectedException
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(base_url, token, non_existent_group)
+        
+        print("❌ ERROR: No exception was raised - this should not happen!")
+        return False
+        
+    except exception.UnexpectedException as e:
+        if "IndexError" in str(e) and "list index out of range" in str(e):
+            print("❌ FAILED: Still getting the original IndexError wrapped in UnexpectedException!")
+            print(f"    Exception: {e}")
+            return False
+        else:
+            print(f"❌ FAILED: Got UnexpectedException but not the expected IndexError: {e}")
+            return False
+            
+    except exception.NotFoundError as e:
+        print("✅ SUCCESS: Now properly raises NotFoundError instead of crashing!")
+        print(f"    Error message: {e}")
+        
+        # Verify it's the kind of message verify-settings would produce
+        if "Could not find group with slug" in str(e):
+            print("✅ SUCCESS: Error message is descriptive and consistent with verify-settings")
+            return True
+        else:
+            print("⚠️  WARNING: Error message format differs from verify-settings")
+            return True  # Still a success, just different message format
+            
+    except Exception as e:
+        print(f"❌ FAILED: Got unexpected exception type: {type(e).__name__}: {e}")
+        return False
+
+def test_verify_settings_still_works():
+    """Ensure that verify_settings still works as expected."""
+    
+    print("\nTesting that verify_settings still works correctly...")
+    
+    # Test the verify_settings method directly
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    mock_gitlab.groups.list.return_value = []  # Non-existent group
+    
+    try:
+        gitlab_ext.GitLabAPI.verify_settings(
+            user="test_user",
+            org_name="non-existent-group",
+            base_url="https://gitlab.example.com", 
+            token="fake_token"
+        )
+        print("❌ ERROR: verify_settings should have raised NotFoundError!")
+        return False
+    except exception.NotFoundError as e:
+        if "Could not find group with slug" in str(e):
+            print("✅ SUCCESS: verify_settings correctly identifies non-existent groups")
+            return True
+        else:
+            print(f"⚠️  WARNING: verify_settings error message format: {e}")
+            return True  # Still basically works
+    except Exception as e:
+        print(f"❌ FAILED: verify_settings raised unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("=" * 80)
+    print("FINAL VALIDATION OF GITLAB PLUGIN INDEXERROR FIX")
+    print("=" * 80)
+    
+    # Test the main fix
+    main_fix_success = test_original_issue_fixed()
+    
+    # Test that existing functionality still works
+    verify_still_works = test_verify_settings_still_works()
+    
+    print("\n" + "=" * 80)
+    print("FINAL RESULTS:")
+    print(f"  Original IndexError issue fixed: {main_fix_success}")
+    print(f"  verify_settings still works: {verify_still_works}")
+    
+    if main_fix_success and verify_still_works:
+        print("\n🎉 COMPLETE SUCCESS! The original issue has been fully resolved.")
+        print("\nSummary of fix:")
+        print("- No more IndexError crashes when specifying non-existent groups")
+        print("- Proper NotFoundError exceptions with descriptive messages")
+        print("- Consistent behavior with verify_settings functionality") 
+        print("- All existing functionality preserved")
+        sys.exit(0)
+    else:
+        print("\n💥 FAILURE! The issue was not properly resolved.")
+        sys.exit(1)

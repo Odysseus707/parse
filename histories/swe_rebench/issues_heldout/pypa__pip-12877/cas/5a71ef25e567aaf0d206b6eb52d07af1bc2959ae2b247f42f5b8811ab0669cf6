@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""
+Final verification that the recursive requirements detection fix works correctly.
+"""
+
+import tempfile
+import subprocess
+import sys
+from pathlib import Path
+
+def test_original_issue_example():
+    """Test the exact example from the issue description."""
+    print("Testing original issue example...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = Path(temp_dir) / "requirements.txt"
+        req_file.write_text("-r requirements.txt")
+        
+        # Test using the module interface
+        sys.path.insert(0, '/workspace/pypa__pip__24.2/src')
+        from pip._internal.req.req_file import parse_requirements
+        from pip._internal.network.session import PipSession
+        from pip._internal.exceptions import RequirementsFileParseError
+        
+        session = PipSession()
+        
+        try:
+            list(parse_requirements(str(req_file), session))
+            print("❌ FAIL: Should have raised RequirementsFileParseError")
+            return False
+        except RequirementsFileParseError as e:
+            if "recursive inclusion" in str(e).lower():
+                print(f"✅ PASS: Got clear error message: {e}")
+                return True
+            else:
+                print(f"❌ FAIL: Unexpected error message: {e}")
+                return False
+        except RecursionError:
+            print("❌ FAIL: Still getting RecursionError - fix not working")
+            return False
+        except Exception as e:
+            print(f"❌ FAIL: Got unexpected exception: {type(e).__name__}: {e}")
+            return False
+
+def test_command_line_interface():
+    """Test that the command line interface works correctly.""" 
+    print("\nTesting command line interface...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = Path(temp_dir) / "requirements.txt"
+        req_file.write_text("-r requirements.txt")
+        
+        # Test using subprocess to call pip
+        result = subprocess.run([
+            sys.executable, "-m", "pip", "install", "-r", str(req_file)
+        ], cwd="/workspace/pypa__pip__24.2", env={
+            **sys.environ,
+            "PYTHONPATH": "/workspace/pypa__pip__24.2/src"
+        }, capture_output=True, text=True, timeout=10)
+        
+        if result.returncode != 0:
+            output = result.stderr.lower()
+            if "recursive inclusion" in output or "recursive" in output:
+                print("✅ PASS: Command line gives clear error")
+                print(f"   Error message: {result.stderr.strip()}")
+                return True
+            elif "recursionerror" in output or "maximum recursion" in output:
+                print("❌ FAIL: Still getting RecursionError in CLI")
+                return False
+            else:
+                print(f"⚠️  UNKNOWN: Different error: {result.stderr.strip()}")
+                return True  # Different error is acceptable
+        else:
+            print("❌ FAIL: Command should have failed but succeeded")
+            return False
+
+def test_normal_operation_still_works():
+    """Test that normal requirements parsing still works."""
+    print("\nTesting normal operation...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = Path(temp_dir) / "requirements.txt"
+        req_file.write_text("requests\ndjango>=3.0")
+        
+        sys.path.insert(0, '/workspace/pypa__pip__24.2/src')
+        from pip._internal.req.req_file import parse_requirements
+        from pip._internal.network.session import PipSession
+        
+        session = PipSession()
+        
+        try:
+            reqs = list(parse_requirements(str(req_file), session))
+            if len(reqs) == 2:
+                names = [req.requirement for req in reqs]
+                if "requests" in names and any("django" in name for name in names):
+                    print("✅ PASS: Normal parsing works correctly")
+                    print(f"   Parsed requirements: {names}")
+                    return True
+                else:
+                    print(f"❌ FAIL: Wrong requirements parsed: {names}")
+                    return False
+            else:
+                print(f"❌ FAIL: Expected 2 requirements, got {len(reqs)}")
+                return False
+        except Exception as e:
+            print(f"❌ FAIL: Normal parsing failed: {type(e).__name__}: {e}")
+            return False
+
+def test_complex_nesting_without_cycles():
+    """Test complex nesting that should work (no cycles)."""
+    print("\nTesting complex valid nesting...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        # Create a hierarchy: main -> web -> flask, main -> db -> sqlalchemy
+        main_file = Path(temp_dir) / "main.txt"
+        web_file = Path(temp_dir) / "web.txt"  
+        db_file = Path(temp_dir) / "db.txt"
+        flask_file = Path(temp_dir) / "flask.txt"
+        sqlalchemy_file = Path(temp_dir) / "sqlalchemy.txt"
+        
+        main_file.write_text("-r web.txt\n-r db.txt")
+        web_file.write_text("-r flask.txt")
+        db_file.write_text("-r sqlalchemy.txt")
+        flask_file.write_text("flask==2.0.0")
+        sqlalchemy_file.write_text("sqlalchemy>=1.4.0")
+        
+        sys.path.insert(0, '/workspace/pypa__pip__24.2/src')
+        from pip._internal.req.req_file import parse_requirements
+        from pip._internal.network.session import PipSession
+        
+        session = PipSession()
+        
+        try:
+            reqs = list(parse_requirements(str(main_file), session))
+            if len(reqs) == 2:
+                names = sorted([req.requirement for req in reqs])
+                expected = ["flask==2.0.0", "sqlalchemy>=1.4.0"]
+                if names == expected:
+                    print("✅ PASS: Complex nesting works correctly")
+                    print(f"   Parsed requirements: {names}")
+                    return True
+                else:
+                    print(f"❌ FAIL: Wrong requirements: expected {expected}, got {names}")
+                    return False
+            else:
+                print(f"❌ FAIL: Expected 2 requirements, got {len(reqs)}")
+                return False
+        except Exception as e:
+            print(f"❌ FAIL: Complex nesting failed: {type(e).__name__}: {e}")
+            return False
+
+if __name__ == "__main__":
+    print("🔍 Final verification of recursive requirements detection fix\n")
+    
+    tests = [
+        test_original_issue_example,
+        test_command_line_interface, 
+        test_normal_operation_still_works,
+        test_complex_nesting_without_cycles
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+        except Exception as e:
+            print(f"❌ Test {test.__name__} crashed: {e}")
+    
+    print(f"\n📊 Results: {passed}/{total} tests passed")
+    
+    if passed == total:
+        print("🎉 All tests passed! The fix is working correctly.")
+        sys.exit(0)
+    else:
+        print("💥 Some tests failed. The fix needs more work.")
+        sys.exit(1)

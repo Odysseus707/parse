@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Test the fixes for improved error handling and URL normalization.
+"""
+
+import tempfile
+import pathlib
+from unittest.mock import patch
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_improved_error_handling():
+    """Test that error messages are now complete even with empty stderr."""
+    print("=== Testing Improved Error Handling ===")
+    
+    test_cases = [
+        # Case 1: Empty stderr
+        (b"", "No additional error details from VCS."),
+        
+        # Case 2: None stderr (simulate by not providing it)
+        (None, "No additional error details from VCS."),
+        
+        # Case 3: Whitespace-only stderr
+        (b"   \n\t  ", "No additional error details from VCS."),
+        
+        # Case 4: Actual error message
+        (b"fatal: repository not found", "Error from VCS: fatal: repository not found"),
+    ]
+    
+    for stderr_value, expected_substring in test_cases:
+        print(f"\n--- Testing stderr: {repr(stderr_value)} ---")
+        
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            if stderr_value is None:
+                # Simulate GitCommandError without stderr
+                mock_clone.side_effect = git_utils.git.exc.GitCommandError("git clone", 128)
+            else:
+                mock_clone.side_effect = git_utils.git.exc.GitCommandError("git clone", 128, stderr=stderr_value)
+            
+            try:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    dst_path = pathlib.Path(tmpdir) / "test"
+                    repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                error_msg = str(e)
+                print(f"Error message: {error_msg}")
+                
+                if expected_substring in error_msg:
+                    print("✓ Error message contains expected content")
+                else:
+                    print(f"✗ Error message missing expected content: {expected_substring}")
+            except Exception as e:
+                print(f"Unexpected exception: {type(e).__name__}: {e}")
+
+
+def test_url_normalization():
+    """Test URL normalization functionality."""
+    print("\n\n=== Testing URL Normalization ===")
+    
+    test_cases = [
+        # (input_url, expected_normalized_url)
+        ("https://github.com/ARMmbed/mbed-os/", "https://github.com/ARMmbed/mbed-os"),
+        ("https://github.com/ARMmbed/mbed-os", "https://github.com/ARMmbed/mbed-os"),
+        (" https://github.com/ARMmbed/mbed-os/ ", "https://github.com/ARMmbed/mbed-os"),
+        ("https://github.com/ARMmbed/mbed-os//#hash", "https://github.com/ARMmbed/mbed-os//#hash"),  # Don't touch URLs with fragments
+        ("", ""),  # Empty URL
+        ("   ", ""),  # Whitespace-only
+    ]
+    
+    for input_url, expected_url in test_cases:
+        print(f"\n--- Input: {repr(input_url)} ---")
+        normalized = git_utils._normalize_git_url(input_url)
+        print(f"Normalized: {repr(normalized)}")
+        print(f"Expected:   {repr(expected_url)}")
+        
+        if normalized == expected_url:
+            print("✓ Normalization correct")
+        else:
+            print("✗ Normalization incorrect")
+
+
+def test_integration_with_mocked_git():
+    """Test the complete flow with mocked git operations."""
+    print("\n\n=== Testing Integration with Mocked Git ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dst_path = pathlib.Path(tmpdir) / "integration_test"
+        
+        # Test 1: Successful clone (should not raise exception)
+        print("\n--- Testing successful clone scenario ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            # Mock successful clone
+            mock_repo = object()  # Dummy repo object
+            mock_clone.return_value = mock_repo
+            
+            try:
+                result = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("✓ Clone succeeded as expected")
+                assert result == mock_repo
+            except Exception as e:
+                print(f"✗ Unexpected error: {e}")
+        
+        # Test 2: Failed clone with empty stderr
+        print("\n--- Testing failed clone with empty stderr ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError("git clone", 128, stderr=b"")
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("✗ UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                error_msg = str(e)
+                print(f"Error message: {error_msg}")
+                
+                # Check that the error message is complete and helpful
+                if "Cloning git repository from url" in error_msg and "failed" in error_msg:
+                    if "No additional error details from VCS." in error_msg:
+                        print("✓ Error message is complete and helpful")
+                    else:
+                        print("✗ Error message missing helpful content")
+                else:
+                    print("✗ Error message format is incorrect")
+            except Exception as e:
+                print(f"✗ Unexpected exception: {type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    print("Testing the fixes for mbedtools clone issue...")
+    
+    test_improved_error_handling()
+    test_url_normalization()
+    test_integration_with_mocked_git()
+    
+    print("\n=== Summary ===")
+    print("All tests completed. The fixes should now provide:")
+    print("1. Complete error messages even when stderr is empty")
+    print("2. Better URL normalization to prevent edge case failures")
+    print("3. More helpful diagnostic information for users")

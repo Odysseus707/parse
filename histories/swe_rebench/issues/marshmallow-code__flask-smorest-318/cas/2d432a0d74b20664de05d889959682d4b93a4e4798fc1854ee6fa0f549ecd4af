@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with 304 responses being documented with ErrorSchema.
+
+According to HTTP specifications:
+- 1xx (Informational) responses MUST NOT include a message-body
+- 204 No Content MUST NOT include a message-body  
+- 304 Not Modified MUST NOT include a message-body
+
+But flask-smorest documents them with ErrorSchema.
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+import http
+
+
+def test_current_behavior():
+    """Test the current behavior showing the issue"""
+    print("=== Current Behavior ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a simple blueprint
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/')
+    def test_func():
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check responses for problematic status codes
+        problem_codes = [100, 101, 102, 103, 204, 304]
+        
+        print("\nProblematic status codes and their current documentation:")
+        for code in problem_codes:
+            status_name = http.HTTPStatus(code).name
+            if status_name in spec_dict.get('components', {}).get('responses', {}):
+                response_def = spec_dict['components']['responses'][status_name]
+                print(f"  {code} ({status_name}): {response_def}")
+                
+                # Check if it has a schema (which it shouldn't for these codes)
+                if 'content' in response_def:
+                    print(f"    ❌ INCORRECT: Has content/schema - {response_def['content']}")
+                else:
+                    print(f"    ✅ CORRECT: No content/schema")
+
+
+def test_specific_304_case():
+    """Test the specific 304 case mentioned in the issue"""
+    print("\n\n=== Specific 304 Case with ETag ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1', 
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint with ETag
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    @blp.etag
+    @blp.response(200)
+    def test_func():
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check the path operation for 304
+        paths = spec_dict.get('paths', {})
+        if '/test/' in paths and 'get' in paths['/test/']:
+            operation = paths['/test/']['get']
+            responses = operation.get('responses', {})
+            
+            print("Operation responses:", json.dumps(responses, indent=2))
+            
+            if '304' in responses:
+                response_304 = responses['304']
+                print(f"\n304 Response Definition: {json.dumps(response_304, indent=2)}")
+                
+                # Check if it has content (which it shouldn't)
+                if 'content' in response_304:
+                    print("❌ ISSUE CONFIRMED: 304 response incorrectly has content/schema")
+                    print(f"   Content: {response_304['content']}")
+                else:
+                    print("✅ 304 response correctly has no content")
+
+
+if __name__ == '__main__':
+    test_current_behavior()
+    test_specific_304_case()

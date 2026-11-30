@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Reproduction of the stitching issue by creating QTable vs Table incompatibility
+"""
+
+import numpy as np
+from astropy.table import Table, QTable
+from astropy.units import Quantity
+import astropy.units as u
+
+# Import lightkurve modules
+from lightkurve.lightcurve import LightCurve, QColumn
+from lightkurve.collections import LightCurveCollection
+from astropy.table import vstack
+
+def create_qtable_vs_table_scenario():
+    """Create the exact scenario that causes the error: QTable vs Table"""
+    
+    print("=== Creating QTable vs Table scenario ===")
+    
+    # Create a QTable-based light curve (preserves Quantity columns)
+    # This simulates what happens when some data sources create light curves
+    lc1_data = QTable()
+    lc1_data['time'] = np.arange(0, 5)
+    lc1_data['flux'] = Quantity([1.0, 1.1, 0.9, 1.05, 1.02], unit=u.dimensionless_unscaled)
+    lc1_data['flux_err'] = Quantity([0.01, 0.01, 0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    
+    # Convert to LightCurve (this should preserve the QTable nature)
+    lc1 = LightCurve(time=lc1_data['time'], flux=lc1_data['flux'], flux_err=lc1_data['flux_err'])
+    
+    print("LC1 underlying table type:", type(lc1))
+    print("LC1 flux column type:", type(lc1['flux']))  # Should be Quantity
+    print("LC1 is QTable subclass?", isinstance(lc1, QTable))
+    
+    # Create a regular Table-based light curve (converts to Column/QColumn)
+    lc2_data = Table()
+    lc2_data['time'] = np.arange(5, 10)
+    lc2_data['flux'] = Quantity([0.98, 1.03, 0.99, 1.01, 0.97], unit=u.dimensionless_unscaled)
+    lc2_data['flux_err'] = Quantity([0.01, 0.01, 0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    
+    # Convert to LightCurve (this goes through conversion process)
+    lc2 = LightCurve(time=lc2_data['time'], flux=lc2_data['flux'], flux_err=lc2_data['flux_err'])
+    
+    print("LC2 underlying table type:", type(lc2))
+    print("LC2 flux column type:", type(lc2['flux']))  # Might become Column
+    print("LC2 is QTable subclass?", isinstance(lc2, QTable))
+    
+    return lc1, lc2
+
+def test_the_real_error_condition():
+    """Test the exact error condition by forcing QTable vs regular Table"""
+    
+    print("\n=== Forcing the real error condition ===")
+    
+    # Manually create incompatible tables
+    # QTable with actual Quantity
+    t1 = QTable()
+    t1['flux'] = Quantity([1, 2, 3], u.dimensionless_unscaled)
+    print("QTable flux type:", type(t1['flux']))  # Should be Quantity
+    
+    # Regular Table with the same data (will become Column)
+    t2 = Table()
+    t2['flux'] = Quantity([4, 5, 6], u.dimensionless_unscaled) 
+    print("Regular Table flux type:", type(t2['flux']))  # Will be Column
+    
+    print("\nTesting vstack of QTable Quantity vs Table Column:")
+    try:
+        result = vstack([t1, t2], join_type='inner')
+        print("Unexpected success!")
+        print("Result flux type:", type(result['flux']))
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print("SUCCESS: Got the exact error!")
+            print(f"Error message: {e}")
+            
+            # Extract the class names from the error
+            import re
+            match = re.search(r"\[(.*?)\]", str(e))
+            if match:
+                classes = match.group(1).replace("'", "").split(", ")
+                print(f"Conflicting classes: {classes}")
+            return True
+        else:
+            print(f"Different ValueError: {e}")
+    except Exception as e:
+        print(f"Other exception: {type(e).__name__}: {e}")
+    
+    return False
+
+def create_simulated_light_curve_scenario():
+    """Create simulated light curves that demonstrate the issue"""
+    
+    print("\n=== Creating simulated light curve scenario ===")
+    
+    # Simulate what happens in real lightkurve usage:
+    # Some light curves preserve Quantity (QTable behavior)
+    # Others convert to QColumn (Table behavior)
+    
+    # LC1: behaves like it came from QTable source
+    lc1 = LightCurve(
+        time=np.arange(0, 3),
+        flux=Quantity([1.0, 1.1, 0.9], unit=u.dimensionless_unscaled),
+        flux_err=Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    # Force LC1 to have actual Quantity columns (simulate QTable origin)
+    # We'll manually set the column to be a true Quantity
+    lc1_as_qtable = QTable(lc1)  # Convert to QTable to preserve Quantity
+    lc1_final = LightCurve(
+        time=lc1_as_qtable['time'],
+        flux=lc1_as_qtable['flux'],  # This stays as Quantity
+        flux_err=lc1_as_qtable['flux_err']
+    )
+    
+    # LC2: behaves like it came from regular Table source  
+    lc2 = LightCurve(
+        time=np.arange(3, 6),
+        flux=Quantity([0.95, 1.05, 1.0], unit=u.dimensionless_unscaled),
+        flux_err=Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    print("LC1 flux type (simulating QTable origin):", type(lc1_final['flux']))
+    print("LC2 flux type (simulating Table origin):", type(lc2['flux']))
+    
+    # Test if they're incompatible
+    try:
+        from astropy.table.operations import _get_out_class
+        col_classes = _get_out_class([lc1_final['flux'], lc2['flux']])
+        print("Unexpectedly compatible! Class would be:", col_classes)
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print("Confirmed incompatibility:", str(e))
+            return lc1_final, lc2
+        else:
+            print("Different error:", e)
+    except Exception as e:
+        print("Other error:", e)
+    
+    return lc1_final, lc2
+
+if __name__ == "__main__":
+    # Test the real error condition first
+    if test_the_real_error_condition():
+        print("\n" + "="*60)
+        # Test with simulated light curves
+        try:
+            lc1, lc2 = create_simulated_light_curve_scenario()
+            print("\n=== Testing stitch with incompatible light curves ===")
+            lcc = LightCurveCollection([lc1, lc2])
+            result = lcc.stitch()
+            print("Unexpected success in stitching!")
+        except ValueError as e:
+            if "unmergeable object classes" in str(e):
+                print("SUCCESS: Reproduced stitching error!")
+                print(f"Error: {e}")
+            else:
+                print(f"Different stitching error: {e}")
+        except Exception as e:
+            print(f"Other stitching error: {type(e).__name__}: {e}")
+    else:
+        print("Failed to reproduce the core error condition")

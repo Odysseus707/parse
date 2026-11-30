@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the exact flow causing the shape inconsistency.
+"""
+
+import numpy as np
+import nibabel
+from nilearn.image import concat_imgs, index_img
+from fmralign.template_alignment import TemplateAlignment
+from fmralign.tests.utils import random_niimg
+
+
+def debug_template_creation():
+    """Debug how templates are created and what shapes they have."""
+    print("=== DEBUG TEMPLATE CREATION ===")
+    
+    # Create sample 3D images
+    im, mask_img = random_niimg((6, 5, 3))
+    sub_1 = im
+    sub_2 = nibabel.Nifti1Image(2 * im.get_fdata(), im.affine)
+    
+    print(f"Original 3D shapes: {sub_1.shape}, {sub_2.shape}")
+    
+    # Test template creation directly
+    from fmralign.template_alignment import _rescaled_euclidean_mean
+    from nilearn.maskers import NiftiMasker
+    
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit([sub_1, sub_2])
+    
+    template = _rescaled_euclidean_mean([sub_1, sub_2], masker)
+    print(f"Created template shape: {template.shape}")
+    
+    # Check if template is 4D when inputs were 3D
+    print(f"Template is 4D: {len(template.shape) == 4}")
+    if len(template.shape) == 4:
+        print(f"Template 4th dimension size: {template.shape[-1]}")
+    
+
+def debug_concatenation_behavior():
+    """Debug how concatenation affects shapes."""
+    print("\n=== DEBUG CONCATENATION BEHAVIOR ===")
+    
+    # Create sample 3D image
+    im, mask_img = random_niimg((6, 5, 3))
+    print(f"Single 3D image shape: {im.shape}")
+    
+    # Concatenate single 3D image - what happens?
+    concatenated = concat_imgs([im])
+    print(f"After concat_imgs([3D]): {concatenated.shape}")
+    
+    # Concatenate multiple 3D images
+    concatenated_multi = concat_imgs([im, im])
+    print(f"After concat_imgs([3D, 3D]): {concatenated_multi.shape}")
+
+
+def debug_template_alignment_flow():
+    """Debug the exact flow in TemplateAlignment."""
+    print("\n=== DEBUG TEMPLATE ALIGNMENT FLOW ===")
+    
+    # Create sample data
+    im, mask_img = random_niimg((6, 5, 3))
+    
+    # Test with proper 4D format
+    sub_1 = concat_imgs([im])  # (6, 5, 3, 1)
+    sub_2 = concat_imgs([nibabel.Nifti1Image(2 * im.get_fdata(), im.affine)])
+    
+    print(f"4D input shapes: {sub_1.shape}, {sub_2.shape}")
+    
+    # Debug the fit process step by step
+    algo = TemplateAlignment(mask=mask_img, n_iter=0)  # Simple mean template
+    
+    # Manually trace what happens in fit
+    imgs = [sub_1, sub_2]
+    
+    # Check if the input is a list, if list of lists, concatenate each subjects data
+    if isinstance(imgs[0], (list, np.ndarray)):
+        print("Input detected as list of lists - concatenating")
+        processed_imgs = [concat_imgs(img) for img in imgs]
+    else:
+        print("Input detected as list of images - no concatenation needed")
+        processed_imgs = imgs
+    
+    print(f"Processed image shapes: {[img.shape for img in processed_imgs]}")
+
+
+def debug_mixed_input_scenario():
+    """Debug the specific scenario that causes the error."""
+    print("\n=== DEBUG MIXED INPUT SCENARIO ===")
+    
+    from fmralign.preprocessing import ParcellationMasker
+    
+    # Create 3D and 4D images
+    im_3d, mask_img = random_niimg((6, 5, 3))
+    im_4d, _ = random_niimg((6, 5, 3, 1))
+    
+    print(f"3D image shape: {im_3d.shape}")
+    print(f"4D image shape: {im_4d.shape}")
+    
+    # This is what triggers the error
+    mixed_images = [im_3d, im_4d]
+    
+    try:
+        parcel_masker = ParcellationMasker(mask=mask_img)
+        # This will fail due to shape difference
+        parcel_masker.fit(mixed_images)
+    except NotImplementedError as e:
+        print(f"Expected error: {e}")
+    
+    # What we need to do is normalize the shapes
+    print("\nTrying to normalize shapes...")
+    
+    # Convert 3D to 4D if needed
+    normalized_images = []
+    for img in mixed_images:
+        if len(img.shape) == 3:
+            # Convert 3D to 4D by adding singleton dimension
+            normalized_img = concat_imgs([img])
+            print(f"Converted 3D {img.shape} to 4D {normalized_img.shape}")
+            normalized_images.append(normalized_img)
+        else:
+            normalized_images.append(img)
+    
+    print(f"Normalized shapes: {[img.shape for img in normalized_images]}")
+    
+    # Now try again
+    try:
+        parcel_masker2 = ParcellationMasker(mask=mask_img)
+        parcel_masker2.fit(normalized_images)
+        print("SUCCESS: Normalized shapes work!")
+    except Exception as e:
+        print(f"Still failed: {e}")
+
+
+if __name__ == "__main__":
+    debug_template_creation()
+    debug_concatenation_behavior() 
+    debug_template_alignment_flow()
+    debug_mixed_input_scenario()

@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Detailed debug to understand the exact issue with pickle/unpickle.
+"""
+
+import pickle
+from faker import Faker
+
+
+class DebugUniqueProxy:
+    """Debug version of UniqueProxy to trace the issue."""
+    
+    def __init__(self, proxy):
+        self._proxy = proxy
+        self._seen = {}
+        self._sentinel = object()
+        print(f"DebugUniqueProxy.__init__: self={id(self)}, proxy={id(proxy)}")
+
+    def __getattr__(self, name: str):
+        print(f"DebugUniqueProxy.__getattr__: name={name}, self._proxy={getattr(self, '_proxy', 'MISSING')}")
+        if hasattr(self, '_proxy'):
+            print(f"  _proxy exists: {id(self._proxy)}")
+            try:
+                obj = getattr(self._proxy, name)
+                print(f"  Got obj: {obj}")
+                if callable(obj):
+                    return self._wrap(name, obj)
+                else:
+                    raise TypeError("Accessing non-functions through .unique is not supported.")
+            except Exception as e:
+                print(f"  Exception getting attribute: {e}")
+                raise
+        else:
+            print("  _proxy attribute missing!")
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '_proxy'")
+    
+    def _wrap(self, name, function):
+        def wrapper(*args, **kwargs):
+            return function(*args, **kwargs)
+        return wrapper
+
+    def __getstate__(self):
+        print("DebugUniqueProxy.__getstate__ called")
+        state = self.__dict__.copy()
+        # Don't pickle the proxy to avoid circular references
+        state['_proxy'] = None
+        return state
+    
+    def __setstate__(self, state):
+        print(f"DebugUniqueProxy.__setstate__ called with state keys: {list(state.keys())}")
+        self.__dict__.update(state)
+        # Proxy will be set by the Faker object after unpickling
+
+
+def test_with_debug_proxy():
+    """Test with our debug proxy to see what happens."""
+    print("=== Testing with DebugUniqueProxy ===")
+    
+    # Monkey patch to use our debug version
+    from faker.proxy import UniqueProxy
+    import faker.proxy
+    faker.proxy.UniqueProxy = DebugUniqueProxy
+    
+    # Reload Faker to use our debug version
+    import importlib
+    importlib.reload(faker.proxy)
+    from faker import Faker
+    
+    fake = Faker(locale=['en_US', 'en_GB'])
+    print(f"Created fake: {id(fake)}")
+    
+    # Force creation of unique proxy
+    unique_proxy = fake.unique
+    print(f"Unique proxy created: {id(unique_proxy)}")
+    
+    # Test normal operation
+    try:
+        name = fake.name()
+        print(f"Normal name works: {name}")
+    except Exception as e:
+        print(f"Normal name failed: {e}")
+    
+    # Test unique operation  
+    try:
+        unique_name = fake.unique.name()
+        print(f"Unique name works: {unique_name}")
+    except Exception as e:
+        print(f"Unique name failed: {e}")
+    
+    # Now test pickling
+    print("\n--- Pickling ---")
+    try:
+        pickled_data = pickle.dumps(fake)
+        print("Pickling successful")
+    except Exception as e:
+        print(f"Pickling failed: {e}")
+        return
+    
+    print("\n--- Unpickling ---")
+    try:
+        unpickled_fake = pickle.loads(pickled_data)
+        print(f"Unpickling successful: {id(unpickled_fake)}")
+        
+        # Test the unique proxy
+        unpickled_unique = unpickled_fake.unique
+        print(f"Unpickled unique: {id(unpickled_unique)}")
+        
+        # Try to access name
+        result = unpickled_fake.name()
+        print(f"Unpickled name works: {result}")
+        
+    except Exception as e:
+        print(f"Unpickling failed: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    test_with_debug_proxy()

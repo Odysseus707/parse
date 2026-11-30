@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the ParserError fix works correctly.
+This simulates how the server would handle ParserError exceptions.
+"""
+
+import sys
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+# Import the necessary modules
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.exception_handlers import OPTIMADE_EXCEPTIONS, parser_error_handler
+from optimade.server.exceptions import BadRequest
+
+
+def test_parser_error_handler():
+    """Test that our parser error handler returns 400 status code"""
+    print("Testing parser error handler...")
+    
+    # Create a mock request-like object
+    class MockRequest:
+        def __init__(self):
+            self.url = "http://test.example.com/structures"
+    
+    # Create a ParserError
+    try:
+        parser = LarkParser()
+        parser.parse("invalid filter 0.0.1")
+        assert False, "Should have raised ParserError"
+    except ParserError as e:
+        parser_error = e
+    
+    # Test the handler
+    mock_request = MockRequest()
+    response = parser_error_handler(mock_request, parser_error)
+    
+    print(f"  Response status code: {response.status_code}")
+    print(f"  Response content: {response.body}")
+    
+    # Check that it returns 400
+    if response.status_code == 400:
+        print("  ✓ Handler correctly returns 400 status code")
+        return True
+    else:
+        print(f"  ✗ Handler returns wrong status code: {response.status_code}")
+        return False
+
+
+def test_exception_registration():
+    """Test that ParserError is properly registered in OPTIMADE_EXCEPTIONS"""
+    print("\nTesting exception registration...")
+    
+    # Check that ParserError is in the tuple
+    exception_types = [exc_type for exc_type, _ in OPTIMADE_EXCEPTIONS]
+    
+    if ParserError in exception_types:
+        print("  ✓ ParserError is registered in OPTIMADE_EXCEPTIONS")
+        # Find the handler
+        handler = None
+        for exc_type, exc_handler in OPTIMADE_EXCEPTIONS:
+            if exc_type == ParserError:
+                handler = exc_handler
+                break
+        
+        if handler == parser_error_handler:
+            print("  ✓ ParserError is mapped to correct handler")
+            return True
+        else:
+            print(f"  ✗ ParserError is mapped to wrong handler: {handler}")
+            return False
+    else:
+        print("  ✗ ParserError is NOT registered in OPTIMADE_EXCEPTIONS")
+        return False
+
+
+def test_integration_simulation():
+    """Simulate how the server would integrate this"""
+    print("\nTesting integration simulation...")
+    
+    # Create a simple FastAPI app to test integration
+    app = FastAPI()
+    
+    # Register all exception handlers
+    for exception, handler in OPTIMADE_EXCEPTIONS:
+        app.add_exception_handler(exception, handler)
+    
+    @app.get("/test")
+    async def test_endpoint(filter: str = None):
+        if filter:
+            parser = LarkParser()
+            # This should trigger ParserError for invalid syntax
+            tree = parser.parse(filter)
+            return {"result": "success"}
+        return {"result": "no filter"}
+    
+    client = TestClient(app)
+    
+    # Test valid filter
+    print("  Testing valid filter...")
+    response = client.get("/test", params={"filter": "te < st"})
+    print(f"    Valid filter response: {response.status_code}")
+    if response.status_code == 200:
+        print("    ✓ Valid filter works correctly")
+    else:
+        print(f"    ✗ Valid filter failed: {response.status_code}")
+        return False
+    
+    # Test invalid filter - should return 400, not 500
+    print("  Testing invalid filter...")
+    response = client.get("/test", params={"filter": "invalid filter 0.0.1"})
+    print(f"    Invalid filter response: {response.status_code}")
+    print(f"    Response body: {response.json()}")
+    
+    if response.status_code == 400:
+        print("    ✓ Invalid filter correctly returns 400")
+        # Check that the response has the expected structure
+        data = response.json()
+        if 'errors' in data and len(data['errors']) > 0:
+            error = data['errors'][0]
+            if error.get('status') == 400 and error.get('title') == 'Bad Request':
+                print("    ✓ Error response has correct structure")
+                return True
+            else:
+                print(f"    ✗ Error response structure incorrect: {error}")
+                return False
+        else:
+            print(f"    ✗ No errors in response: {data}")
+            return False
+    else:
+        print(f"    ✗ Invalid filter returns wrong status: {response.status_code}")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("TESTING PARSER ERROR FIX")
+    print("=" * 60)
+    
+    # Run all tests
+    test1_passed = test_parser_error_handler()
+    test2_passed = test_exception_registration() 
+    test3_passed = test_integration_simulation()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"  Parser error handler test: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"  Exception registration test: {'PASS' if test2_passed else 'FAIL'}")
+    print(f"  Integration simulation test: {'PASS' if test3_passed else 'FAIL'}")
+    
+    if test1_passed and test2_passed and test3_passed:
+        print("\n✓ All tests passed! Fix is working correctly.")
+        sys.exit(0)
+    else:
+        print("\n✗ Some tests failed.")
+        sys.exit(1)

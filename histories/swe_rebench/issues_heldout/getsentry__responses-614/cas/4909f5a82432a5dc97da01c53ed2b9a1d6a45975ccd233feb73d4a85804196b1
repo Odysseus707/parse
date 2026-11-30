@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Edge case tests for the request attachment fix"""
+
+import requests
+import responses
+
+
+def test_exception_without_message():
+    """Test exceptions without custom messages"""
+    @responses.activate
+    def run_test():
+        # Create exception without message
+        responses.get("https://example.com", body=requests.ConnectionError())
+        
+        try:
+            requests.get("https://example.com")
+        except requests.ConnectionError as exc:
+            # Should still have request attached even without custom message
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            assert exc.request.url == "https://example.com/"
+            return True
+        return False
+    
+    return run_test()
+
+
+def test_nested_exceptions():
+    """Test that our fix doesn't interfere with nested exception handling"""
+    @responses.activate
+    def run_test():
+        responses.get("https://example.com", body=requests.HTTPError("HTTP 500"))
+        
+        try:
+            try:
+                requests.get("https://example.com")
+            except requests.HTTPError as exc:
+                # Re-raise to test nested handling
+                assert isinstance(exc.request, requests.models.PreparedRequest)
+                raise
+        except requests.HTTPError as exc:
+            # Should still have request attached after re-raise
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            assert exc.request.url == "https://example.com/"
+            return True
+        except Exception:
+            return False
+        return False
+    
+    return run_test()
+
+
+def test_exception_chaining():
+    """Test exception chaining behavior"""
+    @responses.activate
+    def run_test():
+        responses.get("https://example.com", body=requests.Timeout("Timeout occurred"))
+        
+        try:
+            requests.get("https://example.com")
+        except requests.Timeout as exc:
+            # Basic checks
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            assert "Timeout occurred" in str(exc)
+            # Check that it's still the right exception type
+            assert isinstance(exc, requests.Timeout)
+            return True
+        return False
+    
+    return run_test()
+
+
+if __name__ == "__main__":
+    tests = [
+        ("Exception without message", test_exception_without_message),
+        ("Nested exceptions", test_nested_exceptions),
+        ("Exception chaining", test_exception_chaining),
+    ]
+    
+    results = []
+    for test_name, test_func in tests:
+        try:
+            result = test_func()
+            if result:
+                print(f"✓ {test_name} passed")
+                results.append(True)
+            else:
+                print(f"✗ {test_name} failed")
+                results.append(False)
+        except Exception as e:
+            print(f"✗ {test_name} failed with exception: {e}")
+            results.append(False)
+    
+    if all(results):
+        print(f"\n🟢 All {len(tests)} edge case tests passed!")
+        exit(0)
+    else:
+        print(f"\n🔴 {len(tests) - sum(results)} out of {len(tests)} edge case tests failed!")
+        exit(1)

@@ -1,0 +1,153 @@
+edit r6/poetry_plugin_mono_repo_deps/plugin.py
+-     def update_locked_repository(self, io: IO, config: Config) -> None:
+        """Updates the lockers locked repository, necessary for commands like `build`"""
+        constraint = config.constraint
+        poetry = self._application.poetry
+        locked_repository = poetry._locker.locked_repository()
+        for name in poetry.package.dependency_group_names():
+            group = poetry.package.dependency_group(name)
+            for dep in group.dependencies:
+                if is_to_be_replaced_dependency(config, dep):
+                    name = dep.name
+                    # get the locked package to retrieve the current version
+                    package = find_package(locked_repository, name)
+                    if package is not None:
+                        new = create_named_dependency(constraint, dep, package)
+                        # new = Dependency(name, version or "*", extras=dep.extras)
+                        io.write_line(
+                            f"# Replacing path dependency {dep.to_pep_508()} in group "
+                            f"{group.name} with {new.to_pep_508()}"
+                        )
+                        group.remove_dependency(name)
+                        group.add_dependency(new)
+                    else:  # pragma: no cover
+                        io.write_error_line(f"Failed to find version for path dependency {name}")
++     def update_locked_repository(self, io: IO, config: Config) -> None:
+        """Updates the lockers locked repository, necessary for commands like `build`"""
+        constraint = config.constraint
+        poetry = self._application.poetry
+        locked_repository = poetry._locker.locked_repository()
+        for name in poetry.package.dependency_group_names():
+            group = poetry.package.dependency_group(name)
+            for dep in group.dependencies:
+                if is_to_be_replaced_dependency(config, dep):
+                    name = dep.name
+                    # get the locked package to retrieve the current version
+                    package = find_package(locked_repository, name)
+                    if package is not None:
+                        new = create_named_dependency(constraint, dep, package)
+                        # new = Dependency(name, version or "*", extras=dep.extras)
+                        io.write_line(
+                            f"# Replacing path dependency {dep.to_pep_508()} in group "
+                            f"{group.name} with {new.to_pep_508()}"
+                        )
+                        group.remove_dependency(name)
+                        group.add_dependency(new)
+                    else:  # pragma: no cover
+                        io.write_error_line(f"Failed to find version for path dependency {name}")
+
+    def modify_pyproject_toml_for_build(self, poetry: Poetry, config: Config, io: IO) -> None:
+        """Temporarily modify pyproject.toml to replace path dependencies with named dependencies for build."""
+        pyproject_path = poetry.pyproject_path
+        backup_path = pyproject_path.with_suffix('.toml.bak')
+        
+        try:
+            # Read the current pyproject.toml
+            pyproject_content = poetry.pyproject.file.read()
+            
+            # Backup the original file
+            pyproject_path.rename(backup_path)
+            
+            # Modify dependencies in the TOML structure
+            if "tool" in pyproject_content and "poetry" in pyproject_content["tool"]:
+                poetry_section = pyproject_content["tool"]["poetry"]
+                if "dependencies" in poetry_section:
+                    self._replace_path_dependencies_in_toml(
+                        poetry_section["dependencies"], config, poetry, io
+                    )
+                
+                # Handle dev dependencies and other dependency groups
+                for section_name in ["dev-dependencies", "group"]:
+                    if section_name in poetry_section:
+                        if section_name == "group":
+                            # Handle grouped dependencies
+                            for group_name, group_content in poetry_section[section_name].items():
+                                if isinstance(group_content, dict) and "dependencies" in group_content:
+                                    self._replace_path_dependencies_in_toml(
+                                        group_content["dependencies"], config, poetry, io
+                                    )
+                        else:
+                            self._replace_path_dependencies_in_toml(
+                                poetry_section[section_name], config, poetry, io
+                            )
+            
+            # Write the modified content back to pyproject.toml
+            poetry.pyproject._toml_document = pyproject_content
+            poetry.pyproject.save()
+            
+            if io.is_verbose():
+                io.write_line(
+                    "<info>Modified pyproject.toml to replace path dependencies with named dependencies.</info>"
+                )
+                
+        except Exception as e:
+            # If anything goes wrong, restore the backup and re-raise
+            if backup_path.exists():
+                backup_path.rename(pyproject_path)
+            raise e
+
+    def restore_pyproject_toml(self, poetry: Poetry, io: IO) -> None:
+        """Restore the original pyproject.toml from backup."""
+        pyproject_path = poetry.pyproject_path
+        backup_path = pyproject_path.with_suffix('.toml.bak')
+        
+        if backup_path.exists():
+            backup_path.rename(pyproject_path)
+            if io.is_verbose():
+                io.write_line("<info>Restored original pyproject.toml.</info>")
+
+    def _replace_path_dependencies_in_toml(self, dependencies: dict, config: Config, poetry: Poetry, io: IO) -> None:
+        """Replace path dependencies in a TOML dependencies dictionary."""
+        locked_repository = poetry._locker.locked_repository()
+        
+        # Collect dependencies to modify to avoid modifying dict during iteration
+        to_modify = []
+        for name, dep_spec in dependencies.items():
+            if isinstance(dep_spec, dict) and ("path" in dep_spec or "url" in dep_spec):
+                source_types = []
+                if "path" in dep_spec:
+                    # Determine if it's file or directory
+                    path_value = dep_spec["path"]
+                    if hasattr(poetry.pyproject_path.parent, 'joinpath'):
+                        full_path = poetry.pyproject_path.parent.joinpath(path_value)
+                        source_type = "directory" if full_path.is_dir() else "file"
+                        source_types.append(source_type)
+                if "url" in dep_spec:
+                    source_types.append("url")
+                if "git" in dep_spec:
+                    source_types.append("git")
+                
+                # Check if this dependency should be replaced
+                matches_source_type = any(st in config.source_types for st in source_types)
+                can_be_develop = "path" in dep_spec
+                is_develop = can_be_develop and dep_spec.get("develop", False)
+                must_be_develop = config.only_develop
+                
+                should_replace = matches_source_type and not (must_be_develop and can_be_develop and not is_develop)
+                
+                if should_replace:
+                    to_modify.append((name, dep_spec))
+
+        # Actually modify the dependencies
+        for name, dep_spec in to_modify:
+            # Find the locked package to get the version
+            package = find_package(locked_repository, name)
+            if package is not None:
+                version_constraint = config.constraint + package.version.text
+                # Replace the path dependency with a version constraint
+                dependencies[name] = version_constraint
+                io.write_line(
+                    f"# Replacing path dependency {name} in pyproject.toml with {name} ({version_constraint})"
+                )
+            else:
+                io.write_error_line(f"Failed to find version for path dependency {name} in pyproject.toml")

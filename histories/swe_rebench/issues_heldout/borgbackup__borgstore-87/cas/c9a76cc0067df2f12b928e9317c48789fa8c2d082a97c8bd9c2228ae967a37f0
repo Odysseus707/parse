@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""
+Test script to demonstrate the actual mkdir issue in store operations.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_mkdir_calls():
+    """Test to show when mkdir gets called"""
+    print("=== Testing When mkdir Gets Called ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store")
+        backend.precreate_dirs = False  # Don't pre-create directories
+        
+        # Override mkdir to track calls
+        original_mkdir = backend.mkdir
+        mkdir_call_count = 0
+        
+        def tracked_mkdir(*args, **kwargs):
+            nonlocal mkdir_call_count
+            mkdir_call_count += 1
+            print(f"  mkdir called #{mkdir_call_count}: args={args}, kwargs={kwargs}")
+            return original_mkdir(*args, **kwargs)
+            
+        backend.mkdir = tracked_mkdir
+        
+        store = Store(backend=backend, levels={"data/": [1]})
+        store.create()  # Should not call mkdir (no pre-creation)
+        print(f"After store.create(): {mkdir_call_count} mkdir calls\n")
+        
+        with store:
+            print("Storing first item...")
+            store.store("data/abcd1234", b"test data")
+            print(f"After first store: {mkdir_call_count} mkdir calls\n")
+            
+            print("Storing second item to same directory...")
+            store.store("data/ef567890", b"more test data") 
+            print(f"After second store: {mkdir_call_count} mkdir calls\n")
+            
+            print("Storing item to different directory...")
+            store.store("data/xyz/another_key", b"different directory")
+            print(f"After third store: {mkdir_call_count} mkdir calls\n")
+
+
+def test_with_delayed_mkdir():
+    """Test with artificial delay to show performance impact"""
+    print("=== Testing Performance Impact with Delayed mkdir ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store2")
+        backend.precreate_dirs = False
+        
+        # Override mkdir to add delay
+        original_mkdir = backend.mkdir
+        
+        def slow_mkdir(*args, **kwargs):
+            print(f"  Slow mkdir: {args}")
+            time.sleep(0.1)  # 100ms delay
+            return original_mkdir(*args, **kwargs)
+            
+        backend.mkdir = slow_mkdir
+        
+        store = Store(backend=backend, levels={"test/": [1]})
+        store.create()
+        
+        with store:
+            print("Measuring store operation with delayed mkdir...")
+            
+            # First store to new directory
+            start = time.time()
+            store.store("test/newdir/key1", b"data1")
+            elapsed1 = time.time() - start
+            print(f"  First store to new dir: {elapsed1:.3f}s\n")
+            
+            # Second store to same directory  
+            start = time.time()
+            store.store("test/newdir/key2", b"data2")
+            elapsed2 = time.time() - start
+            print(f"  Second store to same dir: {elapsed2:.3f}s\n")
+
+
+if __name__ == "__main__":
+    test_mkdir_calls()
+    print("\n" + "="*60 + "\n")
+    test_with_delayed_mkdir()

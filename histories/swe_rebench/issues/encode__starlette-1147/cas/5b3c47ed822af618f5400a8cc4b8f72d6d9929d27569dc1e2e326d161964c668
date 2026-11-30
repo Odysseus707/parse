@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Final verification that the session cookie root path fix works correctly.
+This test verifies the exact issue described in the problem statement.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def homepage(request):
+    return JSONResponse({"message": "Hello World"})
+
+
+async def set_session(request):
+    request.session["user"] = "test_user"
+    return JSONResponse({"session_set": True})
+
+
+def get_session(request):
+    return JSONResponse({"session": dict(request.session)})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/", homepage)
+    app.add_route("/set-session", set_session, methods=["POST"])
+    app.add_route("/get-session", get_session)
+    return app
+
+
+def test_issue_fixed():
+    """
+    Test that demonstrates the issue is fixed:
+    Session cookie should use root path instead of hardcoded '/'
+    """
+    print("🔍 Final Verification Test")
+    print("=" * 50)
+    
+    # Create application with session middleware
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
+    
+    # Test scenario: Application mounted at '/api/v1' (submounted)
+    client = TestClient(app, root_path="/api/v1")
+    
+    print(f"📱 Simulating application submounted at: /api/v1")
+    
+    # Set a session (this should create a cookie with correct path)
+    print("\n1️⃣ Setting session...")
+    response = client.post("/set-session")
+    assert response.status_code == 200
+    print("   ✅ Session set successfully")
+    
+    # Check the Set-Cookie header
+    set_cookie_header = response.headers.get("set-cookie", "")
+    print(f"   📋 Set-Cookie header: {set_cookie_header}")
+    
+    # Extract the path from the cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie_header)
+    cookie_path = path_match.group(1) if path_match else None
+    
+    print(f"   🔍 Extracted cookie path: {cookie_path}")
+    
+    # Verify the fix
+    if cookie_path == "/api/v1":
+        print("   🎉 SUCCESS: Cookie path correctly uses root_path!")
+        success = True
+    elif cookie_path == "/":
+        print("   ❌ FAILURE: Cookie path still hardcoded to '/'")
+        success = False
+    else:
+        print(f"   ⚠️  UNEXPECTED: Cookie path is '{cookie_path}'")
+        success = False
+    
+    # Also test clearing session to make sure it uses the same path
+    print("\n2️⃣ Clearing session...")
+    # Get the session cookie value to send it back
+    session_match = re.search(r"session=([^;]+)", set_cookie_header)
+    if session_match:
+        session_value = session_match.group(1)
+        # Clear session by setting it to empty
+        response = client.post("/set-session", cookies={"session": session_value})
+        clear_cookie_header = response.headers.get("set-cookie", "")
+        clear_path_match = re.search(r"path=([^;]+)", clear_cookie_header)
+        clear_cookie_path = clear_path_match.group(1) if clear_path_match else None
+        
+        print(f"   📋 Clear session cookie path: {clear_cookie_path}")
+        if clear_cookie_path == "/api/v1":
+            print("   🎉 SUCCESS: Clear session also uses correct path!")
+        else:
+            print(f"   ❌ FAILURE: Clear session path is '{clear_cookie_path}'")
+            success = False
+    
+    # Test with no root_path (should default to '/')
+    print("\n3️⃣ Testing default behavior (no root_path)...")
+    client_default = TestClient(app)  # No root_path
+    response = client_default.post("/set-session")
+    set_cookie_header = response.headers.get("set-cookie", "")
+    path_match = re.search(r"path=([^;]+)", set_cookie_header)
+    cookie_path = path_match.group(1) if path_match else None
+    
+    print(f"   🔍 Cookie path with no root_path: {cookie_path}")
+    if cookie_path == "/":
+        print("   🎉 SUCCESS: Defaults to '/' when no root_path!")
+    else:
+        print(f"   ❌ FAILURE: Expected '/', got '{cookie_path}'")
+        success = False
+    
+    return success
+
+
+def test_backwards_compatibility():
+    """Ensure existing functionality still works."""
+    print("\n🔄 Backwards Compatibility Test")
+    print("-" * 30)
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
+    
+    client = TestClient(app)
+    
+    # Test session functionality still works
+    response = client.post("/set-session")
+    assert response.status_code == 200
+    
+    response = client.get("/get-session")
+    assert response.status_code == 200
+    data = response.json()
+    assert "session" in data
+    assert data["session"].get("user") == "test_user"
+    
+    print("✅ Session functionality preserved")
+    return True
+
+
+if __name__ == "__main__":
+    issue_fixed = test_issue_fixed()
+    compat_ok = test_backwards_compatibility()
+    
+    print("\n" + "=" * 50)
+    if issue_fixed and compat_ok:
+        print("🎉 ALL TESTS PASSED!")
+        print("✅ Issue successfully resolved:")
+        print("   - Session cookies now use ASGI root_path instead of hardcoded '/'")
+        print("   - Backwards compatibility maintained")
+        print("   - Edge cases handled properly")
+    else:
+        print("❌ SOME TESTS FAILED!")
+        if not issue_fixed:
+            print("   - Main issue not resolved")
+        if not compat_ok:
+            print("   - Backwards compatibility broken")

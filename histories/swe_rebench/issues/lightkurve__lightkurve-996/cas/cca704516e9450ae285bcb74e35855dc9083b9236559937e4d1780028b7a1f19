@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Force creation of QColumn objects to reproduce the issue."""
+
+import lightkurve as lk
+import numpy as np
+from lightkurve.collections import LightCurveCollection
+from lightkurve.lightcurve import QColumn
+from astropy.table import Column
+from astropy.units import Quantity
+import traceback
+
+print("Forcing QColumn vs Quantity mismatch...")
+
+# Create a light curve with regular Quantity columns
+print("\n=== Creating light curve with Quantity columns ===")
+lc1 = lk.LightCurve(
+    time=np.arange(10), 
+    flux=Quantity(np.ones(10), unit='electron/s'),  # Has units -> stays Quantity
+    flux_err=Quantity(np.zeros(10), unit='electron/s'),
+    # centroid_col without units might become QColumn
+    centroid_col=np.ones(10)  # No units initially
+)
+print("LC1 column types:")
+for colname in lc1.colnames:
+    col = lc1[colname]
+    print(f"  {colname}: {type(col)}")
+
+# Create a light curve with explicit QColumn 
+print("\n=== Creating light curve with QColumn ===")
+# Manually create a table with QColumn
+from astropy.table import Table
+from lightkurve.lightcurve import QTimeSeries
+
+# Create data that will trigger QColumn creation
+data_with_qcolumns = Table()
+data_with_qcolumns['time'] = np.arange(10, 20)
+data_with_qcolumns['flux'] = Quantity(np.ones(10) * 2, unit='electron/s')
+data_with_qcolumns['flux_err'] = Quantity(np.zeros(10), unit='electron/s')
+
+# Add a column that should become QColumn (no units, no .value)
+plain_col = Column(np.ones(10) * 2, name='centroid_col')
+data_with_qcolumns.add_column(plain_col)
+
+# Now create light curve from this data
+lc2 = lk.LightCurve(data=data_with_qcolumns)
+print("LC2 column types:")
+for colname in lc2.colnames:
+    col = lc2[colname]
+    print(f"  {colname}: {type(col)}")
+
+print("\n=== Attempting stitch ===")
+try:
+    lcc = LightCurveCollection([lc1, lc2])
+    stitched = lcc.stitch()
+    print("Stitch successful!")
+    print(f"Result length: {len(stitched)}")
+except Exception as e:
+    print(f"Stitch failed: {type(e).__name__}: {e}")
+    traceback.print_exc()
+    
+    # Debug the specific columns
+    common_cols = set(lc1.colnames) & set(lc2.colnames)
+    print(f"\nCommon columns: {common_cols}")
+    for colname in common_cols:
+        col1 = lc1[colname]
+        col2 = lc2[colname]
+        print(f"  {colname}: {type(col1).__name__} vs {type(col2).__name__}")
+        if type(col1) != type(col2):
+            print(f"    *** MISMATCH: {colname} ***")
+
+print("\nDone.")

@@ -1,0 +1,163 @@
+#!/usr/bin/env python
+
+"""
+Simple script to reproduce the MD5 recomputation issue for directories.
+"""
+
+import os
+import tempfile
+import shutil
+import sys
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+import dvc.main
+import dvc.repo
+from dvc.repo import Repo
+
+def setup_test_repo():
+    """Create a test DVC repository with a large directory."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Change to test directory
+    old_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        # Initialize git repo
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        
+        # Initialize DVC repo
+        ret = dvc.main.main(['init'])
+        if ret != 0:
+            raise Exception(f"DVC init failed with code {ret}")
+        
+        # Create a large directory with many files
+        data_dir = os.path.join(test_dir, "data")
+        images_dir = os.path.join(data_dir, "images")
+        os.makedirs(images_dir)
+        
+        # Create 150 small files (more than LARGE_DIR_SIZE=100)
+        for i in range(150):
+            file_path = os.path.join(images_dir, f"image_{i:03d}.txt")
+            with open(file_path, "w") as f:
+                f.write(f"This is test file number {i}\n" * 10)  # Make files slightly larger
+        
+        print(f"Created directory with 150 files in {images_dir}")
+        
+        # Add the directory to DVC
+        ret = dvc.main.main(['add', data_dir])
+        if ret != 0:
+            raise Exception(f"DVC add failed with code {ret}")
+        
+        # Commit to git
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add data' >/dev/null 2>&1")
+        
+        return test_dir, old_cwd
+    except Exception as e:
+        os.chdir(old_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        raise e
+
+def run_dvc_status_capture_output():
+    """Run dvc status and capture if MD5 computation occurs."""
+    print("\n--- Running dvc status ---")
+    
+    # Capture stdout/stderr to detect MD5 computation messages
+    import io
+    from contextlib import redirect_stdout, redirect_stderr
+    
+    stdout_capture = io.StringIO()
+    stderr_capture = io.StringIO()
+    
+    try:
+        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
+            ret = dvc.main.main(['status'])
+            
+        stdout_content = stdout_capture.getvalue()
+        stderr_content = stderr_capture.getvalue()
+        
+        print("Captured output:")
+        if stdout_content.strip():
+            print("STDOUT:", stdout_content)
+        if stderr_content.strip():
+            print("STDERR:", stderr_content)
+        print(f"Return code: {ret}")
+        
+        # Check for MD5 computation message
+        computing_msg = "Computing md5 for a large directory"
+        has_msg = computing_msg in stdout_content or computing_msg in stderr_content
+        
+        return has_msg, stdout_content, stderr_content
+    except Exception as e:
+        print(f"Error running dvc status: {e}")
+        return False, "", str(e)
+
+def simulate_file_change(test_dir):
+    """Simulate file change by touching one file."""
+    print("\n--- Simulating file change ---")
+    
+    data_dir = os.path.join(test_dir, "data")
+    if os.path.exists(data_dir):
+        # Find and touch one file to change its timestamp
+        for root, dirs, files in os.walk(data_dir):
+            if files:
+                file_to_touch = os.path.join(root, files[0])
+                # Update timestamp by appending a space and removing it
+                with open(file_to_touch, "a") as f:
+                    f.write(" ")  # Append space
+                with open(file_to_touch, "r+") as f:
+                    content = f.read()
+                    f.seek(0)
+                    f.write(content.rstrip() + "\n")  # Remove the space but keep newline
+                    f.truncate()
+                print(f"Touched file: {file_to_touch}")
+                break
+
+def main():
+    """Main function to reproduce the issue."""
+    print("Setting up test repository...")
+    test_dir, original_cwd = setup_test_repo()
+    
+    try:
+        # First run - should compute MD5s
+        print("\n=== FIRST RUN ===")
+        first_has_msg, first_stdout, first_stderr = run_dvc_status_capture_output()
+        
+        # Simulate some file system change (like machine reboot changing timestamps subtly)
+        simulate_file_change(test_dir)
+        
+        # Second run - should NOT recompute MD5s if caching works properly
+        print("\n=== SECOND RUN (after simulated change) ===")
+        second_has_msg, second_stdout, second_stderr = run_dvc_status_capture_output()
+        
+        print(f"\nFirst run had MD5 computation message: {first_has_msg}")
+        print(f"Second run had MD5 computation message: {second_has_msg}")
+        
+        if first_has_msg and second_has_msg:
+            print("\n❌ ISSUE REPRODUCED: MD5 is being recomputed unnecessarily!")
+            return True
+        elif first_has_msg and not second_has_msg:
+            print("\n✅ MD5 caching appears to be working correctly")
+            return False
+        else:
+            print("\n⚠️  Unexpected behavior - no MD5 computation messages found")
+            # Let's check what messages we did get
+            if "Pipeline is up to date" in first_stdout:
+                print("Pipeline appears up to date, which suggests caching is working")
+                return False
+            return False
+            
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        print(f"\nCleaning up test directory: {test_dir}")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    issue_reproduced = main()
+    sys.exit(1 if issue_reproduced else 0)

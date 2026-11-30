@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the session cookie path issue.
+This demonstrates that session cookies currently use hardcoded path='/'
+instead of using the ASGI root_path when the application is submounted.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def update_session(request):
+    data = {"key": "value"}
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/update_session", update_session, methods=["POST"])
+    app.add_route("/view_session", view_session)
+    return app
+
+
+def test_current_behavior():
+    """Test the current behavior - should show path=/ regardless of root_path"""
+    print("=== Testing Current Behavior ===")
+    
+    # Test 1: Normal app without root_path
+    print("\n1. Testing app without root_path:")
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    client = TestClient(app)
+    
+    response = client.post("/update_session", json={})
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"   Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    path = path_match.group(1) if path_match else "NOT FOUND"
+    print(f"   Cookie path: {path}")
+    print(f"   Expected: /")
+    print(f"   ✓ Correct" if path == "/" else f"   ✗ Incorrect")
+    
+    # Test 2: App with root_path (this is where the bug manifests)
+    print("\n2. Testing app WITH root_path (submounted):")
+    app2 = create_app()
+    app2.add_middleware(SessionMiddleware, secret_key="test-secret")
+    client2 = TestClient(app2, root_path="/api/v1")
+    
+    response2 = client2.post("/update_session", json={})
+    set_cookie2 = response2.headers.get("set-cookie", "")
+    print(f"   Set-Cookie header: {set_cookie2}")
+    
+    # Extract path from cookie
+    path_match2 = re.search(r"path=([^;]+)", set_cookie2)
+    path2 = path_match2.group(1) if path_match2 else "NOT FOUND"
+    print(f"   Cookie path: {path2}")
+    print(f"   Expected: /api/v1")
+    print(f"   ✓ Correct" if path2 == "/api/v1" else f"   ✗ Incorrect - This is the BUG!")
+    
+    return path2 == "/api/v1"  # Should be False with current implementation
+
+
+def test_edge_cases():
+    """Test edge cases for root_path values"""
+    print("\n\n=== Testing Edge Cases ===")
+    
+    test_cases = [
+        ("Empty root_path", ""),
+        ("Root only", "/"),
+        ("Nested path", "/app/admin"),
+        ("Trailing slash", "/api/"),
+        ("Complex path", "/v1/api/users"),
+    ]
+    
+    for description, root_path in test_cases:
+        print(f"\n{description}: '{root_path}'")
+        app = create_app()
+        app.add_middleware(SessionMiddleware, secret_key="test-secret")
+        
+        if root_path == "":
+            client = TestClient(app)  # No root_path
+        else:
+            client = TestClient(app, root_path=root_path)
+            
+        response = client.post("/update_session", json={})
+        set_cookie = response.headers.get("set-cookie", "")
+        path_match = re.search(r"path=([^;]+)", set_cookie)
+        actual_path = path_match.group(1) if path_match else "NOT FOUND"
+        
+        print(f"   Actual cookie path: {actual_path}")
+        expected_path = root_path if root_path else "/"
+        if not expected_path.endswith('/'):
+            expected_path = expected_path + '/'
+        if expected_path == "//":
+            expected_path = "/"
+            
+        print(f"   Expected path: {expected_path}")
+
+
+if __name__ == "__main__":
+    # Run reproduction test
+    is_fixed = test_current_behavior()
+    
+    if not is_fixed:
+        print("\n🐛 BUG CONFIRMED: Session cookies use hardcoded path=/ instead of root_path")
+    else:
+        print("\n✅ ISSUE FIXED: Session cookies correctly use root_path")
+        
+    # Test edge cases
+    test_edge_cases()
+    
+    print("\n=== Summary ===")
+    print("The issue is in starlette/middleware/sessions.py lines 57 and 69")
+    print("Both places hardcode 'path=/' instead of using scope.get('root_path', '/')")

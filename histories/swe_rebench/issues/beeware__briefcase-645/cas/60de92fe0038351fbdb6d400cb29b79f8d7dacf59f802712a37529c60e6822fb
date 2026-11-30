@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with leftover artifacts when updating app_packages.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+
+# Add the src directory to Python path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+from unittest.mock import MagicMock
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command that allows us to simulate the issue."""
+    
+    platform = 'linux'
+    output_format = 'appimage'
+    description = 'Test create command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        
+        # Mock external services
+        self.subprocess = MagicMock()
+        self.input = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.appimage'
+
+
+def setup_fake_app_packages(app_packages_path):
+    """Create fake old artifacts that would be left behind."""
+    app_packages_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create some fake .dist-info directories (like what pip creates)
+    (app_packages_path / "requests-2.25.1.dist-info").mkdir()
+    (app_packages_path / "urllib3-1.26.2.dist-info").mkdir()
+    
+    # Create some fake .so files (compiled extensions)
+    (app_packages_path / "example.so").write_text("fake so file")
+    (app_packages_path / "_internal.cpython-39-x86_64-linux-gnu.so").write_text("fake compiled module")
+    
+    # Create some fake Python modules
+    (app_packages_path / "requests").mkdir()
+    (app_packages_path / "requests" / "__init__.py").write_text("# fake requests module")
+    
+    print(f"Created fake old artifacts in {app_packages_path}")
+    print("Contents before update:")
+    for item in sorted(app_packages_path.iterdir()):
+        print(f"  {item.name}")
+
+
+def main():
+    print("=== Reproducing app_packages artifact accumulation issue ===")
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "linux"
+        platform_path.mkdir()
+        
+        # Create an app config
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=['requests>=2.25.0']
+        )
+        
+        # Create the test command
+        command = TestCreateCommand(base_path=base_path, apps={'testapp': app})
+        
+        # Set up the bundle directory with briefcase.toml
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        # Create briefcase.toml with path index
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get the app_packages path
+        app_packages_path = command.app_packages_path(app)
+        
+        # Setup fake old artifacts
+        setup_fake_app_packages(app_packages_path)
+        
+        print("\n--- Simulating install_app_dependencies call ---")
+        
+        # This would normally call pip install, but we'll mock it
+        # The issue is that the method doesn't clean up first
+        try:
+            command.install_app_dependencies(app)
+        except Exception as e:
+            print(f"Note: pip install would be called here, but we're mocking it: {e}")
+            
+        print("\nContents after 'update' (should show accumulated artifacts):")
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                item_type = "DIR" if item.is_dir() else "FILE"
+                print(f"  [{item_type}] {item.name}")
+                
+                # Show nested contents for dist-info directories to illustrate the issue
+                if item.is_dir() and '.dist-info' in item.name:
+                    sub_items = list(item.iterdir())
+                    if sub_items:
+                        print(f"    contains: {[s.name for s in sub_items[:3]]}{'...' if len(sub_items) > 3 else ''}")
+        else:
+            print("  app_packages directory doesn't exist")
+            
+        print(f"\n=== Issue Demonstrated ===")
+        print("The old .dist-info folders and .so files remain after update.")
+        print("Over time, these accumulate and waste disk space.")
+
+
+if __name__ == '__main__':
+    main()

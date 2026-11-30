@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+Test that CreateCommand behavior is not affected by our changes.
+"""
+
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+import sys
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command that uses real file system operations."""
+    platform = 'linux'
+    output_format = 'appimage'
+    description = 'Test create command'
+
+    def __init__(self, base_path, apps=None):
+        super().__init__(base_path=base_path, apps=apps)
+        
+        # Mock the external services we don't need for this test
+        self.cookiecutter = MagicMock()
+        self.subprocess = MagicMock()
+        self.git = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.appimage.{packaging_format}'
+
+
+def test_create_command_not_affected():
+    """Test that CreateCommand doesn't clean app_packages (it should not)."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        command = TestCreateCommand(base_path=base_path, apps={})
+        
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='A test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        app_packages_path = bundle_path / "app_packages"
+        app_packages_path.mkdir()
+        
+        # Create briefcase.toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        briefcase_toml.write_text("""
+[paths]
+app_path = "app"
+app_packages_path = "app_packages"
+support_path = "support"
+""")
+        
+        # Create some fake artifacts that should NOT be cleaned in create mode
+        (app_packages_path / "existing_module.py").write_text("# This should remain")
+        fake_dist_info = app_packages_path / "existing-1.0.0.dist-info"
+        fake_dist_info.mkdir()
+        (fake_dist_info / "METADATA").write_text("existing metadata")
+        
+        print("Testing CreateCommand (should NOT clean app_packages)...")
+        print("Contents before install_app_dependencies:")
+        for item in sorted(app_packages_path.iterdir()):
+            print(f"  {item.name}")
+        
+        # This should NOT clean the directory, just install new deps alongside
+        command.install_app_dependencies(app=app)
+        
+        print("Contents after install_app_dependencies:")
+        remaining_items = list(app_packages_path.iterdir())
+        for item in sorted(remaining_items):
+            print(f"  {item.name}")
+        
+        # Check that existing files are still there
+        existing_module = app_packages_path / "existing_module.py"
+        existing_dist_info = app_packages_path / "existing-1.0.0.dist-info"
+        
+        if existing_module.exists() and existing_dist_info.exists():
+            print("✅ CreateCommand correctly preserves existing files")
+            return True
+        else:
+            print("❌ ERROR: CreateCommand incorrectly cleaned files")
+            return False
+
+
+def main():
+    print("Testing that CreateCommand behavior is unaffected...")
+    success = test_create_command_not_affected()
+    if success:
+        print("CreateCommand test passed!")
+    else:
+        print("CreateCommand test failed!")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

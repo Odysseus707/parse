@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Script to reproduce the memory flare issue in Func.update() with File backend"""
+
+import os
+import tempfile
+import pickle
+import sys
+import gc
+import psutil
+import tracemalloc
+
+
+def get_memory_usage():
+    """Return current memory usage in MB"""
+    process = psutil.Process(os.getpid())
+    return process.memory_info().rss / 1024 / 1024
+
+
+def create_large_data(size=10000):
+    """Create test data that will consume significant memory when pickled"""
+    return {f"key_{i}": f"value_{i}" * 1000 for i in range(size)}
+
+
+def test_current_behavior():
+    """Test the current behavior that causes memory flare"""
+    print("=== Testing Current Behavior ===")
+    
+    # Create temporary directory for File backend
+    with tempfile.TemporaryDirectory() as tmpdir:
+        from zict import Func, File
+        
+        # Create large dataset
+        print("Creating large dataset...")
+        mydata = create_large_data(5000)  # Reduced size for faster testing
+        print(f"Created dataset with {len(mydata)} items")
+        
+        # Monitor memory usage
+        initial_memory = get_memory_usage()
+        print(f"Initial memory usage: {initial_memory:.2f} MB")
+        
+        # Create Func with File backend
+        d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+        
+        # Start tracing memory allocations
+        tracemalloc.start()
+        
+        # This should cause memory flare
+        print("Calling d.update(mydata) - this should cause memory flare...")
+        memory_before_update = get_memory_usage()
+        print(f"Memory before update: {memory_before_update:.2f} MB")
+        
+        d.update(mydata)
+        
+        memory_after_update = get_memory_usage()
+        print(f"Memory after update: {memory_after_update:.2f} MB")
+        print(f"Memory increase: {memory_after_update - memory_before_update:.2f} MB")
+        
+        # Get top memory allocations
+        current, peak = tracemalloc.get_traced_memory()
+        print(f"Traced memory - Current: {current / 1024 / 1024:.2f} MB, Peak: {peak / 1024 / 1024:.2f} MB")
+        tracemalloc.stop()
+        
+        print("Update completed")
+
+
+def test_iterable_directly():
+    """Test passing an iterator directly to see the difference"""
+    print("\n=== Testing With Iterator ===")
+    
+    # Create temporary directory for File backend
+    with tempfile.TemporaryDirectory() as tmpdir:
+        from zict import Func, File
+        
+        # Create large dataset as an iterator
+        def data_generator():
+            for i in range(5000):
+                yield f"key_{i}", f"value_{i}" * 1000
+        
+        print("Creating data generator...")
+        gen = data_generator()
+        print(f"Generator created (size: {sys.getsizeof(gen)} bytes)")
+        
+        # Monitor memory usage
+        initial_memory = get_memory_usage()
+        print(f"Initial memory usage: {initial_memory:.2f} MB")
+        
+        # Create Func with File backend
+        d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+        
+        # Start tracing memory allocations
+        tracemalloc.start()
+        
+        # This should also cause memory flare due to the issue
+        print("Calling d.update(gen) - this should also cause memory flare...")
+        memory_before_update = get_memory_usage()
+        print(f"Memory before update: {memory_before_update:.2f} MB")
+        
+        d.update(gen)
+        
+        memory_after_update = get_memory_usage()
+        print(f"Memory after update: {memory_after_update:.2f} MB")
+        print(f"Memory increase: {memory_after_update - memory_before_update:.2f} MB")
+        
+        # Get top memory allocations
+        current, peak = tracemalloc.get_traced_memory()
+        print(f"Traced memory - Current: {current / 1024 / 1024:.2f} MB, Peak: {peak / 1024 / 1024:.2f} MB")
+        tracemalloc.stop()
+        
+        print("Update completed")
+
+
+def demonstrate_dict_behavior():
+    """Show how dict.update behaves correctly"""
+    print("\n=== Demonstrating dict.update behavior ===")
+    
+    def data_generator():
+        for i in range(5000):
+            yield f"key_{i}", f"value_{i}" * 1000
+    
+    print("Creating data generator...")
+    gen = data_generator()
+    print(f"Generator created (size: {sys.getsizeof(gen)} bytes)")
+    
+    # Monitor memory usage
+    initial_memory = get_memory_usage()
+    print(f"Initial memory usage: {initial_memory:.2f} MB")
+    
+    # Start tracing memory allocations
+    tracemalloc.start()
+    
+    # Dict update should work efficiently
+    print("Calling dict.update(gen) - this should work efficiently...")
+    memory_before_update = get_memory_usage()
+    print(f"Memory before update: {memory_before_update:.2f} MB")
+    
+    d = {}
+    d.update(gen)
+    
+    memory_after_update = get_memory_usage()
+    print(f"Memory after update: {memory_after_update:.2f} MB")
+    print(f"Memory increase: {memory_after_update - memory_before_update:.2f} MB")
+    print(f"Dict size: {len(d)}")
+    
+    # Get top memory allocations
+    current, peak = tracemalloc.get_traced_memory()
+    print(f"Traced memory - Current: {current / 1024 / 1024:.2f} MB, Peak: {peak / 1024 / 1024:.2f} MB")
+    tracemalloc.stop()
+
+
+if __name__ == "__main__":
+    print("Memory Flare Issue Reproduction Script")
+    print("=====================================")
+    
+    try:
+        import psutil
+    except ImportError:
+        print("Installing psutil for memory monitoring...")
+        import subprocess
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "psutil"])
+        import psutil
+    
+    # Demonstrate correct behavior first
+    demonstrate_dict_behavior()
+    
+    # Test problematic behaviors
+    test_current_behavior()
+    test_iterable_directly()
+    
+    print("\nDone!")

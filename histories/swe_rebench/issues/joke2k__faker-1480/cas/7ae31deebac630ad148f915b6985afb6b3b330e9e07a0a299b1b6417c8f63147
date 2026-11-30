@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario described in the GitHub issue:
+Using Faker inside functions that get converted to PySpark UDFs.
+"""
+
+import pickle
+from faker import Faker
+
+
+# Global function to avoid pickle issues with local functions
+def anonymize_series_global(text_series, fake_instance):
+    """Function that would become a pandas UDF."""
+    def anonymize_text(text, fake):
+        """Simulate a text anonymization function that would be converted to UDF."""
+        if not text:
+            return text
+        
+        # Simulate replacing names, emails, phone numbers, etc.
+        result = text
+        
+        # Replace names
+        if "name is" in text.lower():
+            name_part = text.split("name is ")[1].split()[0] if "name is " in text else "someone"
+            result = text.replace(name_part, fake.name().split()[0])
+        
+        # Replace emails
+        if "@" in text and "." in text:
+            result = result.replace(text, fake.email())
+        
+        return result
+    
+    return [anonymize_text(text, fake_instance) for text in text_series]
+
+
+def test_spark_udf_scenario():
+    """Test the exact scenario from the GitHub issue."""
+    print("Testing PySpark UDF scenario...")
+    
+    # Step 1: Initialize fake as in the issue
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    print(f"✓ Created Faker with locales: {fake.locales}")
+    
+    # Step 2: Test that we can use the faker normally
+    print(f"✓ fake.name(): {fake.name()}")
+    print(f"✓ fake.email(): {fake.email()}")
+    print(f"✓ fake.phone_number(): {fake.phone_number()}")
+    
+    # Test data
+    test_data = [
+        "Hello my name is John",
+        "Contact me at john@example.com", 
+        "Call me at 555-1234",
+        "My name is Alice and I live in USA"
+    ]
+    
+    print("✓ Created test data")
+    
+    # This tests the core issue: can we pickle/unpickle a function that uses Faker?
+    try:
+        # Create a closure that captures the fake instance
+        def create_anonymizer(fake_inst):
+            def anonymize_func(text_series):
+                return anonymize_series_global(text_series, fake_inst)
+            return anonymize_func
+        
+        anonymize_func = create_anonymizer(fake)
+        
+        # This is the critical part that was failing - pickle the function WITH the fake instance
+        pickled_udf = pickle.dumps(anonymize_func)
+        print("✓ Successfully pickled UDF function")
+        
+        unpickled_udf = pickle.loads(pickled_udf)
+        print("✓ Successfully unpickled UDF function")
+        
+        # Test that it works
+        result = unpickled_udf(test_data)
+        print(f"✓ UDF execution result samples: {result[:2]}")
+        
+        # The critical test: can we still use the faker after this process?
+        print(f"✓ fake.name() after UDF simulation: {fake.name()}")
+        print(f"✓ fake.email() after UDF simulation: {fake.email()}")
+        
+        return True
+        
+    except RecursionError as e:
+        print("✗ RecursionError occurred (this was the original bug!)")
+        print(f"Error: {e}")
+        return False
+    except Exception as e:
+        print(f"✗ Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_direct_faker_pickle():
+    """Test that Faker objects themselves can be pickled/unpickled."""
+    print("\nTesting direct Faker pickle scenario...")
+    
+    # Create Faker exactly as in the issue
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    print(f"✓ Created Faker: {fake.locales}")
+    
+    # Test that basic functionality works
+    name1 = fake.name()
+    email1 = fake.email()
+    print(f"✓ Before pickle - name: {name1}")
+    print(f"✓ Before pickle - email: {email1}")
+    
+    # This is the exact sequence that was failing in the original issue
+    try:
+        # Pickle the Faker object
+        pickled_fake = pickle.dumps(fake)
+        print("✓ Successfully pickled Faker object")
+        print(f"✓ Pickled size: {len(pickled_fake)} bytes")
+        
+        # Unpickle the Faker object (this was causing RecursionError)
+        unpickled_fake = pickle.loads(pickled_fake)
+        print("✓ Successfully unpickled Faker object")
+        
+        # Test that it works
+        name2 = unpickled_fake.name()
+        email2 = unpickled_fake.email()
+        print(f"✓ After unpickle - name: {name2}")
+        print(f"✓ After unpickle - email: {email2}")
+        
+        # Test unique functionality
+        unique_names = [unpickled_fake.unique.name() for _ in range(3)]
+        print(f"✓ Unique names: {unique_names}")
+        
+        return True
+        
+    except RecursionError as e:
+        print("✗ RecursionError in Faker pickle test (this was the bug!)")
+        return False
+    except Exception as e:
+        print(f"✗ Error in Faker pickle test: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_multiple_locales():
+    """Test various locale combinations."""
+    print("\nTesting multiple locale scenarios...")
+    
+    test_cases = [
+        'en_US',
+        ['en_US'],
+        ['en_US', 'en_GB'], 
+        ['en_US', 'en_GB', 'en_CA', 'fr_FR'],  # Exact from issue
+    ]
+    
+    for i, locale_config in enumerate(test_cases):
+        try:
+            fake = Faker(locale=locale_config)
+            pickled = pickle.dumps(fake)
+            unpickled = pickle.loads(pickled)
+            name = unpickled.name()
+            print(f"✓ Locale test {i+1}: {locale_config} -> {name}")
+        except Exception as e:
+            print(f"✗ Locale test {i+1}: {locale_config} -> ERROR: {e}")
+            return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING PYSPARK UDF SCENARIO FROM GITHUB ISSUE")
+    print("=" * 70)
+    
+    success1 = test_direct_faker_pickle()
+    success2 = test_spark_udf_scenario()  
+    success3 = test_multiple_locales()
+    
+    print("\n" + "=" * 70)
+    print("RESULTS:")
+    print(f"Direct Faker Pickle: {'PASS' if success1 else 'FAIL'}")
+    print(f"UDF Simulation: {'PASS' if success2 else 'FAIL'}")
+    print(f"Multiple Locales: {'PASS' if success3 else 'FAIL'}")
+    
+    if success1 and success2 and success3:
+        print("\n🎉 ALL TESTS PASSED! The RecursionError issue is FIXED! 🎉")
+        print("✅ Faker objects can now be safely pickled/unpickled")
+        print("✅ This resolves the PySpark UDF serialization issue")
+    else:
+        print("\n❌ Some tests failed. The issue may not be fully resolved.")
+    print("=" * 70)

@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+
+"""
+Debug all trial values to see if there are precision issues.
+"""
+
+import optuna
+from unittest.mock import patch
+
+
+def debug_all_trial_values():
+    """Capture all parameter values and check for precision issues."""
+    
+    # Monkey patch _is_relative_param to log all values
+    original_is_relative_param = optuna.trial.Trial._is_relative_param
+    
+    def debug_is_relative_param(self, name, distribution):
+        if name in self.relative_params:
+            value = self.relative_params[name]
+            result = original_is_relative_param(self, name, distribution)
+            
+            # Log all values near boundaries
+            if hasattr(distribution, 'low') and hasattr(distribution, 'high'):
+                distance_to_bounds = min(abs(value - distribution.low), abs(value - distribution.high))
+                if distance_to_bounds < 1e-6:  # Very close to bounds
+                    print(f"NEAR BOUNDARY: '{name}' = {value}, bounds=[{distribution.low}, {distribution.high}]")
+                    if not result:
+                        print(f"  -> REJECTED by _contains!")
+            
+            return result
+        return False
+    
+    optuna.trial.Trial._is_relative_param = debug_is_relative_param
+    
+    try:
+        class MWE:
+            def __call__(self, trial):
+                num = trial.suggest_int("num", 0, 15, step=1)
+                denom = trial.suggest_int("denom", 1, 2, step=1)
+                x = num / denom
+                return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        objective = MWE()
+
+        print("Running comprehensive debug test...")
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=28, warn_independent_sampling=True)
+        )
+        study.optimize(objective, n_trials=40)
+        print(f"Best value: {study.best_value}")
+        
+    finally:
+        # Restore original method
+        optuna.trial.Trial._is_relative_param = original_is_relative_param
+
+
+if __name__ == "__main__":
+    debug_all_trial_values()

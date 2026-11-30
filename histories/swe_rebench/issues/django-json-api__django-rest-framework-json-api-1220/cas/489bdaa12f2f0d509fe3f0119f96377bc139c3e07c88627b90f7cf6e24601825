@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""
+Simple script to reproduce the include parameter validation issue.
+"""
+
+import os
+import sys
+import django
+
+# Setup Django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+django.setup()
+
+import pytest
+from django.urls import path, reverse
+from rest_framework.test import APIClient
+from rest_framework import status
+from rest_framework_json_api import serializers
+from rest_framework_json_api.views import ModelViewSet
+from tests.models import BasicModel
+
+
+# Create a serializer WITHOUT included_serializers to trigger the issue
+class BasicModelSerializerWithoutIncludes(serializers.ModelSerializer):
+    class Meta:
+        fields = ("text",)
+        model = BasicModel
+
+
+# Create a viewset using this serializer
+class BasicModelViewSetWithoutIncludes(ModelViewSet):
+    serializer_class = BasicModelSerializerWithoutIncludes
+    queryset = BasicModel.objects.all()
+
+
+# Add URL patterns for our test
+urlpatterns = [
+    path('test-basic-models/', BasicModelViewSetWithoutIncludes.as_view({'get': 'list'}), name='test-basic-model-list'),
+]
+
+
+def test_invalid_include_parameter():
+    """Test that invalid include parameter causes proper error handling"""
+    print("Creating test instance...")
+    
+    # Create a test instance
+    instance = BasicModel.objects.create(text="Test Model")
+    print(f"Created instance with id: {instance.id}")
+    
+    # Create client
+    client = APIClient()
+    
+    print("\n1. Testing valid request (should work)...")
+    response = client.get('/test-basic-models/')
+    print(f"Status code: {response.status_code}")
+    
+    print("\n2. Testing invalid include parameter with direct API call...")
+    response = client.get('/test-basic-models/', {'include': 'foo'})
+    print(f"Status code: {response.status_code}")
+    if response.status_code == 400:
+        print("✓ Direct API correctly returns 400")
+        try:
+            data = response.json()
+            print(f"Error response: {data}")
+        except:
+            print("Response content:", response.content.decode())
+    else:
+        print(f"✗ Expected 400, got {response.status_code}")
+        
+    print("\n3. Testing invalid include parameter with Accept: text/html (Browsable API)...")
+    # This simulates what happens when accessing via browsable API
+    response = client.get('/test-basic-models/', {'include': 'foo'}, HTTP_ACCEPT='text/html')
+    print(f"Status code: {response.status_code}")
+    if response.status_code == 400:
+        print("✓ Browsable API correctly returns 400")
+    elif response.status_code == 500:
+        print("✗ Browsable API returns 500 - UNHANDLED EXCEPTION!")
+        print("Content:", response.content.decode()[:500])
+    else:
+        print(f"? Browsable API returns {response.status_code}")
+
+
+if __name__ == '__main__':
+    # Temporarily add our URLs to the resolver
+    from django.conf import settings
+    from django.urls import clear_url_caches
+    import importlib
+    
+    # Add our test URLs
+    settings.ROOT_URLCONF = 'test_reproduction'
+    
+    # Clear URL caches
+    clear_url_caches()
+    importlib.reload(importlib.import_module(settings.ROOT_URLCONF))
+    
+    test_invalid_include_parameter()

@@ -1,0 +1,462 @@
+edit r3/test_reproduction.py
+- #!/usr/bin/env python3
+"""Reproduction script to test the current behavior and validate our fix."""
+
+import sys
+import os
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+from alpenhorn.db import (
+    StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy
+)
+from alpenhorn.daemon.update import UpdateableNode
+from unittest.mock import Mock, MagicMock, patch
+import tempfile
+
+
+def setup_test_db():
+    """Setup a minimal test database."""
+    
+    # Create basic structure
+    group = StorageGroup.create(name="test_group")
+    node = StorageNode.create(
+        name="test_node", 
+        group=group, 
+        storage_type="F",
+        min_avail_gb=1.0,  # Set minimum available space
+        under_min=True      # Force under_min condition
+    )
+    
+    # Create test acquisition and files
+    acq = ArchiveAcq.create(name="test_acq", type="generic")
+    
+    # Create regular good file
+    file1 = ArchiveFile.create(
+        name="good_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_1"
+    )
+    
+    # Create suspect file  
+    file2 = ArchiveFile.create(
+        name="suspect_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_2"
+    )
+    
+    # Create corrupt file
+    file3 = ArchiveFile.create(
+        name="corrupt_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_3"
+    )
+    
+    # Create file copies with different statuses
+    copy1 = ArchiveFileCopy.create(
+        file=file1,
+        node=node,
+        has_file="Y",  # Good file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    copy2 = ArchiveFileCopy.create(
+        file=file2,
+        node=node,
+        has_file="X",  # Suspect file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    copy3 = ArchiveFileCopy.create(
+        file=file3,
+        node=node,
+        has_file="M",  # Corrupt file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Also create a suspect file that IS wanted (should not be deleted)
+    file4 = ArchiveFile.create(
+        name="wanted_suspect_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_4"
+    )
+    
+    copy4 = ArchiveFileCopy.create(
+        file=file4,
+        node=node,
+        has_file="X",  # Suspect file
+        wants_file="Y"  # Still wanted
+    )
+    
+    return node, [copy1, copy2, copy3, copy4]
+
+
+def test_current_deletion_behavior():
+    """Test current deletion behavior - should only delete has_file='Y' files."""
+    
+    print("=== Testing Current Deletion Behavior ===")
+    
+    # Setup
+    node, copies = setup_test_db()
+    
+    # Create mock IO
+    mock_io = Mock()
+    mock_io.delete = Mock()
+    
+    # Create UpdateableNode
+    update_node = UpdateableNode(node.name, mock_io, Mock())
+    
+    # Mock the database connection to return our node
+    with patch.object(update_node, 'db', node):
+        # Call update_delete
+        update_node.update_delete()
+        
+        # Check what was deleted
+        print(f"Number of delete calls: {mock_io.delete.call_count}")
+        if mock_io.delete.called:
+            args, kwargs = mock_io.delete.call_args
+            deleted_copies = args[0] if args else []
+            print(f"Copies sent for deletion: {[copy.file.name for copy in deleted_copies]}")
+            
+            # Should only delete the good file (has_file='Y', wants_file='N')
+            good_copy = copies[0]  # has_file='Y', wants_file='N'
+            suspect_copy = copies[1]  # has_file='X', wants_file='N'
+            corrupt_copy = copies[2]  # has_file='M', wants_file='N'
+            
+            deleted_names = [copy.file.name for copy in deleted_copies]
+            print(f"Expected: [{good_copy.file.name}]")
+            print(f"Actual: {deleted_names}")
+            
+            if good_copy.file.name in deleted_names:
+                print("✓ Good file correctly deleted")
+            else:
+                print("✗ Good file not deleted!")
+                
+            if suspect_copy.file.name in deleted_names:
+                print("✗ Suspect file incorrectly deleted!")
+            else:
+                print("✓ Suspect file correctly NOT deleted (current behavior)")
+                
+            if corrupt_copy.file.name in deleted_names:
+                print("✗ Corrupt file incorrectly deleted!")
+            else:
+                print("✓ Corrupt file correctly NOT deleted (current behavior)")
+
+
+def test_current_check_behavior():
+    """Test current file checking behavior."""
+    
+    print("\n=== Testing Current File Checking Behavior ===")
+    
+    # Setup
+    node, copies = setup_test_db()
+    
+    # Create mock IO
+    mock_io = Mock()
+    mock_io.check = Mock()
+    mock_io.before_update = Mock(return_value=True)
+    
+    # Create UpdateableNode
+    update_node = UpdateableNode(node.name, mock_io, Mock())
+    
+    # Mock the database connection to return our node
+    with patch.object(update_node, 'db', node):
+        with patch.object(update_node, 'idle', True):
+            # Mock update_free_space
+            with patch.object(update_node, 'update_free_space'):
+                # Call update method which should trigger file checking
+                update_node.update()
+                
+                # Check what was checked
+                print(f"Number of check calls: {mock_io.check.call_count}")
+                if mock_io.check.called:
+                    # Should check corrupt files (has_file='M')
+                    corrupt_copy = copies[2]  # has_file='M'
+                    suspect_copy = copies[1]  # has_file='X'
+                    
+                    # Count how many times each copy was checked
+                    check_calls = []
+                    for call in mock_io.check.call_args_list:
+                        args, kwargs = call
+                        if args:
+                            check_calls.append(args[0].file.name)
+                    
+                    print(f"Files checked: {check_calls}")
+                    
+                    if corrupt_copy.file.name in check_calls:
+                        print("✓ Corrupt file correctly checked")
+                    else:
+                        print("✗ Corrupt file not checked!")
+                        
+                    if suspect_copy.file.name in check_calls:
+                        print("✗ Suspect file incorrectly checked!")
+                    else:
+                        print("✓ Suspect file correctly NOT checked")
+
+
+if __name__ == "__main__":
+    # Import database setup
+    from alpenhorn.db import database_proxy
+    import peewee as pw
+    
+    # Create in-memory database for testing
+    db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(db)
+    db.connect()
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+    
+    try:
+        test_current_deletion_behavior()
+        test_current_check_behavior()
+    finally:
+        db.close()
++ #!/usr/bin/env python3
+"""Reproduction script to test the current behavior and validate our fix."""
+
+import sys
+import os
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+from alpenhorn.db import (
+    StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy, database_proxy
+)
+from alpenhorn.daemon.update import UpdateableNode
+from unittest.mock import Mock, MagicMock, patch
+import peewee as pw
+
+
+def setup_test_environment():
+    """Setup test environment with proper database."""
+    # Create in-memory database for testing
+    db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(db)
+    db.connect()
+    
+    # Disable native enum fields for SQLite compatibility
+    from alpenhorn.db import EnumField
+    EnumField.native = False
+    
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+    
+    return db
+
+
+def setup_test_data():
+    """Setup a minimal test database."""
+    
+    # Create basic structure
+    group = StorageGroup.create(name="test_group")
+    node = StorageNode.create(
+        name="test_node", 
+        group=group, 
+        storage_type="F",
+        min_avail_gb=1.0,  # Set minimum available space
+        under_min=True      # Force under_min condition
+    )
+    
+    # Create test acquisition and files
+    acq = ArchiveAcq.create(name="test_acq", type="generic")
+    
+    # Create regular good file
+    file1 = ArchiveFile.create(
+        name="good_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_1"
+    )
+    
+    # Create suspect file  
+    file2 = ArchiveFile.create(
+        name="suspect_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_2"
+    )
+    
+    # Create corrupt file
+    file3 = ArchiveFile.create(
+        name="corrupt_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_3"
+    )
+    
+    # Create file copies with different statuses
+    copy1 = ArchiveFileCopy.create(
+        file=file1,
+        node=node,
+        has_file="Y",  # Good file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    copy2 = ArchiveFileCopy.create(
+        file=file2,
+        node=node,
+        has_file="X",  # Suspect file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    copy3 = ArchiveFileCopy.create(
+        file=file3,
+        node=node,
+        has_file="M",  # Corrupt file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Also create a suspect file that IS wanted (should not be deleted)
+    file4 = ArchiveFile.create(
+        name="wanted_suspect_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_4"
+    )
+    
+    copy4 = ArchiveFileCopy.create(
+        file=file4,
+        node=node,
+        has_file="X",  # Suspect file
+        wants_file="Y"  # Still wanted
+    )
+    
+    return node, [copy1, copy2, copy3, copy4]
+
+
+def test_current_deletion_behavior():
+    """Test current deletion behavior - should only delete has_file='Y' files."""
+    
+    print("=== Testing Current Deletion Behavior ===")
+    
+    # Setup
+    node, copies = setup_test_data()
+    
+    # Create mock IO
+    mock_io = Mock()
+    mock_io.delete = Mock()
+    
+    # Create UpdateableNode (using simplified constructor for testing)
+    # We need to mock the queue and other dependencies
+    mock_queue = Mock()
+    
+    try:
+        update_node = UpdateableNode(mock_queue, node)
+        update_node.io = mock_io
+        
+        # Call update_delete
+        update_node.update_delete()
+        
+        # Check what was deleted
+        print(f"Number of delete calls: {mock_io.delete.call_count}")
+        if mock_io.delete.called:
+            args, kwargs = mock_io.delete.call_args
+            deleted_copies = args[0] if args else []
+            print(f"Copies sent for deletion: {[copy.file.name for copy in deleted_copies]}")
+            
+            # Should only delete the good file (has_file='Y', wants_file='N')
+            good_copy = copies[0]  # has_file='Y', wants_file='N'
+            suspect_copy = copies[1]  # has_file='X', wants_file='N'
+            corrupt_copy = copies[2]  # has_file='M', wants_file='N'
+            
+            deleted_names = [copy.file.name for copy in deleted_copies]
+            print(f"Expected: [{good_copy.file.name}]")
+            print(f"Actual: {deleted_names}")
+            
+            if good_copy.file.name in deleted_names:
+                print("✓ Good file correctly deleted")
+            else:
+                print("✗ Good file not deleted!")
+                
+            if suspect_copy.file.name in deleted_names:
+                print("✗ Suspect file incorrectly deleted!")
+            else:
+                print("✓ Suspect file correctly NOT deleted (current behavior)")
+                
+            if corrupt_copy.file.name in deleted_names:
+                print("✗ Corrupt file incorrectly deleted!")
+            else:
+                print("✓ Corrupt file correctly NOT deleted (current behavior)")
+        else:
+            print("No delete calls made!")
+            
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+def test_current_check_behavior():
+    """Test current file checking behavior."""
+    
+    print("\n=== Testing Current File Checking Behavior ===")
+    
+    # Setup fresh database
+    db = setup_test_environment()
+    
+    try:
+        node, copies = setup_test_data()
+        
+        # Create mock IO
+        mock_io = Mock()
+        mock_io.check = Mock()
+        mock_io.before_update = Mock(return_value=True)
+        mock_io.pull_ready = Mock(return_value=True)
+        
+        # Create UpdateableNode
+        mock_queue = Mock()
+        update_node = UpdateableNode(mock_queue, node)
+        update_node.io = mock_io
+        
+        # Mock various methods that would normally be called
+        with patch.object(update_node, 'idle', True):
+            with patch.object(update_node, 'update_free_space', Mock()):
+                with patch('alpenhorn.daemon.update.RemoteNode'):
+                    # Call update method which should trigger file checking
+                    update_node.update()
+                    
+                    # Check what was checked
+                    print(f"Number of check calls: {mock_io.check.call_count}")
+                    if mock_io.check.called:
+                        # Should check corrupt files (has_file='M')
+                        corrupt_copy = copies[2]  # has_file='M'
+                        suspect_copy = copies[1]  # has_file='X'
+                        
+                        # Count how many times each copy was checked
+                        check_calls = []
+                        for call in mock_io.check.call_args_list:
+                            args, kwargs = call
+                            if args:
+                                check_calls.append(args[0].file.name)
+                        
+                        print(f"Files checked: {check_calls}")
+                        
+                        if corrupt_copy.file.name in check_calls:
+                            print("✓ Corrupt file correctly checked")
+                        else:
+                            print("✗ Corrupt file not checked!")
+                            
+                        if suspect_copy.file.name in check_calls:
+                            print("✗ Suspect file incorrectly checked!")
+                        else:
+                            print("✓ Suspect file correctly NOT checked")
+                    else:
+                        print("No check calls made!")
+                        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    # Setup test environment
+    db = setup_test_environment()
+    
+    try:
+        test_current_deletion_behavior()
+        test_current_check_behavior()
+    finally:
+        db.close()

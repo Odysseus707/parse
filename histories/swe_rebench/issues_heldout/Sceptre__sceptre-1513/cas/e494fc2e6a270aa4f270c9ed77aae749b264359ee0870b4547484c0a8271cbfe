@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+
+import datetime
+from unittest.mock import patch
+import pytest
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+def test_actual_behavior():
+    """Replicate the exact test to see what happens"""
+    
+    stack = Stack(
+        name="stack-name-with-hook-status",
+        project_code="test-project", 
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="stack-name-with-hook-status",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+
+    actions = StackActions(stack)
+    
+    mock_events = {
+        "StackEvents": [
+            {
+                "Timestamp": datetime.datetime(2023, 8, 15, 14, 3, 0, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "id-3",
+                "ResourceType": "type-3",
+                "ResourceStatus": "resource-with-cf-hook",
+                "HookType": "type-3",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                "HookFailureMode": "WARN",
+            },
+            {
+                "Timestamp": datetime.datetime(2023, 8, 15, 14, 4, 0, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "id-4",
+                "ResourceType": "type-4",
+                "ResourceStatus": "another-resource-with-cf-hook",
+                "ResourceStatusReason": "User Initiated",
+                "HookType": "type-4",
+                "HookStatus": "HOOK_IN_PROGRESS",
+                "HookStatusReason": "Good hook",
+                "HookFailureMode": "WARN",
+            },
+        ]
+    }
+
+    with patch.object(actions, 'describe_events') as mock_describe_events:
+        mock_describe_events.return_value = mock_events
+        
+        # Use caplog-like approach
+        import logging
+        caplog = []
+        
+        # Capture log records manually
+        class TestHandler(logging.Handler):
+            def emit(self, record):
+                caplog.append(record.getMessage())
+        
+        handler = TestHandler()
+        logger = logging.getLogger('sceptre.plan.actions')
+        original_level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        try:
+            # Call the method
+            actions._log_new_events(datetime.datetime(2023, 8, 15, 14, 0, 0, 0, tzinfo=tzutc()))
+            
+            print("=== CAPTURED LOG MESSAGES ===")
+            for i, msg in enumerate(caplog):
+                print(f"Message {i}: {repr(msg)}")
+                print(f"  Split: {msg.split()}")
+                print(f"  Sorted: {sorted(msg.split())}")
+            
+            print("\n=== ORIGINAL EVENT ORDER ===")
+            for i, event in enumerate(mock_events["StackEvents"]):
+                print(f"Event {i}: {event['LogicalResourceId']} at {event['Timestamp']}")
+                
+            print("\n=== EVENT ORDER AFTER REVERSE ===")  
+            reversed_events = list(reversed(mock_events["StackEvents"]))
+            for i, event in enumerate(reversed_events):
+                print(f"Event {i}: {event['LogicalResourceId']} at {event['Timestamp']}")
+                
+            print("\n=== TEST ASSERTIONS ANALYSIS ===")
+            
+            # First assertion: caplog.messages[0] vs event[1] (after reverse)
+            expected_first = [
+                stack.name,
+                reversed_events[0]["LogicalResourceId"],  # id-4
+                reversed_events[0]["ResourceType"],       # type-4  
+                reversed_events[0]["ResourceStatus"],     # another-resource-with-cf-hook
+                reversed_events[0].get("ResourceStatusReason", ""), # User Initiated
+                reversed_events[0]["HookType"],           # type-4
+                reversed_events[0]["HookStatus"],         # HOOK_IN_PROGRESS
+                reversed_events[0].get("HookStatusReason", ""), # Good hook
+                reversed_events[0]["HookFailureMode"],    # WARN (this is what I removed!)
+            ]
+            
+            print(f"Expected elements for first message: {expected_first}")
+            print(f"Sorted expected: {sorted(expected_first)}")
+            print(f"Actual first message split: {caplog[0].split()}")
+            print(f"Actual first message sorted: {sorted(caplog[0].split())}")
+            
+            # Check if they match
+            expected_sorted = sorted(expected_first)
+            actual_sorted = sorted(caplog[0].split())
+            
+            print(f"\nDo they match? {expected_sorted == actual_sorted}")
+            if expected_sorted != actual_sorted:
+                print("DIFFERENCES:")
+                print(f"  Expected has extra: {set(expected_sorted) - set(actual_sorted)}")
+                print(f"  Actual has extra: {set(actual_sorted) - set(expected_sorted)}")
+            
+            # Second assertion: caplog.messages[1] vs event[0] (after reverse)  
+            expected_second = [
+                stack.name,
+                reversed_events[1]["LogicalResourceId"],  # id-3
+                reversed_events[1]["ResourceType"],       # type-3
+                reversed_events[1]["ResourceStatus"],     # resource-with-cf-hook
+                # No ResourceStatusReason for this event
+                reversed_events[1]["HookType"],           # type-3
+                reversed_events[1]["HookStatus"],         # HOOK_COMPLETE_SUCCEEDED
+                reversed_events[1].get("HookStatusReason", ""), # Empty
+                reversed_events[1]["HookFailureMode"],    # WARN (this is what I removed!)
+            ]
+            
+            print(f"\nExpected elements for second message: {expected_second}")
+            print(f"Sorted expected: {sorted(expected_second)}")
+            print(f"Actual second message split: {caplog[1].split()}")
+            print(f"Actual second message sorted: {sorted(caplog[1].split())}")
+            
+            # Check if they match
+            expected_sorted_2 = sorted(expected_second)
+            actual_sorted_2 = sorted(caplog[1].split())
+            
+            print(f"\nDo they match? {expected_sorted_2 == actual_sorted_2}")
+            if expected_sorted_2 != actual_sorted_2:
+                print("DIFFERENCES:")
+                print(f"  Expected has extra: {set(expected_sorted_2) - set(actual_sorted_2)}")
+                print(f"  Actual has extra: {set(actual_sorted_2) - set(expected_sorted_2)}")
+                
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(original_level)
+
+if __name__ == "__main__":
+    test_actual_behavior()

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""
+Test the exact reproducer scenario from the bug report
+"""
+
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+from unittest.mock import Mock, patch
+import tempfile
+import os
+import subprocess
+import io
+
+def test_exact_reproducer_scenario():
+    """Test the exact scenario from the bug report"""
+    
+    print("Testing exact reproducer scenario...")
+    
+    # Mock the entire deployment flow
+    with patch('artifactory.ArtifactoryIoPath._accessor') as mock_accessor:
+        # Mock the methods that would be called
+        mock_accessor.rest_put_stream.return_value = ('{"status": "success"}', 201)
+        mock_accessor.set_properties.return_value = None
+        
+        # Create the exact same ArtifactoryPath as in the bug report
+        # (we'll use a dummy URL since we're mocking)
+        artifactory_path = ArtifactoryPath("http://dummy-url/artifactory/repo/test.tar")
+        
+        # Create a temporary tar file like in the reproducer
+        with tempfile.TemporaryDirectory() as tmpdir:
+            test_file = os.path.join(tmpdir, "test-file")
+            test_tar = os.path.join(tmpdir, "test.tar")
+            
+            # Create test file and tarball exactly like the reproducer
+            with open(test_file, 'w') as f:
+                f.write("test content")
+            
+            subprocess.check_call(["tar", "cf", test_tar, "-C", tmpdir, "test-file"])
+            
+            print(f"Created test tarball: {test_tar}")
+            
+            # This is the exact call from the bug report that was failing
+            try:
+                artifactory_path.deploy_file(
+                    test_tar, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                print("✅ deploy_file succeeded!")
+                
+                # Verify the calls that should have been made
+                # 1. rest_put_stream should be called once (deployment without parameters in URL)
+                assert mock_accessor.rest_put_stream.call_count == 1
+                deployment_call = mock_accessor.rest_put_stream.call_args
+                deployment_url = deployment_call[0][0]
+                deployment_headers = deployment_call[1]['headers']
+                
+                print(f"Deployment URL: {deployment_url}")
+                print(f"Deployment headers: {deployment_headers}")
+                
+                # Verify URL does NOT contain parameters
+                assert ";deb.architecture=amd64" not in deployment_url
+                # Verify explode archive header IS present
+                assert deployment_headers.get("X-Explode-Archive") == "true"
+                
+                # 2. set_properties should be called once (setting parameters as properties)
+                assert mock_accessor.set_properties.call_count == 1
+                properties_call = mock_accessor.set_properties.call_args
+                props_args = properties_call[0]
+                props_kwargs = properties_call[1]
+                properties_dict = props_args[1]
+                recursive_flag = props_kwargs.get('recursive')
+                
+                print(f"Properties set: {properties_dict}")
+                print(f"Recursive flag: {recursive_flag}")
+                
+                # Verify properties are correct
+                assert properties_dict == {"deb.architecture": "amd64"}
+                assert recursive_flag == False
+                
+                print("✅ All calls made correctly!")
+                return True
+                
+            except Exception as e:
+                print(f"❌ deploy_file failed with: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+
+if __name__ == "__main__":
+    try:
+        success = test_exact_reproducer_scenario()
+        if success:
+            print("\n🎉 Exact reproducer scenario now works!")
+            print("The fix successfully resolves the original issue.")
+        else:
+            print("\n❌ Exact reproducer scenario failed!")
+            sys.exit(1)
+    except Exception as e:
+        print(f"\n💥 Test error: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

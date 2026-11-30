@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""
+Better reproduction script for setuptools_scm issue where version is detected as 0.0
+when installing from source distributions with --no-build-isolation.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+
+def run_command(cmd, cwd=None, capture_output=True, check=False):
+    """Run a command and return the result."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, cwd=cwd, capture_output=capture_output, text=True)
+    if result.returncode != 0 and check:
+        print(f"Command failed with exit code {result.returncode}")
+        print(f"STDOUT: {result.stdout}")
+        print(f"STDERR: {result.stderr}")
+        raise subprocess.CalledProcessError(result.returncode, cmd)
+    return result
+
+def download_and_extract_package(package_name, version):
+    """Download and extract a source package."""
+    import urllib.request
+    import tarfile
+    
+    url = f"https://files.pythonhosted.org/packages/source/{package_name[0]}/{package_name}/{package_name}-{version}.tar.gz"
+    print(f"Downloading {package_name}-{version} from {url}")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        tarball_path = temp_path / f"{package_name}-{version}.tar.gz"
+        
+        # Download the tarball
+        urllib.request.urlretrieve(url, tarball_path)
+        
+        # Extract to a new directory
+        extract_dir = temp_path / f"{package_name}-{version}-extracted"
+        extract_dir.mkdir()
+        
+        with tarfile.open(tarball_path, "r:gz") as tar:
+            tar.extractall(extract_dir)
+            
+        # Move the actual package directory to our target location
+        package_dir = extract_dir / f"{package_name}-{version}"
+        target_dir = Path.cwd() / f"{package_name}-{version}-source"
+        
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+            
+        shutil.move(str(package_dir), str(target_dir))
+        print(f"Extracted to {target_dir}")
+        return target_dir
+
+def test_installation_scenario():
+    """Test the problematic installation scenario."""
+    
+    print("=== Testing setuptools_scm installation scenarios ===")
+    
+    # Clean up any previous installations
+    run_command([sys.executable, "-m", "pip", "uninstall", "-y", "setuptools_scm", "setuptools_scm_git_archive"])
+    
+    # First test: Install setuptools_scm 6.4.2 and test with source installation
+    print("\n=== Testing setuptools_scm 6.4.2 with source installation ===")
+    result = run_command([
+        sys.executable, "-m", "pip", "install", "setuptools_scm==6.4.2"
+    ])
+    
+    if result.returncode == 0:
+        print("✓ setuptools_scm 6.4.2 installed successfully")
+        
+        # Download and extract setuptools_scm_git_archive source
+        try:
+            source_dir = download_and_extract_package("setuptools_scm_git_archive", "1.2")
+            
+            # Try to install from source with --no-build-isolation
+            result = run_command([
+                sys.executable, "-m", "pip", "install", 
+                "--no-build-isolation", "--no-binary", ":all:",
+                str(source_dir)
+            ], capture_output=False)
+            
+            if result.returncode == 0:
+                print("✓ setuptools_scm_git_archive 1.2 installed successfully from source with v6.4.2")
+            else:
+                print("✗ Failed to install setuptools_scm_git_archive 1.2 from source with v6.4.2")
+                
+            # Clean up
+            shutil.rmtree(source_dir)
+            
+        except Exception as e:
+            print(f"Error downloading/exploring package: {e}")
+    else:
+        print("✗ Failed to install setuptools_scm 6.4.2")
+    
+    # Clean up for second test
+    run_command([sys.executable, "-m", "pip", "uninstall", "-y", "setuptools_scm", "setuptools_scm_git_archive"])
+    
+    # Second test: Install setuptools_scm 7.x and test with source installation
+    print("\n=== Testing setuptools_scm 7.x with source installation ===")
+    result = run_command([
+        sys.executable, "-m", "pip", "install", "."
+    ], cwd="/workspace/pypa__setuptools_scm__7.0")
+    
+    if result.returncode == 0:
+        print("✓ setuptools_scm 7.x installed successfully")
+        
+        # Download and extract setuptools_scm_git_archive source  
+        try:
+            source_dir = download_and_extract_package("setuptools_scm_git_archive", "1.2")
+            
+            # Try to install from source with --no-build-isolation
+            result = run_command([
+                sys.executable, "-m", "pip", "install", 
+                "--no-build-isolation", "--no-binary", ":all:",
+                str(source_dir)
+            ], capture_output=False)
+            
+            if result.returncode == 0:
+                print("✓ setuptools_scm_git_archive 1.2 installed successfully from source with v7.x")
+            else:
+                print("✗ Failed to install setuptools_scm_git_archive 1.2 from source with v7.x")
+                print("This demonstrates the regression!")
+                
+            # Clean up
+            shutil.rmtree(source_dir)
+            
+        except Exception as e:
+            print(f"Error downloading/exploring package: {e}")
+    else:
+        print("✗ Failed to install setuptools_scm 7.x")
+
+def test_version_detection_directly():
+    """Test version detection directly by simulating what happens during setup."""
+    print("\n=== Testing version detection directly ===")
+    
+    try:
+        import setuptools_scm
+        from setuptools_scm.config import Configuration
+        from setuptools_scm import _get_version
+        from setuptools_scm.discover import iter_matching_entrypoints
+        from setuptools_scm._entrypoints import iter_entry_points
+        
+        print(f"Using setuptools_scm from: {setuptools_scm.__file__}")
+        
+        # Test what happens when we try to get version for a package without SCM info
+        # This simulates what happens when setuptools_scm_git_archive is being built
+        
+        # Create a temporary directory to simulate a package build environment
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            
+            # Copy the setuptools_scm_git_archive setup files to simulate build
+            source_dir = download_and_extract_package("setuptools_scm_git_archive", "1.2")
+            for item in source_dir.iterdir():
+                if item.is_file():
+                    shutil.copy2(item, temp_path / item.name)
+                    
+            os.chdir(temp_path)
+            print(f"Simulating build in: {temp_path}")
+            
+            # Check what entrypoints are available for fallback parsing
+            print("\nAvailable fallback entrypoints:")
+            for ep in iter_entry_points("setuptools_scm.parse_scm_fallback"):
+                print(f"  {ep.name}: {ep.value}")
+                
+            # Try various fallback mechanisms
+            print("\nTesting fallback mechanisms:")
+            config = Configuration(dist_name="setuptools_scm_git_archive")
+            
+            # Check for PKG-INFO
+            pkg_info = temp_path / "PKG-INFO"
+            if pkg_info.exists():
+                print("Found PKG-INFO file")
+                with open(pkg_info) as f:
+                    content = f.read()
+                    print(f"PKG-INFO content:\n{content}")
+            else:
+                print("No PKG-INFO file found")
+                
+            # Check for .git_archival.txt (this is what setuptools_scm_git_archive uses)
+            git_archival = temp_path / ".git_archival.txt"
+            if git_archival.exists():
+                print("Found .git_archival.txt file")
+                with open(git_archival) as f:
+                    content = f.read()
+                    print(f".git_archival.txt content:\n{content}")
+            else:
+                print("No .git_archival.txt file found")
+                
+            # Try to detect version using setuptools_scm
+            print("\nTrying version detection...")
+            try:
+                version = _get_version(config)
+                print(f"Detected version: {version}")
+            except Exception as e:
+                print(f"Error detecting version: {e}")
+                import traceback
+                traceback.print_exc()
+                
+            # Clean up
+            shutil.rmtree(source_dir)
+            
+    except Exception as e:
+        print(f"Error in version detection: {e}")
+        import traceback
+        traceback.print_exc()
+
+if __name__ == "__main__":
+    original_cwd = os.getcwd()
+    try:
+        test_version_detection_directly()
+        test_installation_scenario()
+    finally:
+        os.chdir(original_cwd)

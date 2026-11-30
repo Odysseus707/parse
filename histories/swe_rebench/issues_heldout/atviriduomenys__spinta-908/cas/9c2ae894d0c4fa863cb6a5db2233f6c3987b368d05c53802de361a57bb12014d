@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+Test to verify that xsd_type_to is set correctly instead of type_to.
+"""
+
+from spinta.manifests.xsd2.helpers import XSDReader, State, XSDProperty, XSDType
+from lxml import etree
+import tempfile
+import os
+
+def test_xsd_type_to_fix():
+    """Test that xsd_type_to is set correctly."""
+    
+    # Create a simple XSD with type reference that should trigger xsd_type_to
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <xs:element name="test">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="address" type="AddressType"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    
+    <xs:complexType name="AddressType">
+        <xs:sequence>
+            <xs:element name="street" type="xs:string"/>
+        </xs:sequence>
+    </xs:complexType>
+</xs:schema>'''
+
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_file = f.name
+
+    try:
+        # Patch process_complex_type to avoid the sequence bug
+        original_process_complex_type = XSDReader.process_complex_type
+        
+        def mock_process_complex_type(self, node, state):
+            # Return a simple model to avoid complex processing
+            from spinta.manifests.xsd2.helpers import XSDModel, XSDDatasetResource
+            model = XSDModel(dataset_resource=XSDDatasetResource(dataset_name="test"))
+            model.xsd_name = "AddressType"
+            return [model]
+        
+        XSDReader.process_complex_type = mock_process_complex_type
+        
+        # Create XSD reader and parse just the element part
+        reader = XSDReader(temp_file, "test_dataset")
+        state = State()
+        
+        # Parse the test element manually
+        root = etree.fromstring(xsd_content)
+        element_node = root.xpath('./*[local-name() = "element" and @name="test"]')[0]
+        complex_type_node = element_node.xpath('./*[local-name() = "complexType"]')[0]
+        sequence_node = complex_type_node.xpath('./*[local-name() = "sequence"]')[0]
+        address_element_node = sequence_node.xpath('./*[local-name() = "element" and @name="address"]')[0]
+        
+        # Process the address element which should have type="AddressType"
+        properties = reader.process_element(address_element_node, state)
+        address_prop = properties[0]
+        
+        print("=== Testing xsd_type_to Fix ===")
+        print(f"Property xsd_name: {getattr(address_prop, 'xsd_name', None)}")
+        print(f"Property type.name: {getattr(address_prop, 'type', None) and address_prop.type.name}")
+        print(f"Property xsd_type_to: {getattr(address_prop, 'xsd_type_to', None)}")
+        print(f"Property type_to: {getattr(address_prop, 'type_to', None)}")
+        
+        # Verify the fix
+        if hasattr(address_prop, 'xsd_type_to') and address_prop.xsd_type_to == 'AddressType':
+            print("✅ PASS: xsd_type_to is correctly set")
+            success = True
+        else:
+            print("❌ FAIL: xsd_type_to is not set correctly")
+            success = False
+            
+        # Verify that type_to is NOT set (the old buggy behavior)
+        if not hasattr(address_prop, 'type_to') or address_prop.type_to is None:
+            print("✅ PASS: type_to is not incorrectly set")
+        else:
+            print("❌ FAIL: type_to is incorrectly set (old bug)")
+            success = False
+            
+        return success
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        XSDReader.process_complex_type = original_process_complex_type
+        os.unlink(temp_file)
+
+if __name__ == "__main__":
+    success = test_xsd_type_to_fix()
+    if success:
+        print("\n=== xsd_type_to FIX VERIFIED ===")
+    else:
+        print("\n=== xsd_type_to FIX FAILED ===")

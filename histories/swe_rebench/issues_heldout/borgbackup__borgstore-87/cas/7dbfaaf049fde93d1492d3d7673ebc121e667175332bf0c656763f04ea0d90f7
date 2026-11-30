@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the nesting directories optimization issue.
+
+This demonstrates:
+1. Slow store creation when precreate_dirs=True (current default)
+2. Fast store creation when precreate_dirs=False (but potentially slower operations)
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+
+
+def test_current_behavior():
+    """Test the current behavior with precreate_dirs=True vs False"""
+    
+    print("=== Testing Current Behavior ===")
+    
+    # Test levels configuration with nesting
+    levels_config = {"data/": [2]}  # 2 levels of nesting
+    
+    # Test 1: With precreate_dirs=True (default behavior - slow creation)
+    print("\n--- Test 1: precreate_dirs=True (current default) ---")
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store1")
+        backend.precreate_dirs = True  # This is the default
+        
+        store = Store(backend=backend, levels=levels_config)
+        
+        # Measure store creation time
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        
+        print(f"Store creation time: {create_time:.4f} seconds")
+        
+        # Store some data
+        with store:
+            start_time = time.time()
+            store.store("data/testkey1", b"test data 1")
+            store.store("data/testkey2", b"test data 2") 
+            store.store("data/testkey3", b"test data 3")
+            store_ops_time = time.time() - start_time
+        
+        print(f"Storing 3 items time: {store_ops_time:.4f} seconds")
+        store.destroy()
+
+    # Test 2: With precreate_dirs=False (faster creation, slower operations?)
+    print("\n--- Test 2: precreate_dirs=False (faster creation) ---")
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store2")
+        backend.precreate_dirs = False  # Faster creation
+        
+        store = Store(backend=backend, levels=levels_config)
+        
+        # Measure store creation time
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        
+        print(f"Store creation time: {create_time:.4f} seconds")
+        
+        # Store some data (should trigger mkdir calls)
+        with store:
+            start_time = time.time()
+            store.store("data/testkey1", b"test data 1")
+            store.store("data/testkey2", b"test data 2")
+            store.store("data/testkey3", b"test data 3")
+            store_ops_time = time.time() - start_time
+        
+        print(f"Storing 3 items time: {store_ops_time:.4f} seconds")
+        store.destroy()
+
+
+def simulate_sftp_latency():
+    """Simulate the SFTP latency issue by measuring mkdir overhead"""
+    
+    print("\n=== Simulating SFTP Latency Issue ===")
+    
+    levels_config = {"data/": [2]}  # 2 levels = many directories
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store3")
+        backend.precreate_dirs = True  # Current approach
+        
+        store = Store(backend=backend, levels=levels_config)
+        
+        print("Creating store with precreate_dirs=True...")
+        start_time = time.time()
+        store.create()  # This creates ALL nesting directories upfront
+        create_time = time.time() - start_time
+        
+        print(f"Time to create store with all directories: {create_time:.4f} seconds")
+        
+        # Count how many directories would be created
+        count = 0
+        for namespace, levels in levels_config.items():
+            level = max(levels)
+            if level > 0:
+                limit = 2 ** (level * 8)
+                count += limit
+                print(f"Namespace '{namespace}' with level {level}: {limit} directories")
+        
+        print(f"Total directories created: {count}")
+        store.destroy()
+
+
+def demonstrate_proposed_solution():
+    """Demonstrate what the proposed solution would look like"""
+    
+    print("\n=== Demonstrating Proposed Solution Concept ===")
+    print("Instead of pre-creating all directories upfront OR creating them on every operation,")
+    print("we should:")
+    print("1. Try the operation directly (assuming directory exists)")
+    print("2. If it fails due to missing directory, create directory and retry")
+    print("This would make both creation and operations reasonably fast!")
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    simulate_sftp_latency()
+    demonstrate_proposed_solution()

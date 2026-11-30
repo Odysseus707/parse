@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+
+"""
+Check what the old behavior was producing.
+"""
+
+from dataclasses_avroschema import ModelGenerator, types
+
+# Temporarily revert the fix to see old behavior
+from dataclasses_avroschema.model_generator.generator import ModelGenerator as OriginalModelGenerator
+import dataclasses
+
+# Save the original method
+original_render_field = OriginalModelGenerator.render_field
+
+def old_render_field(self, field, model_name):
+    """Restore the old buggy render_field logic"""
+    name = field.get("name", "")
+    type = field["type"]
+    default = field.get("default", dataclasses.MISSING)
+    field_metadata = self.get_field_metadata(field)
+
+    # This flag tells whether the field is array, map, fixed
+    is_complex_type = False
+
+    if self.is_logical_type(field=field):
+        is_complex_type = True
+        # override the type so it can be use to get the default value in case that is needed
+        type = field.get("logicalType") or field["type"]["logicalType"]
+        language_type = self.parse_logical_type(field=field)
+    elif isinstance(type, dict):
+        field_representation = self.render_field(field=type, model_name=model_name)
+        language_type = field_representation.string_representation
+    elif isinstance(type, list):
+        language_type = self.parse_union(field_types=type, model_name=model_name)
+    elif type == "array":
+        is_complex_type = True
+        language_type = self.parse_array(field=field, model_name=model_name)
+    elif type == "map":
+        is_complex_type = True
+        language_type = self.parse_map(field=field, model_name=model_name)
+    elif type == "enum":
+        is_complex_type = True
+        language_type = self.parse_enum(field=field)
+    elif type == "fixed":
+        is_complex_type = True
+        language_type = self.parse_fixed(field=field)
+    elif type == "record":
+        record = f"\n{self.render_class(schema=field)}"
+        is_complex_type = True
+        self.extras.append(record)
+        language_type = field["name"].capitalize()
+    else:
+        # Native field
+        language_type = self.get_language_type(type=type, model_name=model_name)
+
+        # check if the language type must be replaced with some extra class
+        # specified in the field metadata only after the native type was resolved
+        type_from_metadata = self._resolve_type_from_metadata(field=field)
+        language_type = type_from_metadata or language_type
+
+    if is_complex_type or not name:
+        # If the field is a complext type or
+        # name is an empty string (it means that the type is a native type
+        # with the form {"type": "a_primitive_type"}, example {"type": "string"})
+        result = language_type
+    else:
+        result = f"{name}: {language_type}"
+
+    # optional field attribute - ORIGINAL BUGGY LOGIC
+    default = self.get_field_default(field_type=type, default=default, name=name, field_metadata=field_metadata)
+
+    has_default = False
+    if default is not dataclasses.MISSING:
+        has_default = True
+        if type != "decimal":
+            result += f" = {default}"
+
+    return OriginalModelGenerator.FieldRepresentation(name=name, string_representation=result, has_default=has_default)
+
+# Apply the old logic temporarily
+OriginalModelGenerator.render_field = old_render_field
+
+def check_schema():
+    schema = {
+        "type": "record",
+        "name": "User",
+        "fields": [
+            {"name": "age", "type": "int"},
+            {"name": "money_available", "type": "double"},
+            {"name": "name", "type": "string", "default": "marcos"},
+            {"name": "pet_age", "type": "int", "default": 1},
+            {"name": "height", "type": "float", "default": 10.10},
+            {"name": "weight", "type": "int", "unit": "kg"},
+            {"name": "expirience", "type": "int", "unit": "years", "default": 10},
+            {
+                "name": "is_student",
+                "type": "boolean",
+                "default": True,
+            },
+            {"name": "encoded", "type": "bytes", "default": "Hi"},
+        ],
+        "doc": "An User",
+        "namespace": "test",
+        "aliases": ["schema", "test-schema"],
+    }
+    
+    model_generator = OriginalModelGenerator()
+    result = model_generator.render(schema=schema)
+    print("OLD (buggy) behavior:")
+    print(result)
+
+if __name__ == "__main__":
+    check_schema()

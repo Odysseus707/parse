@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+
+"""
+Test to demonstrate that the fix for explode_archive + parameters works.
+This test mocks the HTTP layer to avoid network calls.
+"""
+
+import sys
+import unittest
+from unittest.mock import patch, MagicMock, mock_open
+
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+class TestExplodeArchiveFix(unittest.TestCase):
+    
+    def setUp(self):
+        """Set up test fixtures."""
+        # Create a mock accessor
+        self.mock_accessor = MagicMock()
+        
+        # Mock the rest_put_stream to simulate successful deployment
+        self.mock_accessor.rest_put_stream.return_value = ("OK", 201)
+        
+        # Mock set_properties to simulate successful property setting
+        self.mock_accessor.set_properties.return_value = None
+        
+        # Create an ArtifactoryPath with our mock accessor
+        self.artifactory_path = ArtifactoryPath(
+            "http://example.com/artifactory/repo/test.tar"
+        )
+        self.artifactory_path._accessor = self.mock_accessor
+
+    @patch("builtins.open", new_callable=mock_open, read_data=b"test data")
+    def test_deploy_file_normal_parameters(self, mock_file):
+        """Test that normal deployments still work as before."""
+        self.artifactory_path.deploy_file(
+            "test.tar",
+            parameters={"some.param": "value"}
+        )
+        
+        # Check that rest_put_stream was called with parameters in URL
+        call_args = self.mock_accessor.rest_put_stream.call_args
+        url = call_args[0][0]  # First positional argument is URL
+        self.assertIn(";some.param=value", url)
+        
+        # Check that set_properties was NOT called (parameters went in URL)
+        self.mock_accessor.set_properties.assert_not_called()
+
+    @patch("builtins.open", new_callable=mock_open, read_data=b"test data")
+    def test_deploy_file_explode_archive_defers_parameters(self, mock_file):
+        """Test that explode archive defers parameters to avoid the bug."""
+        self.artifactory_path.deploy_file(
+            "test.tar",
+            explode_archive=True,
+            parameters={"deb.architecture": "amd64"}
+        )
+        
+        # Check that rest_put_stream was called WITHOUT parameters in URL
+        call_args = self.mock_accessor.rest_put_stream.call_args
+        url = call_args[0][0]  # First positional argument is URL
+        self.assertNotIn(";", url)  # No matrix parameters in URL
+        self.assertEqual(url, "http://example.com/artifactory/repo/test.tar")
+        
+        # Check that set_properties WAS called with deferred parameters
+        self.mock_accessor.set_properties.assert_called_once()
+        set_props_args = self.mock_accessor.set_properties.call_args[0]
+        path_arg = set_props_args[0]
+        props_arg = set_props_args[1]
+        recursive_arg = set_props_args[2]
+        
+        self.assertEqual(props_arg, {"deb.architecture": "amd64"})
+        self.assertEqual(recursive_arg, False)  # Should be non-recursive
+
+    @patch("builtins.open", new_callable=mock_open, read_data=b"test data")
+    def test_deploy_file_explode_archive_atomic_defers_parameters(self, mock_file):
+        """Test that atomic explode archive also defers parameters."""
+        self.artifactory_path.deploy_file(
+            "test.tar",
+            explode_archive_atomic=True,
+            parameters={"deb.architecture": "amd64", "custom.prop": "value"}
+        )
+        
+        # Check that rest_put_stream was called WITHOUT parameters in URL
+        call_args = self.mock_accessor.rest_put_stream.call_args
+        url = call_args[0][0]
+        self.assertNotIn(";", url)  # No matrix parameters in URL
+        
+        # Check that set_properties WAS called with all deferred parameters
+        self.mock_accessor.set_properties.assert_called_once()
+        set_props_args = self.mock_accessor.set_properties.call_args[0]
+        props_arg = set_props_args[1]
+        
+        expected_params = {"deb.architecture": "amd64", "custom.prop": "value"}
+        self.assertEqual(props_arg, expected_params)
+
+    @patch("builtins.open", new_callable=mock_open, read_data=b"test data")
+    def test_deploy_file_no_parameters_works_normally(self, mock_file):
+        """Test that deployments without parameters work normally."""
+        self.artifactory_path.deploy_file(
+            "test.tar",
+            explode_archive=True
+        )
+        
+        # Should work normally, no deferral needed
+        self.mock_accessor.rest_put_stream.assert_called_once()
+        self.mock_accessor.set_properties.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

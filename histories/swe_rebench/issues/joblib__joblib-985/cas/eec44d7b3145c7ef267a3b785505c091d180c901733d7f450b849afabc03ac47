@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+
+"""Final comprehensive validation of the effective_n_jobs fix."""
+
+from joblib import effective_n_jobs, parallel_backend, Parallel, delayed
+from joblib.parallel import get_active_backend
+
+
+def test_original_issue_fixed():
+    """Test that the exact original issue is fixed."""
+    print("=== Testing Original Issue Fix ===")
+    
+    # This is the exact scenario from the issue
+    def func(x):
+        return x ** 2
+
+    class Klass:
+        def __init__(self, n_jobs=None):
+            self.n_jobs = n_jobs
+
+        def func(self, x):
+            n_jobs = effective_n_jobs(self.n_jobs)
+            print(f"Number of effective jobs found: {effective_n_jobs(self.n_jobs)}")
+            backend, backend_n_jobs = get_active_backend()
+            print(f"Number of jobs in the backend: {backend_n_jobs}")
+            return Parallel(n_jobs=n_jobs)(delayed(func)(i) for i in x)
+
+    # Test the fix
+    with parallel_backend("threading", n_jobs=4):
+        # Before fix: effective_n_jobs(None) would return 1
+        # After fix: effective_n_jobs(None) should return 4
+        result = effective_n_jobs(None)
+        assert result == 4, f"Expected 4, got {result}"
+        print(f"✅ effective_n_jobs(None) correctly returns {result}")
+        
+        # Test that the class now works correctly
+        r = Klass().func(range(5))
+        print(f"✅ Class method executes correctly with result length: {len(r)}")
+
+
+def test_backward_compatibility():
+    """Ensure backward compatibility is maintained."""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Outside any context, should still work as before
+    result = effective_n_jobs(None)
+    assert result == 1, f"Expected 1 outside context, got {result}"
+    print(f"✅ effective_n_jobs(None) outside context: {result}")
+    
+    result = effective_n_jobs(-1)
+    assert result > 0, f"Expected positive number, got {result}"
+    print(f"✅ effective_n_jobs(-1) works: {result}")
+    
+    result = effective_n_jobs(3)
+    assert result == 3, f"Expected 3, got {result}"
+    print(f"✅ effective_n_jobs(3) works: {result}")
+
+
+def test_various_backends():
+    """Test with different backend types."""
+    print("\n=== Testing Various Backends ===")
+    
+    backends = ['threading', 'loky']
+    # Check if multiprocessing is available
+    try:
+        import multiprocessing
+        backends.append('multiprocessing')
+    except ImportError:
+        pass
+    
+    for backend in backends:
+        print(f"  Testing {backend}...")
+        with parallel_backend(backend, n_jobs=2):
+            result = effective_n_jobs(None)
+            assert result == 2, f"For {backend}: expected 2, got {result}"
+        print(f"  ✅ {backend} backend works correctly")
+
+
+def test_nested_contexts():
+    """Test nested parallel_backend contexts."""
+    print("\n=== Testing Nested Contexts ===")
+    
+    with parallel_backend('threading', n_jobs=2):
+        assert effective_n_jobs(None) == 2
+        print("  Outer context: 2 jobs")
+        
+        with parallel_backend('threading', n_jobs=5):
+            assert effective_n_jobs(None) == 5
+            print("  Inner context: 5 jobs")
+            
+        assert effective_n_jobs(None) == 2
+        print("  Back to outer context: 2 jobs")
+    
+    assert effective_n_jobs(None) == 1
+    print("  Outside all contexts: 1 job")
+
+
+def test_edge_cases():
+    """Test edge cases."""
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test n_jobs=1
+    with parallel_backend('threading', n_jobs=1):
+        result = effective_n_jobs(None)
+        assert result == 1, f"Expected 1, got {result}"
+        print(f"  ✅ n_jobs=1 works: {result}")
+    
+    # Test that explicit values override context even with None
+    with parallel_backend('threading', n_jobs=5):
+        assert effective_n_jobs(None) == 5  # Context value
+        assert effective_n_jobs(3) == 3     # Explicit overrides context
+        assert effective_n_jobs(1) == 1     # Explicit overrides context
+        print("  ✅ Explicit values correctly override context")
+    
+    # Test negative values in context
+    with parallel_backend('threading', n_jobs=-1):
+        result = effective_n_jobs(None)
+        assert result > 0, f"Expected positive number for n_jobs=-1, got {result}"
+        print(f"  ✅ Negative n_jobs in context works: {result}")
+
+
+def test_no_regression_in_parallel():
+    """Ensure Parallel class still works correctly."""
+    print("\n=== Testing No Regression in Parallel ===")
+    
+    def square(x):
+        return x * x
+    
+    # Test that Parallel respects the context
+    with parallel_backend('threading', n_jobs=3):
+        p = Parallel()
+        # This should use the context's n_jobs
+        result = p(delayed(square)(i) for i in range(6))
+        assert len(result) == 6
+        print("  ✅ Parallel respects context n_jobs")
+        
+        # Test explicit n_jobs still works
+        p2 = Parallel(n_jobs=2)
+        result2 = p2(delayed(square)(i) for i in range(4))
+        assert len(result2) == 4
+        print("  ✅ Parallel explicit n_jobs works")
+
+
+if __name__ == "__main__":
+    test_original_issue_fixed()
+    test_backward_compatibility()
+    test_various_backends()
+    test_nested_contexts()
+    test_edge_cases()
+    test_no_regression_in_parallel()
+    print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with default value followed by non-default value in operation signature.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_problematic_case():
+    """Test the problematic case: required parameter with default followed by required parameter without default."""
+    
+    print("=== Testing the problematic case ===")
+    
+    # Create parameters that demonstrate the issue
+    # A required parameter WITH a default value (this should be treated as having no default for Python syntax)
+    required_with_default = get_parameter(
+        name="required_with_default",
+        required=True,
+        default_value="default_value"
+    )
+    
+    # A required parameter WITHOUT a default value  
+    required_without_default = get_parameter(
+        name="required_without_default", 
+        required=True
+    )
+    
+    # Put them in the order that would cause the problem
+    parameter_list = [required_with_default, required_without_default]
+    
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Parameters in input order:")
+    for i, param in enumerate(parameter_list):
+        has_default = param.client_default_value is not None
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, has_default={has_default})")
+    
+    print("\nParameters in method signature order:")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        has_default = param.client_default_value is not None
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, has_default={has_default})")
+        
+    # Check if the ordering violates Python syntax rules
+    # In Python, ALL parameters without defaults must come before ANY parameters with defaults
+    first_param_has_default = method_params[0].client_default_value is not None
+    second_param_has_default = method_params[1].client_default_value is not None if len(method_params) > 1 else False
+    
+    print(f"\nFirst parameter has default: {first_param_has_default}")
+    print(f"Second parameter has default: {second_param_has_default}")
+    
+    # The problem occurs when:
+    # 1. First parameter has a default value, AND
+    # 2. Second parameter doesn't have a default value
+    # This violates Python syntax: def func(param_with_default="val", param_without_default):
+    if first_param_has_default and not second_param_has_default:
+        print("❌ PROBLEM: Generated signature violates Python syntax!")
+        print("   A parameter with default comes before a parameter without default.")
+        print("   This would generate invalid Python like:")
+        print("   def func(required_with_default='default_value', required_without_default):")
+        return False
+    else:
+        print("✅ OK: Parameter ordering respects Python syntax")
+        return True
+
+
+def test_correct_case():
+    """Test the correct case: required parameter without default followed by required parameter with default."""
+    
+    print("\n=== Testing the correct case ===")
+    
+    # A required parameter WITHOUT a default value  
+    required_without_default = get_parameter(
+        name="required_without_default", 
+        required=True
+    )
+    
+    # A required parameter WITH a default value
+    required_with_default = get_parameter(
+        name="required_with_default",
+        required=True,
+        default_value="default_value"
+    )
+    
+    # Put them in the correct order
+    parameter_list = [required_without_default, required_with_default]
+    
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Parameters in input order:")
+    for i, param in enumerate(parameter_list):
+        has_default = param.client_default_value is not None
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, has_default={has_default})")
+    
+    print("\nParameters in method signature order:")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        has_default = param.client_default_value is not None
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, has_default={has_default})")
+        
+    # Check if the ordering violates Python syntax rules
+    first_param_has_default = method_params[0].client_default_value is not None
+    second_param_has_default = method_params[1].client_default_value is not None if len(method_params) > 1 else False
+    
+    print(f"\nFirst parameter has default: {first_param_has_default}")
+    print(f"Second parameter has default: {second_param_has_default}")
+    
+    # The correct case should have first parameter without default, second with default
+    if not first_param_has_default and second_param_has_default:
+        print("✅ OK: Correct parameter ordering")
+        return True
+    else:
+        print("❌ Unexpected ordering")
+        return False
+
+
+if __name__ == "__main__":
+    print("Reproducing the default value parameter ordering issue...")
+    
+    # Test the problematic case
+    problem_result = test_problematic_case()
+    
+    # Test what should be the correct case  
+    correct_result = test_correct_case()
+    
+    print(f"\n=== Summary ===")
+    print(f"Problematic case passes: {problem_result}")
+    print(f"Correct case passes: {correct_result}")
+    
+    if not problem_result:
+        print("\n❌ Issue reproduced! The parameter ordering logic needs to be fixed.")
+        sys.exit(1)
+    else:
+        print("\n✅ No issue found - parameter ordering works correctly.")
+        sys.exit(0)

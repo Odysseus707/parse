@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""
+Simulate the exact scenario from the Spark UDF issue.
+"""
+
+import pickle
+from faker import Faker
+
+
+# Simulate the OperatorConfig class from presidio
+class OperatorConfig:
+    def __init__(self, operator_type, params):
+        self.operator_type = operator_type
+        self.params = params
+
+
+def anon_suffix(func):
+    """Simulate the anon_suffix function"""
+    if callable(func):
+        return func
+    return lambda: func
+
+
+def cap_num_generate(x):
+    """Simulate the cap_num_generate function"""
+    return "CAP_NUM"
+
+
+def anonymize_series(text):
+    """Simulate the anonymize_series function that would be converted to UDF"""
+    # This would normally do some text processing
+    return f"anonymized: {text}"
+
+
+def test_exact_issue_scenario():
+    """Test the exact scenario described in the issue"""
+    print("Testing exact issue scenario...")
+    
+    # Step 1: Initialize fake with multiple locales
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    print("✓ Initialized Faker with multiple locales")
+    
+    # Step 2: Initialize fake operators (simulating presidio usage)
+    fake_operators = {
+        "PERSON": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.name)()}),
+        "MY_NAME_IS": OperatorConfig("custom", {"lambda": lambda x: "name is " + anon_suffix(fake.name)()}),
+        "PHONE_NUMBER": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.phone_number)()}),
+        "EMAIL_ADDRESS": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.email)()}),
+        "LOCATION": OperatorConfig("replace", {"new_value": "USA"}),
+        "CAP_NUM_SEQ": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(cap_num_generate)(x)}),
+        "URL": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.url)()})
+    }
+    print("✓ Initialized fake operators")
+    
+    # Step 3: Test that the functions work
+    for key, op_config in fake_operators.items():
+        if op_config.operator_type == "custom" and "lambda" in op_config.params:
+            try:
+                result = op_config.params["lambda"]("test")
+                print(f"✓ Operator {key} works: {result[:50]}{'...' if len(result) > 50 else ''}")
+            except Exception as e:
+                print(f"✗ Operator {key} failed: {e}")
+                return False
+    
+    # Step 4: Simulate conversion to UDF by pickling
+    print("\nSimulating UDF conversion via pickling...")
+    try:
+        # This is what would happen when Spark distributes the UDF to workers
+        pickled_udf_func = pickle.dumps(anonymize_series)
+        unpickled_udf_func = pickle.loads(pickled_udf_func)
+        
+        # Also pickle the Faker instance that's captured in the closures
+        pickled_fake = pickle.dumps(fake)
+        unpickled_fake = pickle.loads(pickled_fake)
+        print("✓ Pickling/Unpickling successful")
+        
+        # Test that the unpickled fake still works
+        test_result = unpickled_udf_func("test text")
+        print(f"✓ Unpickled UDF function works: {test_result}")
+        
+        # Test that operators still work with unpickled fake
+        test_operator = OperatorConfig("custom", {"lambda": lambda x: anon_suffix(unpickled_fake.name)()})
+        operator_result = test_operator.params["lambda"]("test")
+        print(f"✓ Operators work with unpickled Faker: {operator_result}")
+        
+    except Exception as e:
+        print(f"✗ Pickling failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    # Step 5: Test the unique functionality still works
+    print("\nTesting unique functionality after pickling...")
+    try:
+        # Generate some unique values
+        unique_names = [fake.unique.name() for _ in range(5)]
+        unique_emails = [fake.unique.email() for _ in range(5)]
+        
+        # Pickle and unpickle again
+        pickled_fake2 = pickle.dumps(fake)
+        unpickled_fake2 = pickle.loads(pickled_fake2)
+        
+        # Generate more unique values to ensure no duplicates
+        more_unique_names = [unpickled_fake2.unique.name() for _ in range(5)]
+        more_unique_emails = [unpickled_fake2.unique.email() for _ in range(5)]
+        
+        # Check uniqueness across the board
+        all_names = unique_names + more_unique_names
+        all_emails = unique_emails + more_unique_emails
+        
+        assert len(all_names) == len(set(all_names)), "Name uniqueness violated"
+        assert len(all_emails) == len(set(all_emails)), "Email uniqueness violated"
+        
+        print("✓ Unique functionality preserved correctly")
+        
+    except Exception as e:
+        print(f"✗ Unique functionality test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    print("Simulating Spark UDF RecursionError issue scenario")
+    print("=" * 60)
+    
+    success = test_exact_issue_scenario()
+    
+    if success:
+        print("\n🎉 SUCCESS: Issue has been resolved!")
+        print("The RecursionError with Spark UDF should no longer occur.")
+    else:
+        print("\n❌ FAILURE: Issue still exists!")

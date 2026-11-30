@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix works correctly.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+from borgstore.backends.errors import ObjectNotFound
+
+
+def test_directory_creation_on_demand():
+    """Test that directories are created on-demand when needed."""
+    print("=== Testing Directory Creation On-Demand ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Create store with nesting levels
+        levels = {"test": [2]}  # 2 levels of nesting
+        
+        # Create backend WITHOUT pre-creating directories
+        backend = PosixFS(str(store_path))
+        backend.precreate_dirs = False  # This should now work with our fix
+        store = Store(backend=backend, levels=levels)
+        
+        print(f"Store path: {store_path}")
+        
+        # Store creation should be fast
+        start_time = time.time()
+        store.create()
+        creation_time = time.time() - start_time
+        print(f"Store creation time: {creation_time:.4f} seconds")
+        
+        # Initially no directories should exist
+        test_ns_path = store_path / "test"
+        initial_dirs = len(list(test_ns_path.glob("*"))) if test_ns_path.exists() else 0
+        print(f"Initial directories: {initial_dirs}")
+        
+        # Store some data - directories should be created automatically
+        with store:
+            # Store first item
+            key1 = "test/00000001"
+            value1 = b"first_value"
+            start_time = time.time()
+            store.store(key1, value1)
+            first_store_time = time.time() - start_time
+            print(f"First store time: {first_store_time:.4f} seconds")
+            
+            # Verify first item was stored correctly
+            assert store.load(key1) == value1
+            print("First item stored and retrieved correctly")
+            
+            # Store second item (different directory path)
+            key2 = "test/00000002" 
+            value2 = b"second_value"
+            start_time = time.time()
+            store.store(key2, value2)
+            second_store_time = time.time() - start_time
+            print(f"Second store time: {second_store_time:.4f} seconds")
+            
+            # Verify second item was stored correctly
+            assert store.load(key2) == value2
+            print("Second item stored and retrieved correctly")
+            
+            # Move operation should also work
+            key3 = "test/00000003"
+            value3 = b"third_value"
+            store.store(key3, value3)
+            
+            # Move key3 to key4 (this will test move with directory creation)
+            key4 = "test/00000004"
+            store.move(key3, key4)
+            
+            # Verify move worked
+            try:
+                store.load(key3)  # Should fail
+                assert False, "key3 should not exist after move"
+            except:
+                pass  # Expected
+            
+            assert store.load(key4) == value3
+            print("Move operation worked correctly")
+        
+        # Check that directories were created
+        if test_ns_path.exists():
+            dirs = list(test_ns_path.glob("*"))
+            print(f"Directories after operations: {len(dirs)}")
+            
+            # Should have created directories for the stored items
+            # Each key should create its own path structure
+            assert len(dirs) >= 1  # At least one top-level directory should exist
+
+
+def test_error_handling():
+    """Test that error handling works correctly."""
+    print("\n=== Testing Error Handling ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Create store with nesting levels
+        levels = {"test": [2]}
+        
+        backend = PosixFS(str(store_path))
+        backend.precreate_dirs = False
+        store = Store(backend=backend, levels=levels)
+        
+        store.create()
+        
+        with store:
+            # Try to load non-existent item
+            try:
+                store.load("test/nonexistent")
+                assert False, "Should have raised ObjectNotFound"
+            except ObjectNotFound:
+                print("ObjectNotFound correctly raised for non-existent item")
+            
+            # Try to move non-existent item
+            try:
+                store.move("test/nonexistent", "test/newname")
+                assert False, "Should have raised ObjectNotFound"
+            except ObjectNotFound:
+                print("ObjectNotFound correctly raised for move of non-existent item")
+
+
+def main():
+    """Main test function."""
+    print("Testing BorgStore Fix for Nesting Directory Issue")
+    print("=" * 55)
+    
+    test_directory_creation_on_demand()
+    test_error_handling()
+    
+    print("\n✅ All tests passed! The fix is working correctly.")
+
+
+if __name__ == "__main__":
+    main()

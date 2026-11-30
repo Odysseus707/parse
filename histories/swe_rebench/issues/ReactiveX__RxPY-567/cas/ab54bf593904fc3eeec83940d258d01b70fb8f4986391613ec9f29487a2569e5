@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Comprehensive test to validate the AsyncIOThreadSafeScheduler fix"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_basic_functionality():
+    """Test that basic scheduling still works"""
+    print("Testing basic functionality...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    result = []
+    
+    def action(_, state):
+        result.append(state)
+        
+    def run_test():
+        scheduler.schedule(action, state="test1")
+        scheduler.schedule_relative(0.01, action, state="test2")
+        loop.call_later(0.1, loop.stop)
+        
+    threading.Thread(target=run_test).start()
+    loop.run_forever()
+    
+    assert "test1" in result
+    assert "test2" in result
+    print("✓ Basic functionality works")
+
+def test_cancellation():
+    """Test that cancellation still works"""
+    print("Testing cancellation...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    result = []
+    
+    def action(_, state):
+        result.append(state)
+        
+    def run_test():
+        disposable = scheduler.schedule_relative(0.1, action, state="should_not_run")
+        disposable.dispose()  # Cancel immediately
+        loop.call_later(0.2, loop.stop)
+        
+    threading.Thread(target=run_test).start()
+    loop.run_forever()
+    
+    assert "should_not_run" not in result
+    print("✓ Cancellation works")
+
+def test_no_deadlock_scenario():
+    """Test the specific deadlock scenario from the issue"""
+    print("Testing no deadlock scenario...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    src = Subject()
+    messages = []
+    
+    def observer(msg):
+        messages.append(msg)
+        if len(messages) < 5:  # Limit recursion
+            src.on_next(msg + "0")
+    
+    # This is the exact scenario that caused deadlock
+    obs = src.pipe(
+        ops.delay(0.01, scheduler=scheduler), 
+        ops.delay(0.01, scheduler=scheduler)
+    )
+    obs.subscribe(observer)
+    
+    def run_test():
+        src.on_next("start")
+        loop.call_later(1.0, loop.stop)
+    
+    run_test()
+    loop.run_forever()
+    
+    # Should have processed multiple messages without hanging
+    assert len(messages) >= 1
+    print(f"✓ No deadlock - processed {len(messages)} messages")
+
+def test_cross_thread_scheduling():
+    """Test that cross-thread scheduling still works"""
+    print("Testing cross-thread scheduling...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    result = []
+    
+    def action(_, state):
+        result.append(f"thread_{state}")
+    
+    def schedule_from_thread():
+        scheduler.schedule(action, state="1")
+        scheduler.schedule_relative(0.01, action, state="2")
+        time.sleep(0.05)  # Let the events process
+        loop.call_soon_threadsafe(loop.stop)
+    
+    def run_loop_in_background():
+        loop.run_forever()
+    
+    # Start event loop in background
+    loop_thread = threading.Thread(target=run_loop_in_background)
+    loop_thread.start()
+    
+    # Schedule from another thread
+    schedule_thread = threading.Thread(target=schedule_from_thread)
+    schedule_thread.start()
+    
+    schedule_thread.join()
+    loop_thread.join()
+    
+    assert "thread_1" in result
+    assert "thread_2" in result
+    print("✓ Cross-thread scheduling works")
+
+if __name__ == "__main__":
+    print("Running comprehensive tests for AsyncIOThreadSafeScheduler fix...\n")
+    
+    try:
+        test_basic_functionality()
+        test_cancellation() 
+        test_no_deadlock_scenario()
+        test_cross_thread_scheduling()
+        
+        print("\n🎉 All tests passed! The fix works correctly.")
+        
+    except Exception as e:
+        print(f"\n❌ Test failed: {e}")
+        raise

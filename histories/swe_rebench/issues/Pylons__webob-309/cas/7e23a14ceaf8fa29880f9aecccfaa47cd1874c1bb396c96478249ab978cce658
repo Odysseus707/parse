@@ -1,0 +1,126 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the multipart field names None issue by directly testing the PY2 decode path.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Transcoder
+
+def test_decode_function():
+    """Test the decode function directly with None."""
+    
+    # Test the PY2 decode function
+    def decode_py2(b):
+        return b.decode('latin1', 'strict')
+    
+    print("Testing decode function with None...")
+    try:
+        result = decode_py2(None)
+        print(f"Unexpected success: {result}")
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"REPRODUCED ERROR: {e}")
+            return True
+        else:
+            print(f"DIFFERENT ERROR: {e}")
+            raise
+    except Exception as e:
+        print(f"OTHER ERROR: {e}")
+        raise
+    return False
+
+def test_transcode_fs_manual_patch():
+    """Test by manually patching the decode function to force the error."""
+    
+    # Create a multipart body with a field that has no name
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    fp = BytesIO(body)
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+
+    # Create FieldStorage directly
+    fs = cgi.FieldStorage(fp=fp, environ=environ, keep_blank_values=True)
+    
+    print('FieldStorage created successfully')
+    print('Number of fields:', len(fs.list))
+    for i, field in enumerate(fs.list):
+        print(f'Field {i}: name={field.name}, value={repr(field.value)}')
+    
+    # Manually patch the transcode_fs method to force the PY2 behavior
+    original_transcode_fs = Transcoder.transcode_fs
+    
+    def patched_transcode_fs(self, fs, content_type):
+        # Force PY2 behavior regardless of actual Python version
+        def decode(b):
+            if b is None:
+                # This will cause the AttributeError
+                return b.decode(self.charset, self.errors)
+            return b.decode(self.charset, self.errors)
+        
+        data = []
+        for field in fs.list or ():
+            print(f"Processing field: name={field.name}, value={repr(field.value)}")
+            field.name = decode(field.name)  # This should fail
+            if field.filename:
+                field.filename = decode(field.filename)
+                data.append((field.name, field))
+            else:
+                data.append((field.name, decode(field.value)))
+        
+        # We won't reach here due to the error above
+        from webob.request import _encode_multipart
+        import io
+        content_type, fout = _encode_multipart(
+            data,
+            content_type,
+            fout=io.BytesIO()
+        )
+        return fout
+    
+    # Apply patch
+    Transcoder.transcode_fs = patched_transcode_fs
+    
+    try:
+        t = Transcoder('latin1')
+        content_type = 'multipart/form-data; boundary=FOO'
+        
+        print("\nCalling patched transcode_fs...")
+        fout = t.transcode_fs(fs, content_type)
+        print("Unexpected success!")
+        return False
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"REPRODUCED ERROR: {e}")
+            return True
+        else:
+            print(f"DIFFERENT ATTRIBUTE ERROR: {e}")
+            raise
+    except Exception as e:
+        print(f"OTHER ERROR: {e}")
+        raise
+    finally:
+        # Restore original method
+        Transcoder.transcode_fs = original_transcode_fs
+
+if __name__ == '__main__':
+    print("=== Testing decode function directly ===")
+    error1 = test_decode_function()
+    
+    print("\n=== Testing patched transcode_fs ===")
+    error2 = test_transcode_fs_manual_patch()
+    
+    if error1 or error2:
+        print("\nIssue reproduced!")
+        exit(1)
+    else:
+        print("\nIssue not reproduced.")
+        exit(0)

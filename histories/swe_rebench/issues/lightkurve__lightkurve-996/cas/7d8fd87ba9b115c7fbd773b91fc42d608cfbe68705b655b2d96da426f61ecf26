@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Better test script that actually creates the incompatible column types
+"""
+
+import numpy as np
+from astropy.table import Table, QTable
+from astropy.units import Quantity
+import astropy.units as u
+
+# Import lightkurve modules
+from lightkurve.lightcurve import LightCurve, QColumn
+from lightkurve.collections import LightCurveCollection
+from astropy.table import vstack
+
+def create_truly_incompatible_light_curves():
+    """Force creation of light curves with truly incompatible column types"""
+    
+    print("=== Creating truly incompatible light curves ===")
+    
+    # Method 1: Create a light curve that preserves actual Quantity (QTable behavior)
+    # Manually construct to force the issue
+    qt = QTable()
+    qt['time'] = np.arange(0, 3)
+    qt['flux'] = Quantity([1.0, 1.1, 0.9], unit=u.dimensionless_unscaled)
+    qt['flux_err'] = Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    
+    # This should preserve Quantity types
+    lc1 = LightCurve(time=qt['time'], flux=qt['flux'], flux_err=qt['flux_err'])
+    print("LC1 flux type:", type(lc1['flux']))
+    print("LC1 is QTable-based:", isinstance(lc1, QTable))
+    
+    # Method 2: Create a light curve with forced QColumn columns
+    reg_table = Table()
+    reg_table['time'] = np.arange(3, 6)
+    # Force creation of QColumn directly
+    reg_table.add_column(QColumn([0.95, 1.05, 1.0], unit=u.dimensionless_unscaled, name='flux'))
+    reg_table.add_column(QColumn([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled, name='flux_err'))
+    
+    lc2 = LightCurve(time=reg_table['time'], flux=reg_table['flux'], flux_err=reg_table['flux_err'])
+    print("LC2 flux type:", type(lc2['flux']))
+    print("LC2 is QTable-based:", isinstance(lc2, QTable))
+    
+    return lc1, lc2
+
+def test_with_manual_tables():
+    """Test with manually created incompatible tables to verify the core issue"""
+    
+    print("\n=== Testing core issue with manual tables ===")
+    
+    # Create the exact problematic scenario
+    t1 = QTable()  # QTable preserves Quantity
+    t1['flux'] = Quantity([1, 2, 3], u.dimensionless_unscaled)
+    
+    t2 = Table()   # Regular Table converts Quantity to Column  
+    t2['flux'] = QColumn([4, 5, 6], unit=u.dimensionless_unscaled)
+    
+    print("Table 1 flux type:", type(t1['flux']))
+    print("Table 2 flux type:", type(t2['flux']))
+    
+    # Test direct vstack
+    try:
+        result = vstack([t1, t2], join_type='inner')
+        print("Direct vstack succeeded unexpectedly")
+        return False, None, None
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print("SUCCESS: Core issue reproduced")
+            print(f"Error: {e}")
+            return True, t1, t2
+        else:
+            print(f"Different error: {e}")
+            return False, None, None
+
+def test_fix_with_core_issue():
+    """Test that our fix resolves the core issue"""
+    
+    print("\n=== Testing fix with core issue ===")
+    
+    # First reproduce the core issue
+    issue_exists, t1, t2 = test_with_manual_tables()
+    if not issue_exists:
+        print("Cannot test fix - core issue not reproduced")
+        return False
+    
+    # Convert to light curves
+    lc1 = LightCurve(time=t1['time'], flux=t1['flux'], flux_err=Quantity([0.01]*3, unit=u.dimensionless_unscaled))
+    lc2 = LightCurve(time=t2['time'] if 'time' in t2.colnames else np.arange(3, 6), 
+                     flux=t2['flux'], 
+                     flux_err=QColumn([0.01]*3, unit=u.dimensionless_unscaled))
+    
+    # Test stitching
+    try:
+        lcc = LightCurveCollection([lc1, lc2])
+        stitched = lcc.stitch()
+        print("SUCCESS: Fix resolves the core issue!")
+        print(f"Stitched result has {len(stitched.flux)} points")
+        return True
+    except Exception as e:
+        print(f"FAILED: Fix doesn't work: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_existing_collection_test():
+    """Run the existing test from the test suite"""
+    
+    print("\n=== Running existing collection test ===")
+    
+    lc = LightCurve(time=np.arange(1, 5), flux=np.ones(4))
+    lc2 = LightCurve(time=np.arange(5, 16), flux=np.ones(11))
+    lcc = LightCurveCollection([lc, lc2])
+    
+    try:
+        lc_stitched = lcc.stitch()
+        print("SUCCESS: Existing test passes")
+        print(f"Stitched light curve has {len(lc_stitched.flux)} points")
+        return True
+    except Exception as e:
+        print(f"FAILED: Existing test broken: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Comprehensive testing of the fix")
+    print("=" * 60)
+    
+    # Test the core issue and fix
+    core_test_passed = test_fix_with_core_issue()
+    
+    # Test existing functionality
+    existing_test_passed = test_existing_collection_test()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Core issue fix: {'PASS' if core_test_passed else 'FAIL'}")
+    print(f"Existing tests: {'PASS' if existing_test_passed else 'FAIL'}")
+    
+    if core_test_passed and existing_test_passed:
+        print("\n✅ ALL TESTS PASSED - Fix is working correctly!")
+    else:
+        print("\n❌ SOME TESTS FAILED")

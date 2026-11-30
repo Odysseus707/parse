@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for TIFF seeking bug.
+Issue: Reading multi-image TIFF gets wrong frame after seeking backwards
+"""
+
+from PIL import Image
+import tempfile
+import os
+
+
+def create_test_tiff():
+    """Create a 3-frame TIFF with each frame having pixel values matching frame number"""
+    # Create three images with different colors representing frame numbers
+    # Frame 0: black (0, 0, 0)
+    # Frame 1: gray (1, 1, 1) - very dark but distinguishable  
+    # Frame 2: light gray (2, 2, 2) - even lighter
+    
+    frames = []
+    for i in range(3):
+        # Create a small image with pixel values matching frame number
+        img = Image.new('RGB', (10, 10), (i, i, i))
+        frames.append(img)
+    
+    # Save as multipage TIFF
+    temp_file = tempfile.NamedTemporaryFile(suffix='.tiff', delete=False)
+    temp_file.close()
+    
+    frames[0].save(temp_file.name, save_all=True, append_images=frames[1:])
+    return temp_file.name
+
+
+def test_seeking_bug():
+    """Test the specific seeking sequence that triggers the bug: 0, 1, 0, 2"""
+    tiff_path = create_test_tiff()
+    
+    try:
+        # Open the TIFF
+        im = Image.open(tiff_path)
+        print(f"Created TIFF with {im.n_frames} frames")
+        
+        # Test the sequence: 0 -> 1 -> 0 -> 2
+        sequences = [0, 1, 0, 2]
+        expected_values = [0, 1, 0, 2]  # Expected pixel values
+        
+        for i, frame_num in enumerate(sequences):
+            print(f"\nStep {i+1}: Seeking to frame {frame_num}")
+            im.seek(frame_num)
+            
+            # Get pixel value at (0,0)
+            pixel_value = im.convert('RGB').getpixel((0, 0))
+            r, g, b = pixel_value
+            print(f"  Current frame: {im.tell()}")
+            print(f"  Pixel at (0,0): R={r}, G={g}, B={b}")
+            
+            # Check if we're on the right frame
+            if r == expected_values[i] and g == expected_values[i] and b == expected_values[i]:
+                print(f"  ✓ Correct: Got expected value {expected_values[i]}")
+            else:
+                print(f"  ✗ Error: Expected {expected_values[i]}, got ({r}, {g}, {b})")
+                
+        # Final verification
+        final_frame = im.tell()
+        final_pixel = im.convert('RGB').getpixel((0, 0))
+        print(f"\nFinal state:")
+        print(f"  Should be on frame 2 with pixel value 2")
+        print(f"  Actually on frame {final_frame} with pixel value {final_pixel[0]}")
+        
+        if final_frame == 2 and final_pixel[0] == 2:
+            print("  ✓ Test PASSED")
+            return True
+        else:
+            print("  ✗ Test FAILED - This demonstrates the bug!")
+            return False
+            
+    finally:
+        # Clean up
+        os.unlink(tiff_path)
+
+
+def debug_seek_info():
+    """Debug version that shows internal seek information"""
+    tiff_path = create_test_tiff()
+    
+    try:
+        im = Image.open(tiff_path)
+        print("Initial state:")
+        print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+        print(f"  __next: {getattr(im, '_TiffImageFile__next', 'N/A')}")
+        
+        # Sequence: 0 -> 1 -> 0 -> 2
+        for frame_num in [0, 1, 0, 2]:
+            print(f"\nSeeking to frame {frame_num}:")
+            im.seek(frame_num)
+            print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+            print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+            print(f"  __next: {getattr(im, '_TiffImageFile__next', 'N/A')}")
+            pixel = im.convert('RGB').getpixel((0, 0))
+            print(f"  Pixel value: {pixel[0]}")
+            
+    finally:
+        os.unlink(tiff_path)
+
+
+if __name__ == "__main__":
+    print("=== TIFF Seeking Bug Reproduction ===")
+    print("\n1. Testing the reported bug sequence...")
+    success = test_seeking_bug()
+    
+    print("\n" + "="*50)
+    print("\n2. Debug information:")
+    debug_seek_info()
+    
+    if not success:
+        print("\n*** BUG REPRODUCED SUCCESSFULLY ***")
+        exit(1)
+    else:
+        print("\n*** NO BUG FOUND ***")
+        exit(0)

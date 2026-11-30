@@ -1,0 +1,118 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility factory permission issue.
+
+This script demonstrates that utilities registered with a factory and permission
+do not properly wrap the factory with protectedFactory, unlike adapters and subscribers.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+
+def _makeConfigContext():
+    """Mock configuration context like in tests."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_utility_factory_with_permission():
+    """Test that demonstrates the issue with utility factory + permission."""
+    print("Testing utility with factory and permission...")
+    
+    class IFoo(Interface):
+        pass
+    
+    @implementer(IFoo)
+    class Foo(object):
+        def __init__(self):
+            pass
+    
+    # Register utility with factory and permission
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+    
+    # Check what factory was registered
+    action = cfg_ctx._actions[0][1]  # First action
+    registered_factory = action['kw']['factory']  # Factory is passed in kw
+    
+    print(f"Registered factory: {registered_factory}")
+    print(f"Is it wrapped with protectedFactory? {registered_factory is Foo}")
+    
+    # The issue: registered_factory should be a protected factory, not the raw Foo class
+    # With the bug: registered_factory == Foo (raw class)  
+    # Without the bug: registered_factory should be a protected factory wrapper
+    
+    if registered_factory is Foo:
+        print("❌ BUG CONFIRMED: Factory is not wrapped with protectedFactory")
+        return False
+    else:
+        print("✅ FIXED: Factory is properly wrapped with protectedFactory") 
+        return True
+
+
+def test_adapter_factory_with_permission():
+    """Test that shows adapter factory + permission works correctly (reference)."""
+    print("\nTesting adapter with factory and permission (should work)...")
+    
+    from zope.component.zcml import adapter
+    
+    class IFoo(Interface):
+        pass
+    
+    class IBar(Interface):
+        pass    
+    
+    @implementer(IFoo)
+    class Foo(object):
+        def __init__(self, context):
+            pass
+    
+    # Register adapter with factory and permission
+    cfg_ctx = _makeConfigContext()
+    adapter(cfg_ctx, [Foo], IFoo, [IBar], permission='testing')
+    
+    # Check what factory was registered
+    action = cfg_ctx._actions[0][1]  # First action
+    registered_factory = action['args'][1]  # Factory is in args[1]
+    
+    print(f"Registered adapter factory: {registered_factory}")
+    print(f"Factory's original factory attr: {getattr(registered_factory, 'factory', 'NO FACTORY ATTR')}")
+    
+    # Adapter correctly wraps the factory
+    if hasattr(registered_factory, 'factory'):
+        print("✅ Adapter correctly wraps factory with protectedFactory")
+        return True
+    else:
+        print("❌ Adapter failed to wrap factory")
+        return False
+
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("REPRODUCING UTILITY FACTORY PERMISSION ISSUE")
+    print("=" * 60)
+    
+    utility_ok = test_utility_factory_with_permission()
+    adapter_ok = test_adapter_factory_with_permission()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Utility factory wrapping: {'✅ OK' if utility_ok else '❌ BROKEN'}")
+    print(f"Adapter factory wrapping: {'✅ OK' if adapter_ok else '❌ BROKEN'}")
+    
+    if not utility_ok and adapter_ok:
+        print("\n🐛 ISSUE CONFIRMED: Utility factory not wrapped, but adapter factory is!")
+        exit(1)
+    elif utility_ok and adapter_ok:
+        print("\n✅ ISSUE FIXED: Both utility and adapter factories properly wrapped!")
+        exit(0)
+    else:
+        print("\n❓ UNEXPECTED STATE")
+        exit(2)

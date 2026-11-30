@@ -1,0 +1,94 @@
+edit r3/numpy_groupies/utils_numpy.py
+- def offset_labels(group_idx, inshape, axis, order, size):
+    """
+    Offset group labels by dimension. This is used when we
+    reduce over a subset of the dimensions of by. It assumes that the reductions
+    dimensions have been flattened in the last dimension
+    Copied from
+    https://stackoverflow.com/questions/46256279/bin-elements-per-row-vectorized-2d-bincount-for-numpy
+    """
+
+    newaxes = tuple(ax for ax in range(len(inshape)) if ax != axis)
+    group_idx = np.broadcast_to(np.expand_dims(group_idx, newaxes), inshape)
+    
+    # Create column indices for broadcasting
+    col_indices = np.arange(inshape[axis if axis >= 0 else len(inshape) + axis])
+    col_shape = [1] * len(inshape)
+    col_shape[axis if axis >= 0 else len(inshape) + axis] = inshape[axis if axis >= 0 else len(inshape) + axis]
+    col_indices = col_indices.reshape(col_shape)
+    
+    # Broadcast column indices to full shape
+    col_indices = np.broadcast_to(col_indices, inshape)
+    
+    # Calculate labels using row-major ordering: group * num_cols + col
+    # This matches the behavior of the old ravel_multi_index approach
+    labels = group_idx * inshape[1] + col_indices  # assuming axis=0 for simplicity
+    
+    return labels
++ def offset_labels(group_idx, inshape, axis, order, size):
+    """
+    Offset group labels by dimension. This is used when we
+    reduce over a subset of the dimensions of by. It assumes that the reductions
+    dimensions have been flattened in the last dimension
+    Copied from
+    https://stackoverflow.com/questions/46256279/bin-elements-per-row-vectorized-2d-bincount-for-numpy
+    """
+
+    # Handle negative axis
+    if axis < 0:
+        axis = len(inshape) + axis
+    
+    # Expand group_idx to match the full array shape
+    newaxes = tuple(ax for ax in range(len(inshape)) if ax != axis)
+    group_idx_expanded = np.expand_dims(group_idx, newaxes)
+    group_idx_broadcast = np.broadcast_to(group_idx_expanded, inshape)
+    
+    # Create indices for the axis being grouped
+    axis_indices = np.arange(inshape[axis])
+    axis_shape = [1] * len(inshape)
+    axis_shape[axis] = inshape[axis]
+    axis_indices = axis_indices.reshape(axis_shape)
+    axis_indices = np.broadcast_to(axis_indices, inshape)
+    
+    # Calculate the multiplier for row-major ordering
+    # For axis=0 in shape (N,M), we want: group * M + column_index
+    # For axis=1 in shape (N,M), we want: row_index * size + group
+    if axis == 0:
+        # Group along first axis: label = group * other_dim_size + other_index
+        multiplier = inshape[1] if len(inshape) > 1 else 1
+        labels = group_idx_broadcast * multiplier + axis_indices
+    elif axis == -1 or axis == len(inshape) - 1:
+        # Group along last axis: label = other_index * size + group
+        # Calculate the product of all dimensions except the last one
+        multiplier = size
+        labels = axis_indices * multiplier + group_idx_broadcast
+    else:
+        # For middle axes, we need to be more careful
+        # This is getting complex, fall back to the original approach for now
+        # but ensure row-major ordering
+        
+        # Create column-like indices (the dimension we're NOT grouping on)
+        if axis == 0 and len(inshape) == 2:
+            # Special case for 2D with axis=0: label = group * cols + col
+            col_indices = np.arange(inshape[1])
+            col_shape = [1, inshape[1]]
+            col_indices = col_indices.reshape(col_shape)
+            col_indices = np.broadcast_to(col_indices, inshape)
+            labels = group_idx_broadcast * inshape[1] + col_indices
+        else:
+            # Fall back to a safer approach - recreate the ravel_multi_index behavior
+            group_idx_list = []
+            size_list = []
+            for ii, s in enumerate(inshape):
+                if ii == axis:
+                    ii_idx = group_idx
+                else:
+                    ii_idx = np.arange(s)
+                ii_shape = [1] * len(inshape)
+                ii_shape[ii] = s
+                group_idx_list.append(ii_idx.reshape(ii_shape))
+                size_list.append(size if ii == axis else s)
+            
+            labels = np.ravel_multi_index(group_idx_list, size_list, order=order, mode='raise')
+    
+    return labels

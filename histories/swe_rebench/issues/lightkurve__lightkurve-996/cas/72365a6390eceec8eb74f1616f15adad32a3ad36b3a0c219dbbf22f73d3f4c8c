@@ -1,0 +1,158 @@
+#!/usr/bin/env python
+"""
+Better script to reproduce the ValueError: unmergeable object classes ['Quantity', 'QColumn'] issue.
+"""
+
+import warnings
+import traceback
+from astropy.table import Table, Column
+from astropy.units import Quantity
+import numpy as np
+from lightkurve.lightcurve import QColumn
+
+# Suppress warnings for cleaner output
+warnings.filterwarnings('ignore')
+
+def create_mixed_column_tables():
+    """Create tables with mixed column types that will cause the stacking error."""
+    
+    print("Creating tables with mixed column types...")
+    
+    # Table 1: Has Quantity objects in flux column
+    table1 = Table()
+    table1['time'] = QColumn([1, 2, 3])  # QColumn 
+    table1['flux'] = Quantity([1.0, 2.0, 3.0], 'electron/s')  # Quantity
+    table1['flux_err'] = Quantity([0.1, 0.1, 0.1], 'electron/s')  # Quantity
+    
+    # Table 2: Has QColumn objects in flux column  
+    table2 = Table()
+    table2['time'] = QColumn([4, 5, 6])  # QColumn
+    table2['flux'] = QColumn([4.0, 5.0, 6.0])  # QColumn (this causes the issue!)
+    table2['flux_err'] = QColumn([0.2, 0.2, 0.2])  # QColumn
+    
+    print("Table 1 column types:")
+    for colname in table1.colnames:
+        print(f"  {colname}: {type(table1[colname]).__name__}")
+        
+    print("Table 2 column types:")  
+    for colname in table2.colnames:
+        print(f"  {colname}: {type(table2[colname]).__name__}")
+        
+    return table1, table2
+
+def test_vstack_error():
+    """Test the vstack error that causes the issue."""
+    
+    print("\n=== Testing vstack Error ===")
+    
+    table1, table2 = create_mixed_column_tables()
+    
+    # Try to stack them - this should trigger the error
+    try:
+        from astropy.table import vstack
+        print("\nAttempting to vertically stack tables...")
+        result = vstack([table1, table2], join_type="inner", metadata_conflicts="silent")
+        print("SUCCESS: Stacking worked!")
+        return True
+    except Exception as e:
+        print(f"ERROR: {e}")
+        # Don't print full traceback for cleaner output
+        return False
+
+def test_get_out_class_directly():
+    """Test the _get_out_class function directly to show the root cause."""
+    
+    print("\n=== Testing _get_out_class Directly ===")
+    
+    # This is the exact test that fails
+    flux1 = Quantity([1.0, 2.0, 3.0], 'electron/s')  # Quantity
+    flux2 = QColumn([4.0, 5.0, 6.0])  # QColumn
+    
+    print(f"Object 1: {type(flux1).__name__}")  
+    print(f"Object 2: {type(flux2).__name__}")
+    
+    from astropy.table.operations import _get_out_class
+    
+    try:
+        result_class = _get_out_class([flux1, flux2])
+        print(f"SUCCESS: Compatible classes -> {result_class}")
+        return True
+    except Exception as e:
+        print(f"ERROR: {e}")
+        return False
+
+def simulate_real_world_scenario():
+    """Simulate how this might happen in the real world with light curves."""
+    
+    print("\n=== Simulating Real World Scenario ===")
+    
+    # In real lightkurve usage, this could happen when:
+    # 1. Some light curves are created/processed differently, leading to different column types
+    # 2. Legacy light curves vs new light curves have different internal representations
+    
+    # Let's simulate this by manually creating the problematic scenario
+    
+    try:
+        # Import lightkurve
+        import lightkurve as lk
+        from lightkurve.lightcurve import TessLightCurve
+        from astropy.time import Time
+        from astropy.units import Quantity
+        import numpy as np
+        
+        # Create first light curve (normal case)
+        time1 = Time([1, 2, 3], format='btjd')
+        lc1 = TessLightCurve(
+            time=time1,
+            flux=Quantity([1.0, 1.1, 1.2], 'electron/s'),
+            flux_err=Quantity([0.01, 0.01, 0.01], 'electron/s')
+        )
+        
+        # Create second light curve, but manually mess with column types to create the issue
+        time2 = Time([4, 5, 6], format='btjd')
+        lc2 = TessLightCurve(
+            time=time2, 
+            flux=Quantity([1.3, 1.4, 1.5], 'electron/s'),
+            flux_err=Quantity([0.02, 0.02, 0.02], 'electron/s')
+        )
+        
+        # Now manually convert some columns to QColumn to create the conflict
+        # This simulates what might happen due to different processing paths
+        from lightkurve.lightcurve import QColumn
+        
+        # Convert lc2's flux column to QColumn to create the conflict
+        lc2_copy = lc2.copy()
+        lc2_copy['flux'] = QColumn(lc2['flux'].value)  # Convert to QColumn
+        lc2_copy['flux_err'] = QColumn(lc2['flux_err'].value)  # Convert to QColumn
+        
+        print("LC1 flux type:", type(lc1['flux']).__name__)
+        print("LC2 flux type (modified):", type(lc2_copy['flux']).__name__)
+        
+        # Now try to stitch them
+        from lightkurve.collections import LightCurveCollection
+        collection = LightCurveCollection([lc1, lc2_copy])
+        
+        print("\nAttempting to stitch light curves with mixed column types...")
+        stitched = collection.stitch()
+        print("SUCCESS: Stitching worked!")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in real world simulation: {e}")
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    print("Reproducing the unmergeable object classes issue...")
+    print("=" * 60)
+    
+    success1 = test_get_out_class_directly()
+    success2 = test_vstack_error() 
+    success3 = simulate_real_world_scenario()
+    
+    print("\n" + "=" * 60)
+    if not success1 or not success2:
+        print("✓ Issue reproduced successfully!")
+        print("  The problem is that Quantity and QColumn objects cannot be merged.")
+    else:
+        print("✗ Issue not fully reproduced.")

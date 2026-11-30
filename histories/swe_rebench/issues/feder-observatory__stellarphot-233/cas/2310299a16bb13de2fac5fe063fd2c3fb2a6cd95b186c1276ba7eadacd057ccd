@@ -1,0 +1,171 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the current issue with Camera and Observatory storage in PhotometryData.
+"""
+
+import sys
+import os
+import tempfile
+import warnings
+warnings.filterwarnings('ignore')
+
+# Add the current directory to path
+sys.path.insert(0, '/workspace/feder-observatory__stellarphot__1.4')
+
+from stellarphot.core import Camera, PhotometryData
+from astropy.coordinates import EarthLocation
+from astropy import units as u
+from astropy.table import Table
+from astropy.time import Time
+import numpy as np
+
+
+def create_sample_data():
+    """Create sample photometry data for testing."""
+    
+    # Sample data similar to what's used in tests
+    sample_data = {
+        'star_id': [1, 2, 3],
+        'ra': [10.5, 15.2, 20.1] * u.deg,
+        'dec': [30.1, 35.5, 40.2] * u.deg,
+        'aper_sum': [1000, 1500, 2000] * u.adu,
+        'aper_sum_err': [10, 15, 20] * u.adu,
+        'ann_sum': [5000, 6000, 7000] * u.adu,
+        'ann_sum_err': [50, 60, 70] * u.adu,
+        'aper_area': [100, 100, 100] * u.pix**2,
+        'ann_area': [500, 500, 500] * u.pix**2,
+        'mag_inst': [12.5, 11.8, 11.2],
+        'mag_inst_err': [0.1, 0.1, 0.1],
+        'exposure': [300, 300, 300] * u.second,
+        'date-obs': Time(['2020-01-01T00:00:00', '2020-01-01T00:05:00', '2020-01-01T00:10:00']),
+        'airmass': [1.2, 1.3, 1.4],
+        'filter': ['V', 'V', 'V'],
+        'bjd': [2458849.5, 2458849.503, 2458849.506],
+        'night': [58848, 58848, 58848],
+    }
+    
+    # Create table with required columns and units
+    col_info = [
+        ('star_id', None, None),
+        ('ra', 'float64', u.deg),
+        ('dec', 'float64', u.deg),
+        ('aper_sum', 'float64', u.adu),
+        ('aper_sum_err', 'float64', u.adu),
+        ('ann_sum', 'float64', u.adu),
+        ('ann_sum_err', 'float64', u.adu),
+        ('aper_area', 'float64', u.pix**2),
+        ('ann_area', 'float64', u.pix**2),
+        ('mag_inst', 'float64', None),
+        ('mag_inst_err', 'float64', None),
+        ('exposure', 'float64', u.second),
+        ('date-obs', 'object', None),
+        ('airmass', 'float64', None),
+        ('filter', 'U1', None),
+        ('bjd', 'float64', None),
+        ('night', 'int64', None),
+    ]
+    
+    cols = []
+    for name, dtype, unit in col_info:
+        col_data = sample_data[name]
+        if unit is not None:
+            col_data = col_data << unit
+        cols.append(col_data)
+        
+    names = [info[0] for info in col_info]
+    table = Table(cols, names=names)
+    
+    return table
+
+
+def test_current_behavior():
+    """Test the current behavior of PhotometryData."""
+    print("=== Testing Current Behavior ===")
+    
+    # Create sample data
+    sample_table = create_sample_data()
+    print(f"Sample table shape: {len(sample_table)} rows")
+    
+    # Create Camera and Observatory
+    camera = Camera(
+        data_unit=u.adu,
+        gain=2.0 * u.electron / u.adu,
+        read_noise=10 * u.electron,
+        dark_current=0.01 * u.electron / u.second,
+        pixel_scale=0.563 * u.arcsec / u.pix,
+        max_data_value=50000 * u.adu,
+    )
+    
+    observatory = EarthLocation(lat=46.86678, lon=-96.45328, height=311)
+    
+    print(f"Camera gain: {camera.gain}")
+    print(f"Observatory lat: {observatory.lat}")
+    
+    # Create PhotometryData
+    phot_data = PhotometryData(
+        input_data=sample_table,
+        observatory=observatory,
+        camera=camera
+    )
+    
+    print("\n--- Current Storage Method ---")
+    print("Camera stored as individual meta fields:")
+    print(f"  meta['gain']: {phot_data.meta.get('gain', 'NOT FOUND')}")
+    print(f"  meta['read_noise']: {phot_data.meta.get('read_noise', 'NOT_FOUND')}")
+    print(f"  meta['pixel_scale']: {phot_data.meta.get('pixel_scale', 'NOT_FOUND')}")
+    
+    print("Observatory stored as individual meta fields:")
+    print(f"  meta['lat']: {phot_data.meta.get('lat', 'NOT_FOUND')}")
+    print(f"  meta['lon']: {phot_data.meta.get('lon', 'NOT_FOUND')}")
+    print(f"  meta['height']: {phot_data.meta.get('height', 'NOT_FOUND')}")
+    
+    print("\n--- Property Access ---")
+    print(f"phot_data.camera.gain: {phot_data.camera.gain}")
+    print(f"phot_data.observatory.lat: {phot_data.observatory.lat}")
+    
+    # Test ECSV serialization
+    print("\n--- ECSV Serialization Test ---")
+    with tempfile.NamedTemporaryFile(suffix='.ecsv', delete=False) as f:
+        temp_file = f.name
+    
+    try:
+        phot_data.write(temp_file, format='ascii.ecsv', overwrite=True)
+        print("✓ Write to ECSV successful")
+        
+        # Try to read it back
+        phot_data_read = PhotometryData.read(temp_file, format='ascii.ecsv')
+        print("✓ Read from ECSV successful")
+        
+        # Check if camera/observatory info is preserved
+        print("After round-trip:")
+        print(f"  meta['gain']: {phot_data_read.meta.get('gain', 'NOT FOUND')}")
+        print(f"  camera.gain via property: {phot_data_read.camera.gain}")
+        print(f"  observatory.lat via property: {phot_data_read.observatory.lat}")
+        
+    except Exception as e:
+        print(f"✗ ECSV serialization failed: {e}")
+    finally:
+        if os.path.exists(temp_file):
+            os.unlink(temp_file)
+    
+    return phot_data
+
+
+def test_desired_behavior():
+    """Test what the desired behavior should be."""
+    print("\n\n=== Testing Desired Behavior (Conceptual) ===")
+    print("Desired: Camera and Observatory should be stored as direct attributes")
+    print("that can be accessed as phot_data.camera and phot_data.observatory")
+    print("AND should survive ECSV round-tripping.")
+
+
+if __name__ == "__main__":
+    current_phot_data = test_current_behavior()
+    test_desired_behavior()
+    
+    print("\n=== Summary ===")
+    print("Current approach:")
+    print("  ✓ Camera/Observatory properties work via reconstruction from meta")
+    print("  ✓ ECSV serialization works (individual fields stored in meta)")
+    print("Issue: Individual fields are unpacked into meta instead of storing")
+    print("       the actual objects as attributes.")

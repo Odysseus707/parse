@@ -1,0 +1,210 @@
+#!/usr/bin/env python
+
+"""
+Investigate what gets stored in the state database and how directory processing works.
+"""
+
+import os
+import tempfile
+import shutil
+import sqlite3
+from unittest.mock import patch
+
+from dvc.main import main
+from dvc.repo import Repo
+
+
+def create_test_repo_with_large_dir():
+    """Create a test repository with a large directory."""
+    
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    original_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        os.system('git init >/dev/null 2>&1')
+        os.system('git config user.name "Test User"')
+        os.system('git config user.email "test@example.com"')
+        
+        ret = main(['init'])
+        if ret != 0:
+            raise Exception("Failed to initialize DVC repo")
+        
+        # Create a large directory
+        large_dir = "large_data"
+        os.makedirs(large_dir, exist_ok=True)
+        
+        for i in range(110):
+            with open(os.path.join(large_dir, f"file_{i}.txt"), "w") as f:
+                f.write(f"This is file number {i}\n" * 10)
+        
+        print(f"Created directory '{large_dir}' with 110 files")
+        
+        ret = main(['add', large_dir])
+        if ret != 0:
+            raise Exception("Failed to add directory to DVC")
+            
+        print("Successfully added directory to DVC")
+        
+        return test_dir
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def investigate_state_database(repo_path):
+    """Investigate what's stored in the state database."""
+    
+    original_cwd = os.getcwd()
+    os.chdir(repo_path)
+    
+    try:
+        print("\n=== Investigating State Database ===")
+        
+        state_db_path = os.path.join('.dvc', 'state')
+        if not os.path.exists(state_db_path):
+            print("No state database found")
+            return
+            
+        print(f"State database: {state_db_path}")
+        
+        # Connect and examine
+        conn = sqlite3.connect(state_db_path)
+        cursor = conn.cursor()
+        
+        # Check state table
+        cursor.execute("SELECT COUNT(*) FROM state")
+        count = cursor.fetchone()[0]
+        print(f"Total state records: {count}")
+        
+        # Show some records
+        cursor.execute("SELECT inode, mtime, size, md5 FROM state LIMIT 5")
+        records = cursor.fetchall()
+        print("Sample state records:")
+        for record in records:
+            print(f"  inode: {record[0]}, mtime: {record[1]}, size: {record[2]}, md5: {record[3][:20]}...")
+        
+        # Check if cache directory record exists
+        cache_dir = os.path.join('.dvc', 'cache')
+        from dvc.utils.fs import get_inode
+        cache_inode = get_inode(cache_dir)
+        print(f"Cache directory inode: {cache_inode}")
+        
+        cursor.execute("SELECT mtime, size, md5 FROM state WHERE inode = ?", (cache_inode,))
+        cache_records = cursor.fetchall()
+        print(f"Cache directory records: {cache_records}")
+        
+        conn.close()
+        
+        # Check what files are in the large_data directory
+        large_data_files = os.listdir('large_data')
+        print(f"Files in large_data: {len(large_data_files)}")
+        
+        # Check directory .dvc file
+        import yaml
+        with open('large_data.dvc', 'r') as f:
+            dvc_data = yaml.safe_load(f)
+        print(f"DVC file data: {dvc_data}")
+        
+        dir_checksum = dvc_data['outs'][0]['md5']
+        print(f"Directory checksum: {dir_checksum}")
+        
+        # Check if directory cache file exists
+        first_two_chars = dir_checksum[:2]
+        rest_chars = dir_checksum[2:]
+        dir_cache_path = os.path.join('.dvc', 'cache', first_two_chars, rest_chars)
+        print(f"Directory cache file path: {dir_cache_path}")
+        print(f"Directory cache file exists: {os.path.exists(dir_cache_path)}")
+        
+        if os.path.exists(dir_cache_path):
+            import json
+            with open(dir_cache_path, 'r') as f:
+                dir_cache_content = json.load(f)
+            print(f"Directory cache entries: {len(dir_cache_content)}")
+            print(f"First few entries: {dir_cache_content[:3]}")
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def test_directory_processing_twice(repo_path):
+    """Test directory processing twice to see when MD5 computation happens."""
+    
+    original_cwd = os.getcwd()
+    os.chdir(repo_path)
+    
+    try:
+        print("\n=== First Directory Processing ===")
+        
+        repo = Repo()
+        with patch('dvc.logger.info') as mock_info:
+            # Get the directory checksum
+            import yaml
+            with open('large_data.dvc', 'r') as f:
+                dvc_data = yaml.safe_load(f)
+            dir_checksum = dvc_data['outs'][0]['md5']
+            
+            # Call update_info which should trigger collect_dir_cache if needed
+            with repo.state:
+                md5, info = repo.state.update_info(os.path.join(repo.root_dir, 'large_data'))
+            
+            computing_messages = [call for call in mock_info.call_args_list 
+                                if "Computing md5 for a large directory" in str(call)]
+            print(f"First processing - 'Computing md5' messages: {len(computing_messages)}")
+        
+        del repo
+        
+        print("\n=== Second Directory Processing ===")
+        
+        repo2 = Repo()
+        with patch('dvc.logger.info') as mock_info2:
+            # Call update_info again
+            with repo2.state:
+                md52, info2 = repo2.state.update_info(os.path.join(repo2.root_dir, 'large_data'))
+            
+            computing_messages2 = [call for call in mock_info2.call_args_list 
+                                 if "Computing md5 for a large directory" in str(call)]
+            print(f"Second processing - 'Computing md5' messages: {len(computing_messages2)}")
+            
+            if len(computing_messages2) > 0:
+                print("❌ Directory MD5 recomputed unnecessarily!")
+                return True
+        
+        del repo2
+        print("✅ Directory MD5 properly cached")
+        return False
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def main_investigation():
+    """Main investigation function."""
+    print("Investigating DVC state database and directory processing...")
+    
+    repo_path = None
+    try:
+        repo_path = create_test_repo_with_large_dir()
+        
+        investigate_state_database(repo_path)
+        
+        issue_found = test_directory_processing_twice(repo_path)
+        
+        return issue_found
+        
+    finally:
+        if repo_path and os.path.exists(repo_path):
+            shutil.rmtree(repo_path)
+            print(f"\nCleaned up test directory: {repo_path}")
+
+
+if __name__ == "__main__":
+    issue_found = main_investigation()
+    if issue_found:
+        print("\n🔍 Issue found in investigation!")
+        exit(1)
+    else:
+        print("\n✅ No issues found in investigation")
+        exit(0)

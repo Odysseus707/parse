@@ -1,0 +1,80 @@
+edit r14/engineio/async_drivers/asgi.py
+-     def engineio_asgi_app(self, scope):
+        async def _app(receive, send):
+            await self.engineio_server.handle_request(scope, receive, send)
+        return _app
++     def _asgi2_wrapper(self, scope):
+        """ASGI2 compatibility wrapper"""
+        if scope['type'] in ['http', 'websocket'] and \
+                scope['path'].startswith('/{0}/'.format(self.engineio_path)):
+            return self.engineio_asgi_app(scope)
+        elif scope['type'] == 'http' and scope['path'] in self.static_files:
+            return self.serve_static_file(scope)
+        elif self.other_asgi_app is not None:
+            return self.other_asgi_app(scope)
+        elif scope['type'] == 'lifespan':
+            return self.lifespan
+        else:
+            return self.not_found
+
+    def _asgi3_handler(self, scope, receive, send):
+        """ASGI3 direct handler"""
+        if scope['type'] in ['http', 'websocket'] and \
+                scope['path'].startswith('/{0}/'.format(self.engineio_path)):
+            return self._asgi3_engineio_handler(scope, receive, send)
+        elif scope['type'] == 'http' and scope['path'] in self.static_files:
+            return self._asgi3_static_file_handler(scope, receive, send)
+        elif self.other_asgi_app is not None:
+            return self.other_asgi_app(scope, receive, send)
+        elif scope['type'] == 'lifespan':
+            return self._asgi3_lifespan_handler(scope, receive, send)
+        else:
+            return self._asgi3_not_found_handler(scope, receive, send)
+
+    def engineio_asgi_app(self, scope):
+        async def _app(receive, send):
+            await self.engineio_server.handle_request(scope, receive, send)
+        return _app
+
+    async def _asgi3_engineio_handler(self, scope, receive, send):
+        await self.engineio_server.handle_request(scope, receive, send)
+
+    async def _asgi3_static_file_handler(self, scope, receive, send):
+        event = await receive()
+        if event['type'] == 'http.request':
+            if scope['path'] in self.static_files:
+                content_type = self.static_files[scope['path']][
+                    'content_type'].encode('utf-8')
+                filename = self.static_files[scope['path']]['filename']
+                status_code = 200
+                try:
+                    with open(filename, 'rb') as f:
+                        payload = f.read()
+                except FileNotFoundError:
+                    content_type = b'text/plain'
+                    status_code = 404
+                    payload = b'not found'
+            else:
+                content_type = b'text/plain'
+                status_code = 404
+                payload = b'not found'
+            await send({'type': 'http.response.start',
+                        'status': status_code,
+                        'headers': [(b'Content-Type', content_type)]})
+            await send({'type': 'http.response.body',
+                        'body': payload})
+
+    async def _asgi3_lifespan_handler(self, scope, receive, send):
+        event = await receive()
+        if event['type'] == 'lifespan.startup':
+            await send({'type': 'lifespan.startup.complete'})
+        elif event['type'] == 'lifespan.shutdown':
+            await send({'type': 'lifespan.shutdown.complete'})
+
+    async def _asgi3_not_found_handler(self, scope, receive, send):
+        """Return a 404 Not Found error to the client."""
+        await send({'type': 'http.response.start',
+                    'status': 404,
+                    'headers': [(b'Content-Type', b'text/plain')]})
+        await send({'type': 'http.response.body',
+                    'body': b'not found'})

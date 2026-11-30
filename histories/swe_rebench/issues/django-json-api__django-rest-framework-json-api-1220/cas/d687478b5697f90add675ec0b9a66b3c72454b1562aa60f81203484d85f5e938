@@ -1,0 +1,120 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the include parameter validation issue.
+This simulates the scenario where the browseable API tries to render forms
+but encounters a ParseError during serializer initialization.
+"""
+
+import os
+import sys
+import django
+from django.conf import settings
+from django.test import RequestFactory
+from django.http import QueryDict
+
+# Setup Django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+django.setup()
+
+# Import required modules
+from rest_framework.exceptions import ParseError
+from rest_framework_json_api import serializers
+from rest_framework_json_api.views import ModelViewSet
+from tests.models import BasicModel
+
+
+class TestSerializer(serializers.ModelSerializer):
+    """A test serializer without included_serializers to trigger the error"""
+    
+    class Meta:
+        model = BasicModel
+        fields = ('text',)
+
+
+class TestViewSet(ModelViewSet):
+    serializer_class = TestSerializer
+    queryset = BasicModel.objects.all()
+
+
+def test_programmatic_access():
+    """Test programmatic access - should return 400 error"""
+    print("=== Testing Programmatic Access ===")
+    
+    # Create a mock request with invalid include parameter
+    factory = RequestFactory()
+    request = factory.get('/test/')
+    request.query_params = QueryDict('include=foo')  # Invalid include
+    
+    # Mock view context
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    
+    try:
+        # This should raise ParseError which gets caught by DRF middleware
+        serializer = TestSerializer(context={'request': request, 'view': view})
+        print("ERROR: Expected ParseError was not raised!")
+        return False
+    except ParseError as e:
+        print(f"SUCCESS: ParseError raised as expected: {e}")
+        return True
+    except Exception as e:
+        print(f"ERROR: Unexpected exception: {e}")
+        return False
+
+
+def test_browseable_api_scenario():
+    """Test the browseable API scenario where get_serializer() is called"""
+    print("\n=== Testing Browseable API Scenario ===")
+    
+    # Create a mock request with invalid include parameter (simulating browseable API)
+    factory = RequestFactory()
+    request = factory.get('/test/', HTTP_ACCEPT='text/html')  # HTML request like browseable API
+    request.query_params = QueryDict('include=foo')  # Invalid include
+    
+    # Mock view context like DRF browseable API would
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    
+    try:
+        # This simulates what happens in DRF's get_raw_data_form -> get_serializer()
+        serializer = view.get_serializer()
+        print("ERROR: Expected ParseError was not raised!")
+        return False
+    except ParseError as e:
+        print(f"ISSUE REPRODUCED: ParseError not handled gracefully: {e}")
+        print("This is the bug - should be caught and handled properly for browseable API")
+        return True
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+        return False
+
+
+def main():
+    print("Reproducing the include parameter validation issue...")
+    
+    # Test 1: Programmatic access (should work correctly)
+    prog_result = test_programmatic_access()
+    
+    # Test 2: Browseable API scenario (should reproduce the bug)
+    browse_result = test_browseable_api_scenario()
+    
+    print(f"\nResults:")
+    print(f"Programmatic access test passed: {prog_result}")
+    print(f"Browseable API scenario reproduced issue: {browse_result}")
+    
+    if prog_result and browse_result:
+        print("\n✓ Issue successfully reproduced!")
+        print("The programmatic access correctly raises ParseError,")
+        print("but the browseable API scenario shows the unhandled exception.")
+        return 0
+    else:
+        print("\n✗ Failed to reproduce the issue properly")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

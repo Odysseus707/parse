@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Better test to demonstrate the user argument issue."""
+
+import sys
+from unittest.mock import MagicMock
+
+# Mock the environment like the tests do
+sys.modules["github"] = MagicMock()
+
+# Import after mocking
+import repobee.ext.github
+import repobee.ext.gitlab
+import repobee_plug as plug
+
+from repobee import cli
+
+def setup_plugins():
+    """Setup the plugin system and force GitHub API."""
+    # Unregister any existing plugins first
+    registered = plug.manager.get_plugins()
+    for plugin in registered:
+        plug.manager.unregister(plugin)
+        
+    # Register only GitHub plugin to force GitHub API
+    plug.manager.register(repobee.ext.github.DefaultAPIHooks())
+    # Don't register GitLab to ensure GitHub is used
+    
+    # Check what the API requires
+    required_args = plug.manager.hook.api_init_requires()
+    print(f"API requires args: {required_args}")
+    return required_args
+
+def test_user_argument_availability():
+    """Test which commands accept user argument."""
+    print("Setting up GitHub API plugins...")
+    required_args = setup_plugins()
+    
+    # Test commands that should work with user argument
+    test_cases = [
+        {
+            "name": "setup (should accept user)",
+            "args": ["setup", "-bu", "https://api.github.com", "-o", "testorg", 
+                    "-u", "testuser", "-mn", "testrepo", "-s", "student1"],
+            "should_accept_user": True
+        },
+        {
+            "name": "clone (currently does NOT accept user)", 
+            "args": ["clone", "-bu", "https://api.github.com", "-o", "testorg",
+                    "-mn", "testrepo", "-s", "student1"],
+            "should_accept_user": False
+        },
+        {
+            "name": "clone WITH user (should fail currently)",
+            "args": ["clone", "-bu", "https://api.github.com", "-o", "testorg",
+                    "-u", "testuser", "-mn", "testrepo", "-s", "student1"],
+            "should_accept_user": False  # This is the bug we want to fix
+        }
+    ]
+    
+    for test_case in test_cases:
+        print(f"\n--- Testing {test_case['name']} ---")
+        print(f"Args: {test_case['args']}")
+        
+        try:
+            # We expect parsing to fail at the API connection level, 
+            # but we want to see if it gets past argument parsing
+            parsed_args, api = cli.parse_args(test_case['args'])
+            print(f"✓ Parsed successfully, user = '{parsed_args.user}'")
+        except SystemExit as e:
+            if e.code == 2:  # Argument parsing error
+                print(f"✗ Argument parsing failed (exit code {e.code})")
+                # This indicates the argument is not recognized
+            else:
+                print(f"? Other SystemExit (code {e.code}) - might be API connection")
+        except Exception as e:
+            # This might be API connection errors, which means parsing succeeded
+            error_msg = str(e)
+            if "user" in error_msg.lower() and ("required" in error_msg.lower() or "missing" in error_msg.lower()):
+                print(f"! Parsing succeeded but user validation failed: {e}")
+            else:
+                print(f"* Parsing succeeded, but other error occurred: {type(e).__name__}: {e}")
+
+def test_help_menus():
+    """Check help output to see which commands show user argument."""
+    print("\n=== Checking Help Menus ===")
+    
+    setup_plugins()  # Ensure plugins are loaded
+    
+    import subprocess
+    
+    # Check main help
+    try:
+        result = subprocess.run([sys.executable, "-m", "repobee", "--help"], 
+                              capture_output=True, text=True, timeout=10)
+        has_user = "-u" in result.stdout or "--user" in result.stdout
+        print(f"Main help shows user argument: {has_user}")
+    except Exception as e:
+        print(f"Could not check main help: {e}")
+        
+    # Check setup help  
+    try:
+        result = subprocess.run([sys.executable, "-m", "repobee", "setup", "--help"],
+                              capture_output=True, text=True, timeout=10)
+        has_user = "-u" in result.stdout or "--user" in result.stdout
+        print(f"Setup help shows user argument: {has_user}")
+    except Exception as e:
+        print(f"Could not check setup help: {e}")
+        
+    # Check clone help
+    try:
+        result = subprocess.run([sys.executable, "-m", "repobee", "clone", "--help"],
+                              capture_output=True, text=True, timeout=10)
+        has_user = "-u" in result.stdout or "--user" in result.stdout
+        print(f"Clone help shows user argument: {has_user}")
+    except Exception as e:
+        print(f"Could not check clone help: {e}")
+
+if __name__ == "__main__":
+    test_user_argument_availability()
+    test_help_menus()

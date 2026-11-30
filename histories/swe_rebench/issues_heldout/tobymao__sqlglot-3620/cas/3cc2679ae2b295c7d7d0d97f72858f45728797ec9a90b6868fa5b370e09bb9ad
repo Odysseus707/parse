@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+
+import sys
+sys.path.insert(0, '/workspace/tobymao__sqlglot__25.0')
+
+from sqlglot import parse_one
+
+# Test the exact case from the issue description
+def test_original_issue():
+    """Test the exact query from the GitHub issue"""
+    query = """
+    create or replace view DB.SCHEMA.USERS_VW(
+     ID,
+     FIRST_NAME MASKING POLICY DB.SCHEMA.PII
+    ) as
+    select  $1::int as id, 
+            $2::varchar as first_name
+    from @datalake/users.csv
+    ( FILE_FORMAT => 'csv_for_doublequote')
+    ;
+    """
+    
+    # This should parse without error
+    result = parse_one(query, dialect="snowflake")
+    
+    # Verify the structure
+    schema = result.this
+    assert schema.expressions[1].__class__.__name__ == "ColumnDef"
+    assert len(schema.expressions[1].constraints) == 1
+    
+    constraint = schema.expressions[1].constraints[0]
+    assert constraint.kind.__class__.__name__ == "MaskingPolicyColumnConstraint"
+    
+    # Verify the masking policy has the correct qualified name
+    policy_table = constraint.kind.this
+    assert policy_table.catalog.this == "DB"
+    assert policy_table.db.this == "SCHEMA" 
+    assert policy_table.this.this == "PII"
+    
+    print("✅ Original issue case passes")
+
+# Test CREATE TABLE with qualified masking policy (extends existing functionality)
+def test_create_table_qualified_masking():
+    """Test CREATE TABLE with schema-qualified masking policy names"""
+    query = "CREATE TABLE t (id INT MASKING POLICY db.schema.policy)"
+    result = parse_one(query, dialect="snowflake")
+    
+    constraint = result.find(lambda x: x.__class__.__name__ == "MaskingPolicyColumnConstraint")
+    assert constraint is not None
+    
+    policy_table = constraint.this
+    assert policy_table.catalog.this == "db"
+    assert policy_table.db.this == "schema"
+    assert policy_table.this.this == "policy"
+    
+    print("✅ CREATE TABLE with qualified masking policy passes")
+
+# Test PROJECTION POLICY with qualified names
+def test_projection_policy_qualified():
+    """Test PROJECTION POLICY with schema-qualified names"""
+    query = "CREATE VIEW v (col PROJECTION POLICY db.schema.policy) AS SELECT 1"
+    result = parse_one(query, dialect="snowflake")
+    
+    constraint = result.find(lambda x: x.__class__.__name__ == "ProjectionPolicyColumnConstraint")
+    assert constraint is not None
+    
+    policy_table = constraint.this
+    assert policy_table.catalog.this == "db"
+    assert policy_table.db.this == "schema"
+    assert policy_table.this.this == "policy"
+    
+    print("✅ PROJECTION POLICY with qualified names passes")
+
+if __name__ == "__main__":
+    test_original_issue()
+    test_create_table_qualified_masking()
+    test_projection_policy_qualified()
+    print("All tests passed! 🎉")

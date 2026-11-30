@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Script to reproduce the issue with daemon not deleting suspect/corrupt files."""
+
+import sys
+import os
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+import peewee as pw
+from unittest.mock import MagicMock, patch
+
+from alpenhorn.db import database_proxy, ArchiveAcq, ArchiveFile, ArchiveFileCopy, StorageGroup, StorageNode
+from alpenhorn.daemon.update import UpdateableNode
+from alpenhorn.scheduler import FairMultiFIFOQueue
+
+
+def setup_test_db():
+    """Set up an in-memory test database."""
+    db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(db)
+    db.connect()
+    db.create_tables([ArchiveAcq, ArchiveFile, ArchiveFileCopy, StorageGroup, StorageNode])
+    return db
+
+
+def test_current_deletion_behavior():
+    """Test the current deletion behavior to demonstrate the issue."""
+    
+    print("=== Testing Current Deletion Behavior ===")
+    
+    # Set up database
+    db = setup_test_db()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group")
+        node = StorageNode.create(
+            name="test_node", 
+            group=group, 
+            root="/test",
+            min_avail_gb=1.0,  # Set minimum space to trigger under_min condition
+            avail_gb=0.5,      # Set available space below minimum
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        
+        # Create different types of files
+        file_valid = ArchiveFile.create(name="valid_file", acq=acq, size_b=1000)
+        file_suspect = ArchiveFile.create(name="suspect_file", acq=acq, size_b=1000)
+        file_corrupt = ArchiveFile.create(name="corrupt_file", acq=acq, size_b=1000)
+        
+        # Create copies with different has_file states but all unwanted (wants_file='N')
+        copy_valid = ArchiveFileCopy.create(
+            file=file_valid, 
+            node=node, 
+            has_file="Y",      # Valid file
+            wants_file="N"     # But unwanted
+        )
+        
+        copy_suspect = ArchiveFileCopy.create(
+            file=file_suspect, 
+            node=node, 
+            has_file="X",      # Suspect file
+            wants_file="N"     # Unwanted
+        )
+        
+        copy_corrupt = ArchiveFileCopy.create(
+            file=file_corrupt, 
+            node=node, 
+            has_file="M",      # Corrupt file
+            wants_file="N"     # Unwanted
+        )
+        
+        print(f"Created files:")
+        print(f"  - Valid file (has_file='Y', wants_file='N'): {copy_valid.file.name}")
+        print(f"  - Suspect file (has_file='X', wants_file='N'): {copy_suspect.file.name}")
+        print(f"  - Corrupt file (has_file='M', wants_file='N'): {copy_corrupt.file.name}")
+        print(f"Node under_min: {node.under_min}")
+        
+        # Create UpdateableNode instance
+        queue = FairMultiFIFOQueue()
+        unode = UpdateableNode(queue, node)
+        
+        # Mock the I/O delete method to capture what gets deleted
+        mock_delete = MagicMock()
+        
+        with patch.object(unode.io, 'delete', mock_delete):
+            unode.update_delete()
+        
+        # Check what was called for deletion
+        print(f"\nDelete method called {mock_delete.call_count} times")
+        
+        if mock_delete.called:
+            args, kwargs = mock_delete.call_args
+            copies_to_delete = args[0] if args else []
+            print(f"Copies sent for deletion:")
+            for copy in copies_to_delete:
+                print(f"  - {copy.file.name} (has_file='{copy.has_file}', wants_file='{copy.wants_file}')")
+            
+            # Check if suspect/corrupt files were included
+            suspect_deleted = any(copy.has_file in ['X', 'M'] for copy in copies_to_delete)
+            print(f"\nWere suspect/corrupt files deleted? {suspect_deleted}")
+            
+            if not suspect_deleted:
+                print("ISSUE CONFIRMED: Suspect/corrupt files are NOT being deleted!")
+                print("They should be deleted since they are unwanted (wants_file='N')")
+                
+        else:
+            print("No deletions occurred!")
+            
+    finally:
+        db.close()
+
+
+def test_current_check_behavior():
+    """Test the current check behavior to demonstrate the corollary issue."""
+    
+    print("\n=== Testing Current Check Behavior ===")
+    
+    # Set up database
+    db = setup_test_db()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group")
+        node = StorageNode.create(name="test_node", group=group, root="/test")
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        
+        # Create different types of files
+        file_needs_check = ArchiveFile.create(name="needs_check_file", acq=acq, size_b=1000)
+        file_corrupt_unwanted = ArchiveFile.create(name="corrupt_unwanted_file", acq=acq, size_b=1000)
+        
+        # Create copies - one that should be checked, one that shouldn't
+        copy_needs_check = ArchiveFileCopy.create(
+            file=file_needs_check, 
+            node=node, 
+            has_file="M",      # Needs check
+            wants_file="Y"     # But wanted (should be checked)
+        )
+        
+        copy_corrupt_unwanted = ArchiveFileCopy.create(
+            file=file_corrupt_unwanted, 
+            node=node, 
+            has_file="M",      # Corrupt/needs check
+            wants_file="N"     # But unwanted (should NOT be checked according to corollary)
+        )
+        
+        print(f"Created files:")
+        print(f"  - File needing check (has_file='M', wants_file='Y'): {copy_needs_check.file.name}")
+        print(f"  - Corrupt unwanted file (has_file='M', wants_file='N'): {copy_corrupt_unwanted.file.name}")
+        
+        # Create UpdateableNode instance
+        queue = FairMultiFIFOQueue()
+        unode = UpdateableNode(queue, node)
+        
+        # Mock the I/O check method to capture what gets checked
+        mock_check = MagicMock()
+        
+        with patch.object(unode.io, 'check', mock_check):
+            # Call the update method which should trigger checks
+            # We need to mock some other methods to avoid errors
+            with patch.object(unode.io, 'before_update', return_value=True):
+                with patch.object(unode, 'idle', True):
+                    with patch.object(unode, 'update_free_space'):
+                        with patch.object(unode, 'update_delete'):
+                            unode.update()
+        
+        # Check what was called for checking
+        print(f"\nCheck method called {mock_check.call_count} times")
+        
+        if mock_check.called:
+            call_args_list = mock_check.call_args_list
+            copies_to_check = [args[0][0] if args[0] else None for args, kwargs in call_args_list if args]
+            print(f"Copies sent for checking:")
+            for copy in copies_to_check:
+                if copy:
+                    print(f"  - {copy.file.name} (has_file='{copy.has_file}', wants_file='{copy.wants_file}')")
+            
+            # Check if the unwanted corrupt file was checked
+            unwanted_checked = any(
+                copy.has_file == "M" and copy.wants_file == "N" 
+                for copy in copies_to_check if copy
+            )
+            print(f"\nWas the unwanted corrupt file checked? {unwanted_checked}")
+            
+            if unwanted_checked:
+                print("COROLLARY ISSUE CONFIRMED: Unwanted corrupt files ARE being checked!")
+                print("They should NOT be checked since they'll just be deleted.")
+                
+        else:
+            print("No checks occurred!")
+            
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    test_current_deletion_behavior()
+    test_current_check_behavior()

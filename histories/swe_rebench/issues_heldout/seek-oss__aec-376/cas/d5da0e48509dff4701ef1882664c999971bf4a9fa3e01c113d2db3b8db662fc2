@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario from the issue description.
+Simulate: `aec ec2 terminate "$instanceId"` with an empty $instanceId
+"""
+
+import boto3
+from moto import mock_ec2
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import launch, terminate, describe
+from aec.util.config import Config
+
+
+def test_exact_issue_scenario():
+    """
+    Simulate the exact issue: a bash script that executes 
+    `aec ec2 terminate "$instanceId"` with an empty $instanceId
+    """
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    
+    try:
+        region = "us-east-1"
+        
+        # Create mock config (simulating ~/.aec/ec2.toml)
+        config_data = {
+            "region": region,
+            "key_name": "test_key",
+        }
+        
+        config = Config(config_data)
+        
+        # Get valid AMI ID from moto
+        ami_id = AMIS[0]["ami_id"]
+        
+        # Simulate having multiple EC2 instances running (like a real AWS environment)
+        print("Setting up test environment with multiple instances...")
+        instance1 = launch(config, "web-server-production", ami=ami_id)
+        instance2 = launch(config, "database-primary", ami=ami_id)
+        instance3 = launch(config, "cache-worker-01", ami=ami_id)
+        instance4 = launch(config, "monitoring-agent", ami=ami_id)
+        
+        instance_ids = [inst[0]['InstanceId'] for inst in [instance1, instance2, instance3, instance4]]
+        instance_names = [inst[0]['Name'] for inst in [instance1, instance2, instance3, instance4]]
+        
+        print(f"Launched instances:")
+        for iid, name in zip(instance_ids, instance_names):
+            print(f"  - {iid}: {name}")
+        
+        # Verify all instances exist
+        all_instances = describe(config)
+        print(f"\nTotal instances in region: {len(all_instances)}")
+        
+        # Simulate the problematic bash script scenario
+        # In bash: instanceId="" (configuration error)
+        # Then: aec ec2 terminate "$instanceId" becomes aec ec2 terminate ""
+        print("\n" + "="*60)
+        print("SIMULATING THE ISSUE SCENARIO")
+        print("="*60)
+        print("Configuration error: instanceId variable is empty")
+        print("Executing: aec ec2 terminate \"\"")
+        print("="*60)
+        
+        # This is the exact call that was problematic
+        empty_instance_id = ""  # This simulates the empty $instanceId
+        
+        print(f"Calling terminate(config, '{empty_instance_id}')...")
+        
+        try:
+            # This should now raise a ValueError instead of terminating all instances
+            result = terminate(config, empty_instance_id)
+            print(f"❌ CRITICAL FAILURE: All instances were terminated!")
+            print(f"Result: {result}")
+            
+            # Check how many instances remain
+            remaining_instances = describe(config)
+            print(f"Remaining instances: {len(remaining_instances)}")
+            
+            if len(remaining_instances) == 0:
+                print("🚨 DISASTER: ALL INSTANCES TERMINATED - FIX DID NOT WORK!")
+                return False
+            else:
+                print("❓ PARTIAL: Some instances survived, but this should have been prevented")
+                return False
+                
+        except ValueError as e:
+            if "Instance name cannot be empty" in str(e):
+                print(f"✅ SUCCESS: Operation safely blocked!")
+                print(f"Error message: {e}")
+                
+                # Verify no instances were terminated
+                remaining_instances = describe(config)
+                print(f"Remaining instances: {len(remaining_instances)} (should be 4)")
+                
+                if len(remaining_instances) == 4:
+                    print("✅ PERFECT: No instances were harmed!")
+                    print("\n🎉 ISSUE RESOLVED: The dangerous scenario is now prevented!")
+                    return True
+                else:
+                    print(f"❌ PROBLEM: Expected 4 instances, found {len(remaining_instances)}")
+                    return False
+            else:
+                print(f"❓ PARTIAL SUCCESS: Blocked but with unexpected error: {e}")
+                return False
+                
+        except Exception as e:
+            print(f"❓ UNEXPECTED: Different exception type: {type(e).__name__}: {e}")
+            return False
+        
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    print("Testing the exact scenario from the GitHub issue...")
+    print()
+    
+    success = test_exact_issue_scenario()
+    
+    if success:
+        print("\n" + "="*60)
+        print("✅ VERIFICATION COMPLETE")
+        print("The critical security issue has been successfully resolved!")
+        print("Empty instance names are now safely rejected.")
+        print("="*60)
+    else:
+        print("\n" + "="*60)
+        print("❌ VERIFICATION FAILED")
+        print("The security issue may not be fully resolved.")
+        print("="*60)

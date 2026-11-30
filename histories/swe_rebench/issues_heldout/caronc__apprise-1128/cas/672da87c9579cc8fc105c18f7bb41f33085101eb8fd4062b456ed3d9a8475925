@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates that when sending multiple messages with the same
+Matrix session, subsequent messages are treated as duplicates because they
+use the same transaction ID (0).
+
+Expected behavior: Each message should have a unique transaction ID.
+Actual behavior: All messages use transaction ID 0, causing duplicates.
+"""
+
+from unittest import mock
+import requests
+from json import dumps
+from apprise import NotifyType
+from apprise.plugins.matrix import NotifyMatrix, MatrixVersion
+
+# Mock response data
+MOCK_RESPONSE = {
+    'room_id': '!abc123:localhost',
+    'room_alias': '#abc123:localhost',
+    'joined_rooms': ['!abc123:localhost', '!def456:localhost'],
+    'access_token': 'abcd1234',
+    'home_server': 'localhost',
+}
+
+def test_transaction_ids_with_same_session():
+    """Test that demonstrates the transaction ID reuse issue."""
+    
+    print("Testing Matrix v3 transaction ID behavior...")
+    
+    # Create a mocked response
+    mock_response = mock.Mock()
+    mock_response.content = dumps(MOCK_RESPONSE)
+    mock_response.status_code = requests.codes.ok
+    
+    with mock.patch('requests.post') as mock_post, \
+         mock.patch('requests.put') as mock_put:
+        
+        # Mock all HTTP responses
+        mock_post.return_value = mock_response
+        mock_put.return_value = mock_response
+        
+        # Create Matrix notification object with v3 API
+        obj = NotifyMatrix(
+            targets='#general',
+            host='localhost',
+            user='test',
+            password='password',
+            version='3'  # Matrix v3
+        )
+        
+        # Verify it's set to v3
+        assert obj.version == MatrixVersion.V3
+        print(f"Matrix version: {obj.version}")
+        
+        # Send first message
+        print("\nSending first message...")
+        result1 = obj.notify(
+            body='First message body',
+            title='First Title',
+            notify_type=NotifyType.INFO
+        )
+        print(f"First message result: {result1}")
+        
+        # Send second message with same session
+        print("\nSending second message...")
+        result2 = obj.notify(
+            body='Second message body',
+            title='Second Title',
+            notify_type=NotifyType.INFO
+        )
+        print(f"Second message result: {result2}")
+        
+        # Send third message with same session
+        print("\nSending third message...")
+        result3 = obj.notify(
+            body='Third message body',
+            title='Third Title',
+            notify_type=NotifyType.INFO
+        )
+        print(f"Third message result: {result3}")
+        
+        # Check the URLs that were called
+        print(f"\nTotal PUT calls: {mock_put.call_count}")
+        print("PUT call URLs:")
+        for i, call in enumerate(mock_put.call_args_list):
+            url = call[0][0]  # First positional argument is the URL
+            print(f"  {i+1}: {url}")
+            
+            # Check if transaction ID is always 0
+            if '/send/m.room.message/0' in url:
+                print(f"     ^ Contains hardcoded transaction ID '0'")
+        
+        # Show POST calls (login, join)
+        print(f"\nTotal POST calls: {mock_post.call_count}")
+        print("POST call URLs:")
+        for i, call in enumerate(mock_post.call_args_list):
+            url = call[0][0]
+            print(f"  {i+1}: {url}")
+            
+        print("\n=== ISSUE DEMONSTRATION ===")
+        print("All messages used transaction ID '0' because it's hardcoded.")
+        print("According to Matrix spec, subsequent messages should be rejected")
+        print("as duplicates by the homeserver when using the same session.")
+        
+        return mock_put.call_args_list
+
+if __name__ == '__main__':
+    try:
+        urls_called = test_transaction_ids_with_same_session()
+        print("\n=== TEST COMPLETED ===")
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()

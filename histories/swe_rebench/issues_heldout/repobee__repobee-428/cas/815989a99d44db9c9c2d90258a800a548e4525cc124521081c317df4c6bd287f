@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+Final verification that the fix addresses the issue properly.
+"""
+
+import sys
+import traceback
+from unittest.mock import Mock, patch
+
+# Add the src directory to the path so we can import _repobee modules
+sys.path.insert(0, '/workspace/repobee__repobee__2.4/src')
+
+import _repobee.ext.gitlab as gitlab_ext
+from _repobee import exception
+
+
+def test_before_and_after_comparison():
+    """Show the difference between old behavior (would crash) and new behavior (proper error)."""
+    
+    print("=== COMPARISON OF OLD vs NEW BEHAVIOR ===")
+    
+    # Mock the gitlab client to simulate a non-existent group
+    mock_gitlab = Mock()
+    mock_gitlab.auth.return_value = None
+    mock_gitlab.user.username = "testuser"
+    
+    # Simulate groups.list() returning empty list for non-existent group
+    mock_groups = Mock()
+    mock_groups.list.return_value = []  # Empty list = group not found
+    mock_gitlab.groups = mock_groups
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(
+                base_url="https://gitlab.example.com", 
+                token="fake-token", 
+                org_name="non-existent-group"
+            )
+        print("ERROR: Expected some kind of exception!")
+        return False
+    except exception.UnexpectedException as e:
+        error_str = str(e)
+        print(f"Current behavior: {type(e).__name__}: {error_str}")
+        
+        # Check if it's the improved error (NotFoundError as cause) vs the old error (IndexError as cause)
+        if "IndexError" in error_str and "list index out of range" in error_str:
+            print("❌ STILL HAS THE OLD BUG - IndexError crash")
+            return False
+        elif "NotFoundError" in error_str and "Could not find group with slug" in error_str:
+            print("✅ FIXED - Proper NotFoundError instead of IndexError crash")
+            print("   The error message is now meaningful and actionable!")
+            return True
+        else:
+            print(f"? UNKNOWN - Different unexpected error: {error_str}")
+            return False
+    except Exception as e:
+        print(f"UNEXPECTED: Got different exception type: {type(e).__name__}: {e}")
+        traceback.print_exc()
+        return False
+
+
+def test_verify_settings_still_works_correctly():
+    """Verify that verify_settings still works as expected."""
+    
+    print("\n=== VERIFY_SETTINGS BEHAVIOR (should be unchanged) ===")
+    
+    # Mock the gitlab client  
+    mock_gitlab = Mock()
+    mock_gitlab.auth.return_value = None
+    mock_gitlab.user.username = "testuser"
+    
+    # Simulate groups.list() returning empty list for non-existent group
+    mock_groups = Mock()
+    mock_groups.list.return_value = []  # Empty list = group not found
+    mock_gitlab.groups = mock_groups
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            gitlab_ext.GitLabAPI.verify_settings(
+                user="testuser",
+                org_name="non-existent-group", 
+                base_url="https://gitlab.example.com",
+                token="fake-token"
+            )
+        print("ERROR: Expected NotFoundError was not raised!")
+        return False
+    except exception.NotFoundError as e:
+        print(f"✅ verify_settings correctly raises NotFoundError directly: {e}")
+        return True
+    except Exception as e:
+        print(f"UNEXPECTED: Got different exception: {type(e).__name__}: {e}")
+        traceback.print_exc()
+        return False
+
+
+def test_normal_operation_still_works():
+    """Verify that normal operation with existing groups still works."""
+    
+    print("\n=== NORMAL OPERATION WITH EXISTING GROUP ===")
+    
+    # Mock the gitlab client to simulate an existing group
+    mock_gitlab = Mock()
+    mock_gitlab.auth.return_value = None
+    mock_gitlab.user.username = "testuser"
+    
+    # Create a mock group object
+    mock_group = Mock()
+    mock_group.path = "existing-group"
+    mock_group.name = "Existing Group"
+    
+    # Simulate groups.list() returning the existing group
+    mock_groups = Mock()
+    mock_groups.list.return_value = [mock_group]  # List with one group
+    mock_gitlab.groups = mock_groups
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(
+                base_url="https://gitlab.example.com", 
+                token="fake-token", 
+                org_name="existing-group"
+            )
+        print("✅ Normal operation works - API initialized successfully")
+        print(f"   Group set correctly: {api._group == mock_group}")
+        return True
+    except Exception as e:
+        print(f"❌ Normal operation broken: {type(e).__name__}: {e}")
+        traceback.print_exc()
+        return False
+
+
+if __name__ == "__main__":
+    print("Final verification of GitLab plugin fix...\n")
+    
+    test1_result = test_before_and_after_comparison()
+    test2_result = test_verify_settings_still_works_correctly()
+    test3_result = test_normal_operation_still_works()
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Fix addresses the core issue: {'✅ YES' if test1_result else '❌ NO'}")
+    print(f"verify_settings still works: {'✅ YES' if test2_result else '❌ NO'}")
+    print(f"Normal operation preserved: {'✅ YES' if test3_result else '❌ NO'}")
+    
+    if test1_result and test2_result and test3_result:
+        print("\n🎉 ALL TESTS PASSED! The fix successfully resolves the issue.")
+        print("\nKey improvements:")
+        print("- No more cryptic IndexError crashes")
+        print("- Meaningful NotFoundError with helpful message")
+        print("- Consistent with verify_settings behavior")
+        print("- Existing functionality preserved")
+        sys.exit(0)
+    else:
+        print("\n❌ Some tests failed!")
+        sys.exit(1)

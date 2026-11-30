@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""
+More realistic reproduction script for setuptools_scm regression issue.
+This tries to mimic the exact conditions from the issue description.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+
+def create_realistic_test_package():
+    """Create a test package that more closely mimics setuptools_scm_git_archive"""
+    temp_dir = tempfile.mkdtemp(prefix="test_scm_real_")
+    print(f"Creating realistic test package in {temp_dir}")
+    
+    # Create package structure like a tar.gz extraction
+    pkg_dir = Path(temp_dir) / "setuptools_scm_git_archive-1.2" 
+    pkg_dir.mkdir()
+    
+    # Create setup.py with setuptools_scm (similar to real package)
+    setup_py_content = '''from setuptools import setup
+
+setup(
+    name='setuptools_scm_git_archive',
+    use_scm_version=True,
+    setup_requires=['setuptools_scm'],
+    # ... other setup parameters
+)
+'''
+    (pkg_dir / "setup.py").write_text(setup_py_content)
+    
+    # Create PKG-INFO (what would be in the sdist)
+    pkg_info_content = '''Metadata-Version: 2.1
+Name: setuptools_scm_git_archive
+Version: 1.2
+Summary: setuptools_scm plugin for git archives
+Home-page: https://github.com/Changaco/setuptools_scm_git_archive
+Author: Changaco
+Author-email: changaco@changaco.oy.lc
+License: MIT
+Description: UNKNOWN
+Platform: UNKNOWN
+Classifier: Environment :: Plugins
+Classifier: Intended Audience :: Developers
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Programming Language :: Python :: 2
+Classifier: Programming Language :: Python :: 3
+Classifier: Topic :: Software Development :: Version Control
+
+UNKNOWN
+'''
+    (pkg_dir / "PKG-INFO").write_text(pkg_info_content)
+    
+    # Create the package directory structure
+    scm_git_archive_dir = pkg_dir / "setuptools_scm_git_archive"
+    scm_git_archive_dir.mkdir()
+    
+    (scm_git_archive_dir / "__init__.py").write_text('''"""
+setuptools_scm plugin for git archives
+"""
+__version__ = '1.2'
+''')
+    
+    # Create a dummy .git_archival.txt to simulate git archive state
+    (pkg_dir / ".git_archival.txt").write_text('''node: 92e8149c1f4a62fe170962b4ff8cb3d53bfa90fc
+node-date: 2019-04-26 15:30:00 +0000
+describe-name: 1.2
+ref-names: tag: 1.2
+''')
+    
+    return str(pkg_dir)
+
+def test_without_git_context(package_dir):
+    """Test version detection when there's no git context (like in sdist)"""
+    print(f"Testing version detection without git context in {package_dir}")
+    
+    old_cwd = os.getcwd()
+    os.chdir(package_dir)
+    
+    try:
+        # Remove any potential git directory to simulate sdist environment
+        if os.path.exists('.git'):
+            shutil.rmtree('.git')
+            
+        import setuptools_scm
+        
+        # This should trigger the fallback mechanism
+        version = setuptools_scm.get_version()
+        print(f"Detected version without git: {version}")
+        return version
+    except Exception as e:
+        print(f"Error getting version without git: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+    finally:
+        os.chdir(old_cwd)
+
+def test_fallback_entrypoints(package_dir):
+    """Test the fallback entrypoint mechanism directly"""
+    print(f"Testing fallback entrypoints in {package_dir}")
+    
+    old_cwd = os.getcwd()
+    os.chdir(package_dir)
+    
+    try:
+        from setuptools_scm.config import Configuration
+        from setuptools_scm._entrypoints import _version_from_entrypoints
+        
+        config = Configuration()
+        
+        # Test the fallback entrypoints directly
+        version_obj = _version_from_entrypoints(config, fallback=True)
+        
+        if version_obj:
+            from setuptools_scm.version import format_version
+            version_str = format_version(version_obj, 
+                                       version_scheme="guess-next-dev", 
+                                       local_scheme="node-and-date")
+            print(f"Fallback entrypoint version: {version_str}")
+            print(f"Version object: {version_obj}")
+            return version_str
+        else:
+            print("Fallback entrypoints returned None")
+            return None
+    except Exception as e:
+        print(f"Error in fallback entrypoints: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+    finally:
+        os.chdir(old_cwd)
+
+def test_pkginfo_directly(package_dir):
+    """Test parsing PKG-INFO directly"""
+    print(f"Testing PKG-INFO parsing directly in {package_dir}")
+    
+    old_cwd = os.getcwd()
+    os.chdir(package_dir)
+    
+    try:
+        from setuptools_scm.hacks import parse_pkginfo
+        from setuptools_scm.config import Configuration
+        
+        config = Configuration()
+        version_obj = parse_pkginfo(".", config)
+        
+        if version_obj:
+            from setuptools_scm.version import format_version
+            version_str = format_version(version_obj, 
+                                       version_scheme="guess-next-dev", 
+                                       local_scheme="node-and-date")
+            print(f"PKG-INFO version: {version_str}")
+            print(f"Version object tag: {version_obj.tag}")
+            print(f"Preformatted: {version_obj.preformatted}")
+            return version_str
+        else:
+            print("PKG-INFO parsing returned None")
+            return None
+    except Exception as e:
+        print(f"Error parsing PKG-INFO: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+    finally:
+        os.chdir(old_cwd)
+
+def test_git_archival_fallback(package_dir):
+    """Test .git_archival.txt fallback"""
+    print(f"Testing .git_archival.txt fallback in {package_dir}")
+    
+    old_cwd = os.getcwd()
+    os.chdir(package_dir)
+    
+    try:
+        from setuptools_scm.config import Configuration
+        from setuptools_scm.discover import iter_matching_entrypoints
+        
+        config = Configuration()
+        
+        # Look for git archival fallback
+        entrypoints = list(iter_matching_entrypoints(".", "setuptools_scm.parse_scm_fallback", config))
+        print(f"Found fallback entrypoints: {entrypoints}")
+        
+        for ep in entrypoints:
+            print(f"Testing entrypoint: {ep.name}")
+            if ep.name == ".git_archival.txt":
+                parser = ep.load()
+                version_obj = parser(".", config)
+                if version_obj:
+                    from setuptools_scm.version import format_version
+                    version_str = format_version(version_obj,
+                                               version_scheme="guess-next-dev",
+                                               local_scheme="node-and-date")
+                    print(f"Git archival version: {version_str}")
+                    return version_str
+        
+        print("No .git_archival.txt entrypoint found or it returned None")
+        return None
+    except Exception as e:
+        print(f"Error in git archival fallback: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+    finally:
+        os.chdir(old_cwd)
+
+def main():
+    """Main reproduction function"""
+    print("=" * 70)
+    print("Realistic reproduction of setuptools_scm regression issue")
+    print("=" * 70)
+    
+    # Create test package
+    package_dir = create_realistic_test_package()
+    
+    try:
+        print("\n1. Testing version detection without git context:")
+        version1 = test_without_git_context(package_dir)
+        
+        print("\n2. Testing fallback entrypoints directly:")
+        version2 = test_fallback_entrypoints(package_dir)
+        
+        print("\n3. Testing PKG-INFO parsing directly:")
+        version3 = test_pkginfo_directly(package_dir)
+        
+        print("\n4. Testing .git_archival.txt fallback:")
+        version4 = test_git_archival_fallback(package_dir)
+        
+        print("\n" + "=" * 70)
+        print("Results Summary:")
+        print(f"Without git context: {version1}")
+        print(f"Fallback entrypoints: {version2}")
+        print(f"PKG-INFO direct: {version3}")
+        print(f"Git archival: {version4}")
+        
+        # Check for the 0.0 issue
+        versions = [version1, version2, version3, version4]
+        zero_versions = [v for v in versions if v and ("0.0" in str(v) or v == "0.0")]
+        
+        if zero_versions:
+            print("❌ ISSUE REPRODUCED: Some version detection returned 0.0!")
+            return True
+        else:
+            print("✅ All version detections worked correctly (so far)")
+            return False
+            
+    finally:
+        # Cleanup
+        shutil.rmtree(package_dir)
+        print(f"\nCleaned up {package_dir}")
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,144 @@
+#!/usr/bin/env python
+"""
+Test to verify that the fix for treq.collect() properly closes transport
+when collector function throws an exception.
+"""
+
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.testing import StringTransport
+
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_transport_closure():
+    """Test that when collector throws exception, transport is closed and deferred errbacks."""
+    
+    # Test the _BodyCollector directly to simulate real Twisted behavior
+    finished_deferred = Deferred()
+    collected_data = []
+    
+    def failing_collector(data):
+        collected_data.append(data)
+        if data == b'bad_data':
+            raise ValueError("Collector intentionally fails on bad_data")
+    
+    # Create the BodyCollector
+    collector = _BodyCollector(finished_deferred, failing_collector)
+    
+    # Simulate Twisted's makeConnection call which sets transport
+    mock_transport = mock.Mock()
+    collector.makeConnection(mock_transport)
+    
+    # Verify transport is set
+    assert collector.transport == mock_transport
+    print("✓ Transport correctly assigned to collector")
+    
+    # Send normal data first
+    collector.dataReceived(b'good_data')
+    assert collected_data == [b'good_data']
+    print("✓ Normal data received correctly")
+    
+    # Check that transport has not been closed yet
+    assert not mock_transport.loseConnection.called
+    print("✓ Transport not closed before exception")
+    
+    # Now send bad data that causes collector to fail
+    exception_caught = False
+    try:
+        collector.dataReceived(b'bad_data')
+    except ValueError as e:
+        exception_caught = True
+        assert str(e) == "Collector intentionally fails on bad_data"
+        print("✓ Collector exception properly propagated")
+    
+    assert exception_caught
+    assert collected_data == [b'good_data', b'bad_data']
+    print("✓ Bad data was passed to collector before it failed")
+    
+    # Check that transport was closed
+    assert mock_transport.loseConnection.called
+    print("✓ Transport was closed after collector exception")
+    
+    # Check that deferred was errbacked
+    assert isinstance(finished_deferred.result, Failure)
+    assert isinstance(finished_deferred.result.value, ValueError)
+    assert str(finished_deferred.result.value) == "Collector intentionally fails on bad_data"
+    print("✓ Deferred was errbacked with collector's exception")
+
+
+def test_collector_exception_with_none_transport():
+    """Test that collector handles case where transport is None gracefully."""
+    
+    finished_deferred = Deferred()
+    
+    def failing_collector(data):
+        raise RuntimeError("Collector fails")
+    
+    # Create the BodyCollector
+    collector = _BodyCollector(finished_deferred, failing_collector)
+    
+    # Manually set transport to None (edge case)
+    collector.transport = None
+    
+    # Send data that causes collector to fail
+    exception_caught = False
+    try:
+        collector.dataReceived(b'any_data')
+    except RuntimeError as e:
+        exception_caught = True
+        assert str(e) == "Collector fails"
+        print("✓ Collector exception properly propagated with None transport")
+    
+    assert exception_caught
+    
+    # Check that deferred was still errbacked even with None transport
+    assert isinstance(finished_deferred.result, Failure)
+    assert isinstance(finished_deferred.result.value, RuntimeError)
+    print("✓ Deferred errbacked even with None transport")
+
+
+def test_normal_operation_unchanged():
+    """Test that normal operation still works correctly."""
+    
+    finished_deferred = Deferred()
+    collected_data = []
+    
+    def normal_collector(data):
+        collected_data.append(data)
+    
+    # Create the BodyCollector
+    collector = _BodyCollector(finished_deferred, normal_collector)
+    
+    # Simulate Twisted's makeConnection
+    mock_transport = mock.Mock()
+    collector.makeConnection(mock_transport)
+    
+    # Send normal data
+    collector.dataReceived(b'data1')
+    collector.dataReceived(b'data2')
+    
+    # Signal completion
+    collector.connectionLost(Failure(ResponseDone()))
+    
+    # Check normal operation
+    assert collected_data == [b'data1', b'data2']
+    assert finished_deferred.result is None
+    assert not mock_transport.loseConnection.called  # Transport should not be closed normally
+    print("✓ Normal operation unchanged")
+
+
+if __name__ == "__main__":
+    print("=== Testing collector exception with proper transport ===")
+    test_collector_exception_transport_closure()
+    
+    print("\n=== Testing collector exception with None transport ===")
+    test_collector_exception_with_none_transport()
+    
+    print("\n=== Testing normal operation ===")
+    test_normal_operation_unchanged()
+    
+    print("\n🎉 All tests passed! Fix verified.")

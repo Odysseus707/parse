@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to ensure the IFDRational fix doesn't break existing functionality.
+"""
+
+from PIL import Image, ImageOps
+from PIL.TiffImagePlugin import IFDRational
+import tempfile
+import os
+
+def test_normal_exif():
+    """Test that normal EXIF operations still work."""
+    print("Testing normal EXIF operations...")
+    
+    with Image.open('Tests/images/exif_gps.jpg') as img:
+        exif = img.getexif()
+        # Test tobytes without IFDRational issues
+        try:
+            data = exif.tobytes()
+            print("  SUCCESS: Normal EXIF tobytes works")
+        except Exception as e:
+            print(f"  ERROR: Normal EXIF tobytes failed: {e}")
+            return False
+            
+        # Test exif_transpose without orientation
+        try:
+            transposed = ImageOps.exif_transpose(img)
+            print("  SUCCESS: exif_transpose without orientation works")
+        except Exception as e:
+            print(f"  ERROR: exif_transpose without orientation failed: {e}")
+            return False
+            
+    return True
+
+def test_exif_with_orientation():
+    """Test exif_transpose with orientation but no problematic IFDRational."""
+    print("Testing exif_transpose with orientation...")
+    
+    with Image.open('Tests/images/exif_gps.jpg') as img:
+        exif = img.getexif()
+        exif[0x0112] = 6  # Add orientation
+        
+        # Create image with EXIF
+        img_copy = img.copy()
+        img_copy.info['exif'] = exif.tobytes()
+        
+        try:
+            transposed = ImageOps.exif_transpose(img_copy)
+            print("  SUCCESS: exif_transpose with orientation works")
+            return True
+        except Exception as e:
+            print(f"  ERROR: exif_transpose with orientation failed: {e}")
+            return False
+
+def test_problematic_ifdrational():
+    """Test the specific case that was failing."""
+    print("Testing problematic IFDRational case...")
+    
+    with Image.open('Tests/images/exif_gps.jpg') as img:
+        exif = img.getexif()
+        exif[0x0112] = 6  # Add orientation
+        
+        # Get GPS IFD and add explicit IFDRational
+        gps_ifd = exif.get_ifd(0x8825)
+        gps_ifd[5] = IFDRational(2.2)  # GPSAltitude
+        
+        # Create image with EXIF
+        img_copy = img.copy()
+        img_copy.info['exif'] = exif.tobytes()
+        
+        try:
+            transposed = ImageOps.exif_transpose(img_copy)
+            print("  SUCCESS: exif_transpose with IFDRational works")
+            return True
+        except Exception as e:
+            print(f"  ERROR: exif_transpose with IFDRational failed: {e}")
+            return False
+
+def test_various_ifdrational_values():
+    """Test various IFDRational values."""
+    print("Testing various IFDRational values...")
+    
+    test_values = [2.2, 0.0, 1.0, 100.5, -5.25]
+    
+    for val in test_values:
+        try:
+            rat = IFDRational(val)
+            with Image.open('Tests/images/exif_gps.jpg') as img:
+                exif = img.getexif()
+                exif[0x0112] = 6
+                
+                gps_ifd = exif.get_ifd(0x8825)
+                gps_ifd[5] = rat
+                
+                img_copy = img.copy()
+                img_copy.info['exif'] = exif.tobytes()
+                
+                transposed = ImageOps.exif_transpose(img_copy)
+            print(f"  SUCCESS: IFDRational({val}) works")
+        except Exception as e:
+            print(f"  ERROR: IFDRational({val}) failed: {e}")
+            return False
+    
+    return True
+
+def test_edge_cases():
+    """Test edge cases."""
+    print("Testing edge cases...")
+    
+    # Test with different EXIF manipulations
+    with Image.open('Tests/images/exif_gps.jpg') as img:
+        try:
+            # Test multiple tobytes calls
+            exif = img.getexif()
+            data1 = exif.tobytes()
+            data2 = exif.tobytes()
+            
+            # They should be the same
+            if data1 == data2:
+                print("  SUCCESS: Multiple tobytes calls consistent")
+            else:
+                print("  WARNING: Multiple tobytes calls differ")
+                
+            # Test with save/load cycle
+            with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
+                img.save(tmp.name, format='JPEG', exif=exif.tobytes())
+                with Image.open(tmp.name) as img2:
+                    exif2 = img2.getexif()
+                    data3 = exif2.tobytes()
+                os.unlink(tmp.name)
+                print("  SUCCESS: Save/load cycle works")
+                
+        except Exception as e:
+            print(f"  ERROR: Edge case failed: {e}")
+            return False
+    
+    return True
+
+def main():
+    """Run all tests."""
+    print("Running comprehensive tests for IFDRational fix...\n")
+    
+    tests = [
+        test_normal_exif,
+        test_exif_with_orientation,
+        test_problematic_ifdrational,
+        test_various_ifdrational_values,
+        test_edge_cases,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+            print()  # Blank line between tests
+        except Exception as e:
+            print(f"  ERROR: Test {test.__name__} crashed: {e}")
+            print()
+    
+    print(f"Results: {passed}/{total} tests passed")
+    if passed == total:
+        print("All tests PASSED!")
+        return True
+    else:
+        print("Some tests FAILED!")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

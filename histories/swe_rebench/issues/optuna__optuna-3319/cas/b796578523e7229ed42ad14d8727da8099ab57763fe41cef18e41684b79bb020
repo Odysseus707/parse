@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix works end-to-end.
+"""
+
+import optuna
+import numpy as np
+from optuna._transform import _SearchSpaceTransform
+from optuna.distributions import IntUniformDistribution, LogUniformDistribution
+
+
+def test_untransform_fix():
+    """Test that untransform now clamps values properly."""
+    print("=== Testing Untransform Fix ===")
+    
+    search_space = {
+        'int_param': IntUniformDistribution(high=6, low=3, step=1),
+        'float_param': LogUniformDistribution(high=0.001, low=1e-05)
+    }
+    
+    trans = _SearchSpaceTransform(search_space)
+    
+    # Test problematic transformed values that used to produce out-of-bounds results
+    test_cases = [
+        # (transformed_values, expected_clamped_results)
+        ([6.5001, -11.513], {'int_param': 6, 'float_param': 9.999e-06}),  # Previously produced 7 and 9.999e-06
+        ([7.0, -12.0], {'int_param': 6, 'float_param': 1e-05}),           # Should clamp both
+        ([2.0, -10.0], {'int_param': 3, 'float_param': 0.001}),           # Should clamp both to lower bounds
+    ]
+    
+    for transformed_vals, expected in test_cases:
+        transformed_array = np.array(transformed_vals)
+        result = trans.untransform(transformed_array)
+        print(f"Transformed: {transformed_vals}")
+        print(f"Untransformed: {result}")
+        print(f"Expected: {expected}")
+        
+        # Check integer parameter is clamped
+        int_val = result['int_param']
+        assert int_val <= 6 and int_val >= 3, f"Integer parameter {int_val} not clamped properly"
+        
+        # Check float parameter is handled (the _contains fix should handle tiny violations)
+        float_val = result['float_param']
+        float_dist = search_space['float_param']
+        contains_result = float_dist._contains(float_val)
+        print(f"Float value {float_val} contains: {contains_result}")
+        print()
+
+
+def test_contains_fix():
+    """Test that _contains now tolerates precision errors.""" 
+    print("=== Testing Contains Fix ===")
+    
+    # Test float distribution
+    float_dist = LogUniformDistribution(high=0.001, low=1e-05)
+    
+    # These values were problematic in the original issue
+    problematic_values = [
+        9.999999999999997e-06,  # Slightly below 1e-05
+        0.0010000000000000002,   # Slightly above 0.001
+    ]
+    
+    for val in problematic_values:
+        result = float_dist._contains(val)
+        print(f"Float {val} in [{float_dist.low}, {float_dist.high}]: {result}")
+        # These should now return True due to tolerance
+        assert result, f"Value {val} should be accepted with tolerance"
+    
+    # Test integer distribution
+    int_dist = IntUniformDistribution(high=6, low=3, step=1)
+    
+    # These values were problematic
+    problematic_int_values = [
+        6.000000000000001,  # Slightly above 6
+        2.999999999999999,  # Slightly below 3
+    ]
+    
+    for val in problematic_int_values:
+        result = int_dist._contains(val)
+        print(f"Integer {val} in [{int_dist.low}, {int_dist.high}]: {result}")
+        # These should now return True due to tolerance
+        assert result, f"Value {val} should be accepted with tolerance"
+
+
+def test_end_to_end():
+    """Test the complete flow with CmaEsSampler."""
+    print("=== Testing End-to-End Flow ===")
+    
+    def objective(trial):
+        # Parameters similar to the issue report
+        lr = trial.suggest_float("learning_rate", 1e-5, 1e-3, log=True)
+        filter_size = trial.suggest_int("filter_size", 3, 6)
+        return (lr - 5e-4)**2 + (filter_size - 4.5)**2
+    
+    # Capture warnings to count them
+    import io
+    import sys
+    from contextlib import redirect_stderr
+    
+    sampler = optuna.samplers.CmaEsSampler(
+        n_startup_trials=0,  # Start CMA-ES immediately
+        warn_independent_sampling=True,
+        seed=42
+    )
+    
+    study = optuna.create_study(sampler=sampler)
+    
+    f = io.StringIO()
+    with redirect_stderr(f):
+        study.optimize(objective, n_trials=20)
+    
+    warning_output = f.getvalue()
+    warning_count = warning_output.count("sampled independently")
+    
+    print(f"Number of independent sampling warnings: {warning_count}")
+    print(f"Best params: {study.best_params}")
+    print(f"Best value: {study.best_value}")
+    
+    # With our fixes, we expect fewer or no warnings
+    print(f"Fix effectiveness: {'GOOD' if warning_count < 5 else 'NEEDS IMPROVEMENT'}")
+
+
+if __name__ == "__main__":
+    test_untransform_fix()
+    test_contains_fix()
+    test_end_to_end()

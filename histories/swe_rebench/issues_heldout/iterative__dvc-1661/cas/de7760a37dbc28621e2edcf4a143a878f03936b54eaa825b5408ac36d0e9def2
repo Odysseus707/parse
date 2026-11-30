@@ -1,0 +1,118 @@
+#!/usr/bin/env python
+
+"""
+Comprehensive test to validate that the fix works correctly.
+"""
+
+import os
+import tempfile
+import shutil
+import time
+from dvc.main import main
+from dvc.utils.fs import get_mtime_and_size
+
+def test_fix_validation():
+    """Validate that our fix resolves the issue while maintaining correct behavior."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="dvc_fix_validation_")
+    print(f"Created temp directory: {temp_dir}")
+    
+    try:
+        # Create test directory structure
+        data_dir = os.path.join(temp_dir, "project", "data", "images")
+        os.makedirs(data_dir)
+        
+        # Create files that exceed LARGE_DIR_SIZE threshold
+        for i in range(120):
+            file_path = os.path.join(data_dir, f"img_{i:03d}.png")
+            with open(file_path, "wb") as f:
+                f.write(b"PNG" + b"x" * 2000 + f"Image {i}".encode())
+        
+        print(f"Created 120 image files in {data_dir}")
+        
+        # Test the mtime behavior directly
+        print("\n--- Testing mtime behavior ---")
+        initial_mtime, initial_size = get_mtime_and_size(data_dir)
+        print(f"Initial mtime: {initial_mtime}, size: {initial_size}")
+        
+        # Touch several files (simulating what might happen on reboot/access)
+        time.sleep(2)
+        files_to_touch = [f"img_{i:03d}.png" for i in [5, 15, 25, 35]]
+        for filename in files_to_touch:
+            file_path = os.path.join(data_dir, filename)
+            current_time = time.time()
+            os.utime(file_path, (current_time, current_time))
+            print(f"Touched {filename}")
+        
+        new_mtime, new_size = get_mtime_and_size(data_dir)
+        print(f"After touching files - mtime: {new_mtime}, size: {new_size}")
+        
+        if initial_mtime == new_mtime:
+            print("✅ SUCCESS: Directory mtime unchanged despite file touches")
+        else:
+            print("❌ FAILURE: Directory mtime changed unexpectedly")
+            return False
+            
+        # Test with actual DVC workflow
+        print("\n--- Testing DVC workflow ---")
+        original_cwd = os.getcwd()
+        os.chdir(os.path.dirname(os.path.dirname(data_dir)))
+        
+        # Initialize DVC
+        ret = main(["init", "--no-scm"])
+        if ret != 0:
+            print("Failed to initialize DVC")
+            return False
+            
+        # Add directory to DVC
+        print("Adding directory to DVC...")
+        ret = main(["add", "project/data/images"])
+        if ret != 0:
+            print("Failed to add directory")
+            return False
+            
+        # First status - should compute MD5
+        print("First status (should compute MD5)...")
+        ret = main(["status"])
+        if ret != 0:
+            print("First status failed")
+            return False
+            
+        # Second status - should NOT compute MD5 (cached)
+        print("Second status (should use cached MD5)...")
+        ret = main(["status"])
+        if ret != 0:
+            print("Second status failed") 
+            return False
+            
+        # Third status after touching files - should NOT compute MD5
+        print("Touching files and running third status...")
+        for filename in [f"img_{i:03d}.png" for i in [50, 60, 70]]:
+            file_path = os.path.join("project/data/images", filename)
+            current_time = time.time()
+            os.utime(file_path, (current_time, current_time))
+            
+        ret = main(["status"])
+        if ret != 0:
+            print("Third status failed")
+            return False
+            
+        print("✅ All tests passed! Fix is working correctly.")
+        return True
+        
+    except Exception as e:
+        print(f"❌ Test failed with exception: {e}")
+        return False
+        
+    finally:
+        # Cleanup
+        try:
+            os.chdir(original_cwd)
+        except:
+            pass
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up temp directory: {temp_dir}")
+
+if __name__ == "__main__":
+    success = test_fix_validation()
+    exit(0 if success else 1)

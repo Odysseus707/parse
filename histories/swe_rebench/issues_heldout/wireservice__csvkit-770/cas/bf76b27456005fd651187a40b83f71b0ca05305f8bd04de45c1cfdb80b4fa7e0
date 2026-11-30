@@ -1,0 +1,185 @@
+#!/usr/bin/env python
+"""
+Comprehensive test for csvstat frequent values functionality.
+"""
+
+import subprocess
+import tempfile
+import os
+import re
+
+def create_test_csv_with_many_values():
+    """Create a test CSV with exactly 10 unique values with different frequencies."""
+    content = "letter\n"
+    # Add letters with decreasing frequencies: A=10, B=9, C=8, ..., J=1
+    for letter in 'ABCDEFGHIJ':
+        freq = ord('K') - ord(letter)  # K=11, so A=1, B=2, etc. Wait, let me fix this
+        freq = 11 - (ord(letter) - ord('A') + 1)  # A=10, B=9, ..., J=1
+        for _ in range(freq):
+            content += f"{letter}\n"
+    
+    # Write to temp file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False) as f:
+        f.write(content)
+        return f.name
+
+def run_csvstat(csv_file, extra_args=None):
+    """Run csvstat with given arguments and return output."""
+    cmd = ['python', '-m', 'csvkit.utilities.csvstat']
+    if extra_args:
+        cmd.extend(extra_args)
+    cmd.append(csv_file)
+    
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd='/workspace/wireservice__csvkit__1.0')
+    return result.stdout, result.stderr, result.returncode
+
+def count_frequent_values(freq_line):
+    """Extract and count the number of frequent values from frequency output."""
+    matches = re.findall(r'"([^"]+)":\s*(\d+)', freq_line)
+    return len(matches), matches
+
+def test_default_behavior():
+    """Test that default behavior still shows 5 values."""
+    print("=== Testing Default Behavior (should show 5 values) ===")
+    
+    csv_file = create_test_csv_with_many_values()
+    try:
+        stdout, stderr, returncode = run_csvstat(csv_file, ['--freq'])
+        
+        if returncode != 0:
+            print(f"ERROR: Return code {returncode}")
+            print(f"STDERR: {stderr}")
+            return
+            
+        # Find the frequency line
+        lines = stdout.strip().split('\n')
+        freq_line = None
+        for line in lines:
+            if '{' in line and '"' in line:
+                freq_line = line
+                break
+                
+        if freq_line:
+            count, values = count_frequent_values(freq_line)
+            print(f"Values shown: {count}")
+            print(f"Values: {values}")
+            
+            if count == 5:
+                print("✓ PASS: Default behavior shows 5 values")
+            else:
+                print(f"✗ FAIL: Expected 5 values, got {count}")
+        else:
+            print("✗ FAIL: Could not find frequency data")
+            
+    finally:
+        os.unlink(csv_file)
+
+def test_custom_count(count_val):
+    """Test custom frequency count."""
+    print(f"\n=== Testing Custom Count (-f {count_val}) ===")
+    
+    csv_file = create_test_csv_with_many_values()
+    try:
+        stdout, stderr, returncode = run_csvstat(csv_file, ['-f', str(count_val), '--freq'])
+        
+        if returncode != 0:
+            print(f"ERROR: Return code {returncode}")
+            print(f"STDERR: {stderr}")
+            return
+            
+        # Find the frequency line
+        lines = stdout.strip().split('\n')
+        freq_line = None
+        for line in lines:
+            if '{' in line and '"' in line:
+                freq_line = line
+                break
+                
+        if freq_line:
+            actual_count, values = count_frequent_values(freq_line)
+            expected_count = min(count_val, 10)  # Cap at 10 since we only have 10 unique values
+            print(f"Requested: {count_val}, Actual: {actual_count}, Available: 10")
+            print(f"Values: {values}")
+            
+            if actual_count == expected_count:
+                print(f"✓ PASS: Correctly shows {actual_count} values")
+            else:
+                print(f"✗ FAIL: Expected {expected_count} values, got {actual_count}")
+        else:
+            print("✗ FAIL: Could not find frequency data")
+            
+    finally:
+        os.unlink(csv_file)
+
+def test_edge_cases():
+    """Test edge cases."""
+    print("\n=== Testing Edge Cases ===")
+    
+    csv_file = create_test_csv_with_many_values()
+    
+    # Test with 1
+    try:
+        stdout, stderr, returncode = run_csvstat(csv_file, ['-f', '1', '--freq'])
+        if returncode == 0:
+            lines = stdout.strip().split('\n')
+            freq_line = None
+            for line in lines:
+                if '{' in line and '"' in line:
+                    freq_line = line
+                    break
+            if freq_line:
+                count, values = count_frequent_values(freq_line)
+                if count == 1:
+                    print("✓ PASS: -f 1 shows 1 value")
+                else:
+                    print(f"✗ FAIL: -f 1 shows {count} values")
+        else:
+            print(f"✗ FAIL: -f 1 failed with return code {returncode}")
+    finally:
+        os.unlink(csv_file)
+        csv_file = create_test_csv_with_many_values()
+    
+    # Test with large number
+    try:
+        stdout, stderr, returncode = run_csvstat(csv_file, ['-f', '100', '--freq'])
+        if returncode == 0:
+            lines = stdout.strip().split('\n')
+            freq_line = None
+            for line in lines:
+                if '{' in line and '"' in line:
+                    freq_line = line
+                    break
+            if freq_line:
+                count, values = count_frequent_values(freq_line)
+                if count == 10:  # Should show all available values
+                    print("✓ PASS: -f 100 shows all 10 available values")
+                else:
+                    print(f"✗ FAIL: -f 100 shows {count} values instead of 10")
+        else:
+            print(f"✗ FAIL: -f 100 failed with return code {returncode}")
+    finally:
+        os.unlink(csv_file)
+
+def test_help_message():
+    """Test that help message includes the new option."""
+    print("\n=== Testing Help Message ===")
+    
+    result = subprocess.run(['python', '-m', 'csvkit.utilities.csvstat', '--help'], 
+                          capture_output=True, text=True, cwd='/workspace/wireservice__csvkit__1.0')
+    
+    if '-f FREQ_COUNT' in result.stdout and '--freq-count' in result.stdout:
+        print("✓ PASS: Help message includes -f/--freq-count option")
+    else:
+        print("✗ FAIL: Help message missing -f/--freq-count option")
+    if 'Number of frequent values to display' in result.stdout:
+        print("✓ PASS: Help message includes description")
+    else:
+        print("✗ FAIL: Help message missing description")
+
+if __name__ == '__main__':
+    test_default_behavior()
+    test_custom_count(3)
+    test_custom_count(7)
+    test_custom_count(10)
+    test_edge_cases()
+    test_help_message()

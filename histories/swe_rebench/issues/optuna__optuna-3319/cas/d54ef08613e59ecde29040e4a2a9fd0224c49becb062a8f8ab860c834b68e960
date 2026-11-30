@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+More precise reproduction of the floating-point precision issue.
+"""
+
+import optuna
+import numpy as np
+from optuna._transform import _SearchSpaceTransform
+from optuna.distributions import IntUniformDistribution, LogUniformDistribution
+
+
+def demonstrate_precision_issue():
+    """Demonstrate the exact precision issue from the bug report."""
+    print("=== Demonstrating Precision Issue ===")
+    
+    # Recreate the exact search space from the issue
+    search_space = {
+        'initial_learning_rate': LogUniformDistribution(high=0.001, low=1e-05),
+        'base_filter_size_ln2': IntUniformDistribution(high=6, low=3, step=1),
+    }
+    
+    trans = _SearchSpaceTransform(search_space)
+    
+    # These are the problematic values from the issue description
+    # initial_learning_rate: 9.999999999999997e-06 < 1e-05 (out of bounds)
+    # base_filter_size_ln2: 7 > 6 (out of bounds)
+    problematic_values = np.array([
+        -11.513,  # This transforms to ~9.999e-6 which is < 1e-05
+        6.5001    # This transforms to 7 which is > 6
+    ])
+    
+    print(f"Input transformed values: {problematic_values}")
+    
+    # Untransform the problematic values
+    untransformed = trans.untransform(problematic_values)
+    print(f"Untransformed params: {untransformed}")
+    
+    # Check containment for each parameter
+    for name, value in untransformed.items():
+        dist = search_space[name]
+        internal_repr = dist.to_internal_repr(value)
+        contains_result = dist._contains(internal_repr)
+        print(f"{name}:")
+        print(f"  Value: {value}")
+        print(f"  Bounds: [{dist.low}, {dist.high}]")
+        print(f"  Internal repr: {internal_repr}")
+        print(f"  Contains: {contains_result}")
+        if not contains_result:
+            print(f"  *** OUT OF BOUNDS ***")
+        print()
+
+
+def test_with_actual_cmaes():
+    """Test with actual CmaEsSampler to see warnings."""
+    print("=== Testing with Actual CmaEsSampler ===")
+    
+    def objective(trial):
+        # Use parameters similar to the issue description
+        lr = trial.suggest_float("initial_learning_rate", 1e-5, 1e-3, log=True)
+        filter_size = trial.suggest_int("base_filter_size_ln2", 3, 6, step=1)
+        return (lr - 5e-4)**2 + (filter_size - 4.5)**2
+    
+    # Enable warning logging to see the issue
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    
+    # Run multiple studies with different seeds to increase chance of hitting the issue
+    warning_count = 0
+    total_trials = 0
+    
+    for seed in range(20):
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(
+                seed=seed, 
+                n_startup_trials=0,  # Start CMA-ES immediately
+                warn_independent_sampling=True
+            )
+        )
+        
+        # Capture warnings
+        import io
+        import sys
+        from contextlib import redirect_stderr
+        
+        f = io.StringIO()
+        with redirect_stderr(f):
+            try:
+                study.optimize(objective, n_trials=50)
+            except Exception as e:
+                print(f"Study {seed} failed: {e}")
+                continue
+                
+        warning_output = f.getvalue()
+        if "sampled independently" in warning_output:
+            warning_lines = [line for line in warning_output.split('\n') if "sampled independently" in line]
+            warning_count += len(warning_lines)
+            print(f"Study {seed}: {len(warning_lines)} warnings")
+            if len(warning_lines) > 0:
+                print(f"  Example: {warning_lines[0]}")
+        
+        total_trials += len(study.trials)
+    
+    print(f"\nTotal: {warning_count} warnings in {total_trials} trials")
+    if warning_count > 0:
+        print("*** ISSUE REPRODUCED: Independent sampling warnings detected ***")
+    else:
+        print("No warnings detected in this run")
+
+
+if __name__ == "__main__":
+    demonstrate_precision_issue()
+    test_with_actual_cmaes()

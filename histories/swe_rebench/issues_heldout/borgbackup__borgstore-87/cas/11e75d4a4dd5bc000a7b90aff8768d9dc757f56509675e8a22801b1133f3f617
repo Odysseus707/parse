@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Test the final solution - store creation should now be fast even with high nesting.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+
+
+def test_performance_improvement():
+    """Test that store creation is now fast even with high nesting levels"""
+    print("=== Testing Performance Improvement ===")
+    
+    nesting_levels = [1, 2, 3]  
+    
+    for level in nesting_levels:
+        print(f"\nTesting nesting level {level}:")
+        expected_dirs = 1 if level == 0 else (256 if level == 1 else (65536 if level == 2 else 16777216))
+        print(f"  Would have created {expected_dirs:,} directories with old approach")
+        
+        with tempfile.TemporaryDirectory() as tmpdir:
+            start_time = time.time()
+            
+            # This should now be fast because we don't pre-create directories by default
+            backend = PosixFS(Path(tmpdir) / f"store_level_{level}")
+            store = Store(backend=backend, levels={"test": [level]})
+            store.create()  # Default: precreate_nesting_dirs=False
+            
+            create_time = time.time() - start_time
+            print(f"  Store creation: {create_time:.6f}s (was 30+ seconds for level 3!)")
+            
+            # Test that we can still store data (lazy creation works)
+            start_time = time.time()
+            with store:
+                # Store a few items to trigger directory creation
+                for i in range(3):
+                    key = f"test/{i:08x}"
+                    store.store(key, f"data for item {i}".encode())
+            store_time = time.time() - start_time
+            print(f"  Storing 3 items: {store_time:.6f}s")
+
+
+def test_explicit_precreation_option():
+    """Test that we can still explicitly pre-create directories if wanted"""
+    print("\n=== Testing Explicit Pre-creation Option ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "explicit_precreate")
+        store = Store(backend=backend, levels={"test": [1]})  # Level 1: 256 directories
+        
+        start_time = time.time()
+        store.create(precreate_nesting_dirs=True)  # Explicitly request pre-creation
+        create_time = time.time() - start_time
+        print(f"Explicit pre-creation (level 1): {create_time:.4f}s")
+        
+        # Should still work for storing data
+        with store:
+            store.store("test/abcd1234", b"test data")
+        print("Data storage still works with explicit pre-creation")
+
+
+def test_interactive_use_case_fixed():
+    """Test that the interactive use case mentioned in the issue is now fixed"""
+    print("\n=== Testing Fixed Interactive Use Case ===")
+    
+    # "repos are often created interactively" - this should now be fast (< 1 second)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        start_time = time.time()
+        
+        backend = PosixFS(Path(tmpdir) / "interactive_repo")
+        store = Store(backend=backend, levels={"data": [2], "meta": [1]})  # Typical borg repo config
+        store.create()  # Fast by default now!
+        
+        create_time = time.time() - start_time
+        print(f"Interactive repo creation time: {create_time:.6f}s")
+        print(f"  Status: {'FIXED - Fast!' if create_time < 1.0 else 'Still slow'}")
+        
+        # Simulate initial backup - store some data
+        start_time = time.time()
+        with store:
+            # First backup uses lazy directory creation
+            for i in range(5):
+                store.store(f"data/{i:032x}", f"backup data chunk {i}".encode())
+                store.store(f"meta/chunk_{i}", f"metadata for chunk {i}".encode())
+        backup_time = time.time() - start_time
+        print(f"Initial backup (5 data + 5 meta items): {backup_time:.6f}s")
+
+
+if __name__ == "__main__":
+    test_performance_improvement()
+    test_explicit_precreation_option()
+    test_interactive_use_case_fixed()

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for Matrix transaction ID fix.
+Tests various scenarios including login resets.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+import requests
+
+
+def test_transaction_id_comprehensive():
+    """Comprehensive test of transaction ID behavior."""
+    
+    print("=== Comprehensive Matrix Transaction ID Test ===")
+    
+    # Create a Matrix notification instance
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#testroom'],
+        version='3'  # Matrix v3
+    )
+    
+    # Mock responses to simulate a real Matrix server
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#testroom:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    mock_response = MagicMock()
+    mock_response.content = str(response_obj).replace("'", '"').encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track ALL the URLs that are called
+    all_called_urls = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track all PUT requests to see transaction IDs."""
+        all_called_urls.append(url)
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]  # Remove query params
+            print(f"  Message sent with transaction ID: {txn_id}")
+        return mock_response
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests (for login, room join, etc.)"""
+        return mock_response
+        
+    def track_get(url, *args, **kwargs):
+        """Track GET requests (for room info, etc.)"""
+        return mock_response
+    
+    print("\n--- Test 1: Multiple messages in same session ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        for i in range(5):
+            result = obj.send(body=f"Message {i+1}")
+            print(f"Message {i+1}: {'✓ Success' if result else '✗ Failed'}")
+    
+    # Check transaction IDs from first batch
+    send_urls_1 = [url for url in all_called_urls if '/send/m.room.message/' in url]
+    txn_ids_1 = []
+    for url in send_urls_1:
+        txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+        txn_ids_1.append(int(txn_id))  # Convert to int for easier comparison
+    
+    print(f"First batch transaction IDs: {txn_ids_1}")
+    
+    print("\n--- Test 2: Simulate new login (counter should reset) ---")
+    # Simulate a new login by calling _login() directly
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        # This should reset the transaction ID counter
+        obj._login()
+        
+        # Send another message
+        result = obj.send(body="Message after login reset")
+        print(f"Message after login reset: {'✓ Success' if result else '✗ Failed'}")
+    
+    # Check all transaction IDs
+    send_urls_all = [url for url in all_called_urls if '/send/m.room.message/' in url]
+    txn_ids_all = []
+    for url in send_urls_all:
+        txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+        txn_ids_all.append(int(txn_id))
+    
+    print(f"All transaction IDs: {txn_ids_all}")
+    
+    # Find the last few transaction IDs to check reset behavior
+    last_few = txn_ids_all[-3:]  # Last message from first batch + login + message after login
+    print(f"Last few transaction IDs: {last_few}")
+    
+    # Verify no duplicates in the sequence
+    if len(txn_ids_all) == len(set(txn_ids_all)):
+        print("✅ All transaction IDs are unique")
+    else:
+        print("❌ Found duplicate transaction IDs")
+        return False
+    
+    # Verify the counter incremented properly in first batch (0,1,2,3,4)
+    expected_first_batch = list(range(5))
+    if txn_ids_1 == expected_first_batch:
+        print("✅ First batch has correct sequential transaction IDs")
+    else:
+        print(f"❌ First batch transaction IDs incorrect. Expected: {expected_first_batch}, Got: {txn_ids_1}")
+        return False
+    
+    print("\n✅ All comprehensive tests passed!")
+    return True
+
+
+if __name__ == "__main__":
+    success = test_transaction_id_comprehensive()
+    sys.exit(0 if success else 1)

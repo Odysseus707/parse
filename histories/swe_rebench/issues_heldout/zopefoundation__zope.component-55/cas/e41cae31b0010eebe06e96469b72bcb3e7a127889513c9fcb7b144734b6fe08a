@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Test to verify that utility with factory and permission now works correctly.
+This could be added to the official test suite.
+"""
+
+import unittest
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+
+def _makeConfigContext():
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+class TestUtilityFactoryWithPermission(unittest.TestCase):
+
+    def _callFUT(self, *args, **kw):
+        return utility(*args, **kw)
+
+    def test_w_factory_w_provides_w_permission(self):
+        """Test that utility with factory, provides, and permission wraps factory correctly"""
+        from zope.component.security import protectedFactory
+        
+        class ITestUtility(Interface):
+            def some_method(self):
+                "A test method"
+        
+        @implementer(ITestUtility)
+        class TestFactory:
+            def some_method(self):
+                return "called"
+        
+        context = _makeConfigContext()
+        self._callFUT(context, factory=TestFactory, provides=ITestUtility, permission='zope.View')
+        
+        # Should create 2 actions
+        self.assertEqual(len(context._actions), 2)
+        
+        # First action should be registerUtility
+        action_discriminator, action_details = context._actions[0]
+        self.assertEqual(action_discriminator, ())
+        self.assertEqual(action_details['discriminator'], ('utility', ITestUtility, ''))
+        self.assertEqual(action_details['args'][0], 'registerUtility')
+        self.assertEqual(action_details['args'][1], None)  # component should be None
+        self.assertEqual(action_details['args'][2], ITestUtility)
+        self.assertEqual(action_details['args'][3], '')  # name
+        self.assertEqual(action_details['args'][4], 'TESTING')  # info
+        
+        # The factory should be wrapped with protectedFactory
+        registered_factory = action_details['kw']['factory']
+        self.assertIsNotNone(registered_factory)
+        self.assertTrue(hasattr(registered_factory, 'factory'))  # wrapped factory has factory attr
+        self.assertIs(registered_factory.factory, TestFactory)  # original factory preserved
+        self.assertEqual(registered_factory.__name__, 'factory')  # it's the wrapper function
+
+    def test_w_factory_w_provides_w_permission_integration(self):
+        """Integration test showing the factory actually produces secured instances"""
+        from zope.component.security import protectedFactory
+        from zope.security.checker import CheckerPublic
+        
+        class ITestUtility(Interface):
+            def protected_method(self):
+                "A method that should be protected"
+        
+        @implementer(ITestUtility)
+        class TestFactory:
+            def protected_method(self):
+                return "access granted"
+        
+        context = _makeConfigContext()
+        self._callFUT(context, factory=TestFactory, provides=ITestUtility, permission='zope.View')
+        
+        # Get the wrapped factory
+        action_details = context._actions[0][1]
+        wrapped_factory = action_details['kw']['factory']
+        
+        # Call the wrapped factory to create an instance
+        instance = wrapped_factory()
+        
+        # The instance should have security applied
+        self.assertIsNotNone(instance)
+        self.assertTrue(hasattr(instance, '__Security_checker__'))
+        
+        # Check that the checker has the right permission mapping
+        checker = instance.__Security_checker__
+        # The protectedFactory should have set up protection for the interface methods
+        # Note: The exact permission mapping depends on protectedFactory implementation
+
+
+if __name__ == '__main__':
+    unittest.main()

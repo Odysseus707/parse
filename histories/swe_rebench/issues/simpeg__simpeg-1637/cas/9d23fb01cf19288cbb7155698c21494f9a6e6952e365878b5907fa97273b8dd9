@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+Manually debug the exact computation to see where dimensions could mismatch.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+from scipy.sparse import csr_matrix
+
+
+def debug_step_by_step():
+    """Step through the computation to see where issues could arise."""
+    
+    # Setup similar to previous tests
+    frequencies = np.array([382, 1822], dtype=float)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    for loc in receiver_locations:
+        receiver_list.append(
+            fdem.receivers.PointMagneticFieldSecondary(
+                loc, orientation=receiver_orientation, data_type=data_type, component="real",
+            )
+        )
+        receiver_list.append(
+            fdem.receivers.PointMagneticFieldSecondary(
+                loc, orientation=receiver_orientation, data_type=data_type, component="imag",
+            )
+        )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0, 40.0], dtype=float)
+    n_layer = len(thicknesses) + 1
+    model_mapping = maps.IdentityMap(nP=n_layer)
+    conductivity_model = np.array([0.01, 0.1, 1.0])
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=model_mapping
+    )
+
+    # Manually step through the fields computation
+    print("Step 1: Computing coefficients...")
+    simulation._compute_coefficients()
+    
+    print(f"  W shape: {simulation._W.shape}")
+    print(f"  C0s shape: {simulation._C0s.shape}")
+    print(f"  C1s shape: {simulation._C1s.shape}")
+    print(f"  _lambs shape: {simulation._lambs.shape}")
+    print(f"  _unique_lambs shape: {simulation._unique_lambs.shape}")
+    print(f"  _inv_lambs shape: {simulation._inv_lambs.shape}")
+    print(f"  _fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"  _fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+
+    print("\nStep 2: Setting model...")
+    simulation.model = conductivity_model
+
+    print("\nStep 3: Extracting variables...")
+    C0s = simulation._C0s
+    C1s = simulation._C1s
+    W = simulation._W
+
+    frequencies_array = np.array(survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+
+    print(f"  frequencies_array shape: {frequencies_array.shape}")
+    print(f"  unique_lambs shape: {unique_lambs.shape}")
+    print(f"  i_freq shape: {i_freq.shape}")
+    print(f"  inv_lambs shape: {inv_lambs.shape}")
+
+    print("\nStep 4: Computing complex properties...")
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+    print(f"  sig shape: {sig.shape}")
+    print(f"  mu shape: {mu.shape}")
+
+    print("\nStep 5: Computing rTE...")
+    from geoana.kernels.tranverse_electric_reflections import rTE_forward
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    print(f"  rTE shape before indexing: {rTE.shape}")
+    
+    rTE = rTE[i_freq]
+    print(f"  rTE shape after i_freq indexing: {rTE.shape}")
+    
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    print(f"  rTE shape after take_along_axis: {rTE.shape}")
+
+    print("\nStep 6: Checking intermediate computations...")
+    c0_rte = C0s * rTE
+    c1_rte = C1s * rTE
+    print(f"  (C0s * rTE) shape: {c0_rte.shape}")
+    print(f"  (C1s * rTE) shape: {c1_rte.shape}")
+    print(f"  j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"  j1 shape: {simulation._fhtfilt.j1.shape}")
+
+    print("\nStep 7: Performing matrix multiplications...")
+    try:
+        term1 = c0_rte @ simulation._fhtfilt.j0
+        print(f"  term1 shape: {term1.shape}")
+    except Exception as e:
+        print(f"  term1 FAILED: {e}")
+        print(f"    c0_rte shape: {c0_rte.shape}")
+        print(f"    j0 shape: {simulation._fhtfilt.j0.shape}")
+        return False
+
+    try:
+        term2 = c1_rte @ simulation._fhtfilt.j1
+        print(f"  term2 shape: {term2.shape}")
+    except Exception as e:
+        print(f"  term2 FAILED: {e}")
+        print(f"    c1_rte shape: {c1_rte.shape}")
+        print(f"    j1 shape: {simulation._fhtfilt.j1.shape}")
+        return False
+
+    try:
+        intermediate = term1 + term2
+        print(f"  intermediate shape: {intermediate.shape}")
+    except Exception as e:
+        print(f"  intermediate FAILED: {e}")
+        print(f"    term1 shape: {term1.shape}")
+        print(f"    term2 shape: {term2.shape}")
+        return False
+
+    print("\nStep 8: Final matrix multiplication...")
+    try:
+        v = W @ intermediate
+        print(f"  v shape: {v.shape}")
+        print("SUCCESS: All computations completed without error!")
+        return True
+    except Exception as e:
+        print(f"  v FAILED: {e}")
+        print(f"    W shape: {W.shape}")
+        print(f"    intermediate shape: {intermediate.shape}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def try_to_force_dimension_mismatch():
+    """Try to artificially create the dimension mismatch error."""
+    print("\n\nTrying to force dimension mismatch...")
+    
+    # Create matrices with known incompatible dimensions
+    W = csr_matrix(np.random.rand(5, 10))  # 5 x 10
+    intermediate = np.random.rand(8)       # 8 elements - should cause mismatch
+    
+    try:
+        v = W @ intermediate
+        print(f"Unexpected success: {v.shape}")
+    except ValueError as e:
+        if "dimension mismatch" in str(e):
+            print(f"Successfully reproduced the exact error: {e}")
+        else:
+            print(f"Different error: {e}")
+
+
+if __name__ == "__main__":
+    success = debug_step_by_step()
+    try_to_force_dimension_mismatch()
+    
+    if success:
+        print("\nAll steps completed successfully - no dimension mismatch found.")
+    else:
+        print("\nDimension mismatch detected in intermediate steps.")

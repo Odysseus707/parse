@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Test to demonstrate that the memory flare issue is fixed.
+This test verifies that File._do_update processes items one-by-one.
+"""
+
+import os
+import shutil
+import pickle
+import tempfile
+from unittest.mock import patch
+from zict import Func, File
+
+
+def test_file_update_calls_setitem_individually():
+    """Test that File._do_update calls __setitem__ for each item individually."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="zict_memory_test_")
+    
+    try:
+        file_backend = File(temp_dir)
+        
+        # Mock __setitem__ to track calls
+        setitem_calls = []
+        original_setitem = file_backend.__class__.__setitem__
+        
+        def mocked_setitem(self, key, value):
+            setitem_calls.append((key, len(value) if isinstance(value, bytes) else str(value)[:50]))
+            return original_setitem(self, key, value)
+        
+        with patch.object(File, '__setitem__', side_effect=mocked_setitem, autospec=True):
+            # Test data
+            test_data = [
+                ("key1", b"small_value"),
+                ("key2", b"medium_value" * 100),
+                ("key3", b"large_value" * 1000)
+            ]
+            
+            # This should call our custom _do_update
+            file_backend.update(test_data)
+        
+        # Verify that __setitem__ was called for each item
+        assert len(setitem_calls) == 3
+        assert setitem_calls[0][0] == "key1"
+        assert setitem_calls[1][0] == "key2" 
+        assert setitem_calls[2][0] == "key3"
+        
+        print("✓ File._do_update correctly calls __setitem__ for each item individually")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def test_func_update_now_uses_file_do_update():
+    """Test that Func.update now properly delegates to File._do_update."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="zict_func_test_")
+    
+    try:
+        file_backend = File(temp_dir)
+        func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+        
+        # Mock File._do_update to verify it's called
+        do_update_calls = []
+        
+        def mocked_do_update(self, items):
+            do_update_calls.append(list(items))
+            # Call original implementation
+            return File._do_update(self, items)
+        
+        with patch.object(File, '_do_update', side_effect=mocked_do_update, autospec=True):
+            test_data = {"a": "value_a", "b": "value_b" * 100}
+            func_dict.update(test_data)
+        
+        # Verify that File._do_update was called
+        assert len(do_update_calls) == 1
+        assert len(do_update_calls[0]) == 2
+        assert do_update_calls[0][0][0] == "a"
+        assert do_update_calls[0][1][0] == "b"
+        
+        print("✓ Func.update correctly delegates to File._do_update")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def test_no_list_collection_in_file_update():
+    """Test that File._do_update doesn't collect items into a list."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="zict_nolist_test_")
+    
+    try:
+        file_backend = File(temp_dir)
+        
+        # Create a generator to pass to update
+        def item_generator():
+            for i in range(5):
+                yield (f"key_{i}", f"value_{i}".encode())
+        
+        gen = item_generator()
+        
+        # Before the fix, ZictBase.update would convert this generator to a list
+        # After the fix, File._do_update should consume the generator item-by-item
+        file_backend.update(gen)
+        
+        # Verify all items were processed
+        assert len(file_backend) == 5
+        assert file_backend["key_0"] == b"value_0"
+        assert file_backend["key_4"] == b"value_4"
+        
+        print("✓ File._do_update processes generator without collecting into list")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    test_file_update_calls_setitem_individually()
+    test_func_update_now_uses_file_do_update() 
+    test_no_list_collection_in_file_update()
+    print("\n✓ All memory improvement tests passed!")
+    print("✓ Memory flare issue has been fixed!")

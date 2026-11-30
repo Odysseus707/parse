@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the HTTP transport
+when the collector function throws an exception.
+
+This version focuses on the actual _BodyCollector from content.py
+"""
+
+import sys
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.trial.unittest import TestCase
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+
+# Import the treq content module
+from treq.content import _BodyCollector
+
+
+def test_body_collector_exception_handling():
+    """Test _BodyCollector directly to see transport behavior."""
+    
+    print("Testing _BodyCollector exception handling...")
+    
+    # Create a finished deferred
+    finished = Deferred()
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector failed!")
+        
+    # Create the BodyCollector
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Create a mock transport to track if loseConnection is called
+    mock_transport = mock.Mock()
+    collector.transport = mock_transport
+    
+    print(f"BodyCollector created: {collector}")
+    print(f"Transport attached: {mock_transport}")
+    
+    # Simulate receiving data - this should trigger the exception
+    try:
+        collector.dataReceived(b'some data')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        # Check if transport was closed
+        if collector.transport and collector.transport.loseConnection.called:
+            print("SUCCESS: Transport was closed when collector threw exception")
+            return True
+        else:
+            print("FAILURE: Transport was NOT closed when collector threw exception")
+            print(f"loseConnection called: {collector.transport.loseConnection.called if collector.transport else 'No transport'}")
+            return False
+
+
+def test_body_collector_normal():
+    """Test _BodyCollector normal operation."""
+    
+    print("\nTesting _BodyCollector normal operation...")
+    
+    # Create a finished deferred
+    finished = Deferred()
+    results = []
+    
+    # Create a normal collector
+    def normal_collector(data):
+        results.append(data)
+        
+    # Create the BodyCollector
+    collector = _BodyCollector(finished, normal_collector)
+    
+    # Simulate receiving data
+    collector.dataReceived(b'data1')
+    collector.dataReceived(b'data2')
+    collector.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    if results == [b'data1', b'data2']:
+        print("SUCCESS: Normal _BodyCollector operation works")
+        return True
+    else:
+        print(f"FAILURE: Expected [b'data1', b'data2'], got {results}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Reproducing treq.collect() _BodyCollector transport closure issue\n")
+    
+    # Test normal case first
+    normal_works = test_body_collector_normal()
+    
+    # Test the problematic case
+    exception_handled = test_body_collector_exception_handling()
+    
+    print(f"\nResults:")
+    print(f"Normal _BodyCollector: {'PASS' if normal_works else 'FAIL'}")
+    print(f"Exception handling: {'PASS' if exception_handled else 'FAIL'}")
+    
+    if not exception_handled:
+        print("\nThe issue is reproduced: transport is not closed when collector throws!")
+        sys.exit(1)
+    else:
+        print("\nThe issue appears to be fixed!")
+        sys.exit(0)

@@ -1,0 +1,178 @@
+#!/usr/bin/env python
+
+"""
+Test that the fix works correctly by verifying cache directory metadata check behavior.
+"""
+
+import os
+import tempfile
+import shutil
+import time
+from unittest.mock import patch
+
+from dvc.main import main
+from dvc.repo import Repo
+
+
+def create_test_repo_with_large_dir():
+    """Create a test repository with a large directory."""
+    
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    original_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        os.system('git init >/dev/null 2>&1')
+        os.system('git config user.name "Test User"')
+        os.system('git config user.email "test@example.com"')
+        
+        ret = main(['init'])
+        if ret != 0:
+            raise Exception("Failed to initialize DVC repo")
+        
+        # Create a large directory
+        large_dir = "large_data"
+        os.makedirs(large_dir, exist_ok=True)
+        
+        for i in range(110):
+            with open(os.path.join(large_dir, f"file_{i}.txt"), "w") as f:
+                f.write(f"This is file number {i}\n" * 10)
+        
+        print(f"Created directory '{large_dir}' with 110 files")
+        
+        ret = main(['add', large_dir])
+        if ret != 0:
+            raise Exception("Failed to add directory to DVC")
+            
+        print("Successfully added directory to DVC")
+        
+        return test_dir
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def test_cache_metadata_resilience(repo_path):
+    """Test that cache metadata check is resilient to file changes in cache directory."""
+    
+    print("\n=== Testing cache metadata resilience ===")
+    
+    original_cwd = os.getcwd()
+    os.chdir(repo_path)
+    
+    try:
+        # Load repo and get cache info
+        repo = Repo()
+        local_cache = repo.cache.local
+        
+        # Get directory checksum
+        import yaml
+        with open('large_data.dvc', 'r') as f:
+            dvc_data = yaml.safe_load(f)
+        dir_checksum = dvc_data['outs'][0]['md5']
+        print(f"Directory checksum: {dir_checksum}")
+        
+        # First run - establish baseline
+        with repo.state:
+            initial_result = local_cache.changed_cache(dir_checksum)
+        print(f"Initial changed_cache result: {initial_result}")
+        
+        # Close repo to flush state
+        del repo
+        
+        print("\n=== Modifying cache directory contents ===")
+        
+        # Now modify a file in the cache directory (this used to trigger the bug)
+        cache_dir = os.path.join('.dvc', 'cache')
+        cache_files = []
+        for root, dirs, files in os.walk(cache_dir):
+            for file in files:
+                if not file.endswith('.dir'):  # Skip directory cache files
+                    cache_files.append(os.path.join(root, file))
+            if cache_files:
+                break
+                
+        if cache_files:
+            cache_file_to_modify = cache_files[0]
+            print(f"Modifying cache file: {cache_file_to_modify}")
+            
+            # Wait to ensure timestamp difference
+            time.sleep(1)
+            
+            # Modify the file
+            original_size = os.path.getsize(cache_file_to_modify)
+            with open(cache_file_to_modify, 'a') as f:
+                f.write(' ')  # Add a space to change size and mtime
+            new_size = os.path.getsize(cache_file_to_modify)
+            print(f"Cache file size changed from {original_size} to {new_size}")
+            
+            # Verify that the cache directory's max mtime would have changed
+            # (this is what used to trigger the bug)
+            from dvc.utils.fs import get_mtime_and_size
+            new_max_mtime, new_total_size = get_mtime_and_size(cache_dir)
+            print(f"Cache directory max mtime/size: {new_max_mtime}/{new_total_size}")
+        else:
+            print("No cache files found to modify")
+            return False
+        
+        print("\n=== Testing after cache directory modification ===")
+        
+        # Second run - create new repo instance
+        repo2 = Repo()
+        local_cache2 = repo2.cache.local
+        
+        # Test _cache_metadata_changed directly
+        with repo2.state:
+            metadata_changed = local_cache2._cache_metadata_changed()
+        print(f"_cache_metadata_changed() after modification: {metadata_changed}")
+        
+        # Test changed_cache - this should NOT trigger directory recomputation
+        with patch('dvc.logger.info') as mock_info:
+            with repo2.state:
+                result = local_cache2.changed_cache(dir_checksum)
+            
+            computing_messages = [call for call in mock_info.call_args_list 
+                                if "Computing md5 for a large directory" in str(call)]
+            print(f"'Computing md5' messages: {len(computing_messages)}")
+            
+            if computing_messages:
+                print("❌ BUG STILL EXISTS: Directory MD5 recomputed unnecessarily!")
+                for msg in computing_messages:
+                    print(f"  Message: {msg}")
+                return False  # Bug still exists
+            else:
+                print("✅ FIX WORKS: No unnecessary directory MD5 recomputation")
+                return True  # Fix works
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def main_test():
+    """Main test function."""
+    print("Testing the fix for DVC directory MD5 recomputation issue...")
+    
+    repo_path = None
+    try:
+        repo_path = create_test_repo_with_large_dir()
+        
+        fix_works = test_cache_metadata_resilience(repo_path)
+        
+        return not fix_works  # Return True if bug exists (test failed), False if fix works
+        
+    finally:
+        if repo_path and os.path.exists(repo_path):
+            shutil.rmtree(repo_path)
+            print(f"\nCleaned up test directory: {repo_path}")
+
+
+if __name__ == "__main__":
+    bug_still_exists = main_test()
+    if bug_still_exists:
+        print("\n❌ Fix did not work - bug still exists!")
+        exit(1)
+    else:
+        print("\n✅ Fix works correctly!")
+        exit(0)

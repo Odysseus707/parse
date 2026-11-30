@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue where files linked to the main TOSCA yaml 
+are not accessible to the orchestrator when they are in the same folder,
+specifically when the main file is not in the current working directory.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+from opera.parser import tosca
+from opera.error import ParseError
+
+
+def create_test_csar_in_subdir():
+    """Create a test CSAR structure in a subdirectory to reproduce the issue."""
+    
+    # Create a temporary directory for our test
+    temp_dir = tempfile.mkdtemp(prefix="opera_test_")
+    csar_dir = Path(temp_dir) / "my_csar"
+    csar_dir.mkdir()
+    
+    print(f"Created test CSAR directory: {csar_dir}")
+    
+    # Create the main service template inside the CSAR directory
+    service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/create.sh
+          delete: scripts/delete.sh
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+    
+    # Create script files in the same directory as the service file
+    script_content = """#!/bin/bash
+echo "Hello from test script"
+"""
+    
+    # Write files inside the CSAR directory
+    service_file = csar_dir / "service.yaml"
+    script_file = csar_dir / "scripts" / "create.sh"
+    
+    # Create the service file
+    with open(service_file, 'w') as f:
+        f.write(service_content)
+    
+    # Create the scripts directory and script
+    script_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(script_file, 'w') as f:
+        f.write(script_content)
+    script_file.chmod(0o755)  # Make executable
+    
+    # Also create the delete script
+    delete_script = csar_dir / "scripts" / "delete.sh"
+    with open(delete_script, 'w') as f:
+        f.write(script_content)
+    delete_script.chmod(0o755)
+    
+    return temp_dir, "my_csar/service.yaml"
+
+
+def test_path_resolution_from_parent_dir():
+    """Test the path resolution issue when calling from parent directory."""
+    
+    temp_dir, service_relative_path = create_test_csar_in_subdir()
+    
+    try:
+        print(f"\nTesting in temp directory: {temp_dir}")
+        print(f"Service relative path: {service_relative_path}")
+        
+        # Stay in the temp directory (parent of CSAR) to simulate the issue
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        print(f"Current working directory: {os.getcwd()}")
+        print(f"Full service path: {Path(temp_dir) / service_relative_path}")
+        print(f"Script file exists: {(Path(temp_dir) / service_relative_path).parent.joinpath('scripts', 'create.sh').exists()}")
+        
+        # This should demonstrate the issue - the csar_path will be computed incorrectly
+        try:
+            print("\nTrying to load the service template...")
+            # This is equivalent to what happens in deploy.py
+            # base_path = Path.cwd() = temp_dir
+            # csar_path = PurePath(service_relative_path) = PurePath('my_csar/service.yaml')
+            ast = tosca.load(Path.cwd(), PurePath(service_relative_path))
+            print("SUCCESS: Service template loaded successfully!")
+            
+            # Try to get template
+            template = ast.get_template({})
+            print("SUCCESS: Template retrieved successfully!")
+            
+        except ParseError as e:
+            print(f"ERROR: {e}")
+            if "does not exist" in str(e):
+                print("This demonstrates the reported path resolution issue!")
+                return False
+            else:
+                print("Different error than expected.")
+                return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {e}")
+            return False
+            
+    finally:
+        # Clean up
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"\nCleaned up test directory: {temp_dir}")
+    
+    return True
+
+
+def create_test_with_imports():
+    """Create a test that involves imports to better demonstrate the issue."""
+    
+    # Create a temporary directory for our test
+    temp_dir = tempfile.mkdtemp(prefix="opera_import_test_")
+    csar_dir = Path(temp_dir) / "complex_csar"
+    csar_dir.mkdir()
+    
+    print(f"Created test CSAR directory: {csar_dir}")
+    
+    # Create an imported file
+    imported_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  imported_node:
+    derived_from: tosca.nodes.Root
+    properties:
+      test_prop:
+        type: string
+        default: "imported_value"
+"""
+    
+    # Create the main service template
+    service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - imported_types.yaml
+
+node_types:
+  test_node:
+    derived_from: imported_node
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/create.sh
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+    
+    # Create script files
+    script_content = """#!/bin/bash
+echo "Hello from test script"
+"""
+    
+    # Write files
+    imported_file = csar_dir / "imported_types.yaml"
+    service_file = csar_dir / "service.yaml"
+    script_file = csar_dir / "scripts" / "create.sh"
+    
+    # Create the imported file
+    with open(imported_file, 'w') as f:
+        f.write(imported_content)
+    
+    # Create the service file
+    with open(service_file, 'w') as f:
+        f.write(service_content)
+    
+    # Create the scripts directory and script
+    script_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(script_file, 'w') as f:
+        f.write(script_content)
+    script_file.chmod(0o755)
+    
+    return temp_dir, "complex_csar/service.yaml"
+
+
+def test_import_path_resolution():
+    """Test path resolution with imports."""
+    
+    temp_dir, service_relative_path = create_test_with_imports()
+    
+    try:
+        print(f"\nTesting imports in directory: {temp_dir}")
+        print(f"Service relative path: {service_relative_path}")
+        
+        # Stay in the temp directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        print(f"Current working directory: {os.getcwd()}")
+        
+        # Check that files exist
+        csar_root = Path(temp_dir) / "complex_csar"
+        print(f"Imported file exists: {(csar_root / 'imported_types.yaml').exists()}")
+        print(f"Script file exists: {(csar_root / 'scripts' / 'create.sh').exists()}")
+        
+        try:
+            print("\nTrying to load the service template with imports...")
+            ast = tosca.load(Path.cwd(), PurePath(service_relative_path))
+            print("SUCCESS: Service template with imports loaded successfully!")
+            
+            template = ast.get_template({})
+            print("SUCCESS: Template retrieved successfully!")
+            
+        except ParseError as e:
+            print(f"ERROR: {e}")
+            if "does not exist" in str(e):
+                print("This demonstrates the path resolution issue with imports!")
+                return False
+            else:
+                print("Different error.")
+                return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {e}")
+            return False
+            
+    finally:
+        # Clean up
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"\nCleaned up test directory: {temp_dir}")
+    
+    return True
+
+
+if __name__ == "__main__":
+    print("Reproducing the TOSCA file path resolution issue...")
+    
+    print("\n=== Test 1: Basic path resolution from parent directory ===")
+    success1 = test_path_resolution_from_parent_dir()
+    
+    print("\n=== Test 2: Path resolution with imports ===")
+    success2 = test_import_path_resolution()
+    
+    if success1 and success2:
+        print("\nAll tests completed successfully - issue may be fixed!")
+    else:
+        print("\nTests demonstrated the path resolution issue!")

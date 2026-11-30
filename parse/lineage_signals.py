@@ -20,9 +20,15 @@ class Signals:
         return asdict(self)
 
 
+CODE = (".py", ".sh")
+
+
 def _worked(history: History, node_id: str) -> bool | None:
-    """A script works when its checked runs pass; an output when the run that made it did."""
-    runs: list[Run] = [r for r in history.runs_of(node_id) if r.check_passed is not None]
+    """Code works when the checked runs that used it pass (as the script, or as code the
+    script imported, e.g. a module under test); an output when the run that made it did."""
+    is_code = history.nodes[node_id].path.endswith(CODE)
+    runs: list[Run] = [r for r in history.runs if r.check_passed is not None
+                       and (r.script == node_id or (is_code and node_id in r.used))]
     if not runs:
         node = history.nodes[node_id]
         runs = [r for r in history.runs if r.call_id == node.produced_by

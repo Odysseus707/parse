@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for 304 documentation issue.
+"""
+
+import json
+from flask import Flask
+import http
+from flask_smorest import Api, Blueprint
+from tests.utils import get_responses
+
+
+def get_status_codes_without_response_body():
+    """Return HTTP status codes that must not have response bodies per RFC specs"""
+    # RFC 7230 Section 3.3.2 and RFC 7231 Section 6.3.5
+    return {100, 101, 102, 103, 204, 304}
+
+
+def test_response_registration_issue():
+    """Test that demonstrates the current issue"""
+    print("=== Testing Current Issue ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0', 
+        'OPENAPI_VERSION': '3.0.2'
+    })
+    api = Api(app)
+
+    # Register dummy response
+    response_1 = {'description': 'Response 1'}
+    api.spec.components.response('Response_1', response_1)
+
+    # Get responses reference
+    responses = get_responses(api.spec)
+    
+    # Force resolution of lazy responses by accessing spec
+    # This should trigger the lazy registration of ALL status codes
+    spec_dict = api.spec.to_dict()
+    
+    print(f"Total responses after spec access: {len(responses)}")
+    
+    no_body_codes = get_status_codes_without_response_body()
+    issues = []
+    
+    for code in no_body_codes:
+        status = http.HTTPStatus(code)
+        if status.name in responses:
+            response_def = responses[status.name]
+            print(f"\n{code} ({status.name}):")
+            print(f"  Description: {response_def.get('description', 'N/A')}")
+            
+            # Check if it has schema/content (it shouldn't)
+            has_schema = 'schema' in response_def
+            has_content = 'content' in response_def
+            
+            if has_schema or has_content:
+                print(f"  ❌ ISSUE: Has schema/content when it should not!")
+                if has_content:
+                    print(f"    Content: {list(response_def['content'].keys())}")
+                if has_schema:
+                    print(f"    Schema: {response_def['schema']}")
+                issues.append(code)
+            else:
+                print(f"  ✅ OK: No schema/content")
+    
+    print(f"\nFound {len(issues)} issues with status codes that should not have response bodies: {issues}")
+    return len(issues) > 0
+
+
+def test_openapi_v2_issue():
+    """Test the same issue with OpenAPI v2"""
+    print("\n=== Testing OpenAPI v2 Issue ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0', 
+        'OPENAPI_VERSION': '2.0'
+    })
+    api = Api(app)
+
+    # Register dummy response
+    response_1 = {'description': 'Response 1'}
+    api.spec.components.response('Response_1', response_1)
+
+    # Get responses reference
+    responses = get_responses(api.spec)
+    
+    # Force resolution of lazy responses
+    spec_dict = api.spec.to_dict()
+    
+    print(f"Total responses after spec access: {len(responses)}")
+    
+    # Check 304 specifically
+    status = http.HTTPStatus(304)
+    if status.name in responses:
+        response_def = responses[status.name]
+        print(f"\n304 ({status.name}) in OpenAPI v2:")
+        print(f"  Description: {response_def.get('description', 'N/A')}")
+        
+        # Check if it has schema (it shouldn't)
+        has_schema = 'schema' in response_def
+        
+        if has_schema:
+            print(f"  ❌ ISSUE: Has schema when it should not!")
+            print(f"    Schema: {response_def['schema']}")
+            return True
+        else:
+            print(f"  ✅ OK: No schema")
+    
+    return False
+
+
+if __name__ == "__main__":
+    issue_v3 = test_response_registration_issue()
+    issue_v2 = test_openapi_v2_issue()
+    
+    if issue_v3 or issue_v2:
+        print("\n❌ ISSUE CONFIRMED: Status codes incorrectly documented with schemas")
+        exit(1)
+    else:
+        print("\n✅ No issues found")
+        exit(0)

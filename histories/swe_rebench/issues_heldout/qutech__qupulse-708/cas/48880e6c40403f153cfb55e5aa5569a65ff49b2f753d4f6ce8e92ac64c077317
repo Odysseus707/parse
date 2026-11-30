@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""
+Test to verify the fix for constant_value methods in interpolation strategies.
+This specifically tests the issue described in the GitHub issue where two-point
+PointPT with mixed interpolation was incorrectly identified as constant.
+"""
+
+import unittest
+import numpy as np
+from qupulse.pulses.interpolation import HoldInterpolationStrategy, JumpInterpolationStrategy, LinearInterpolationStrategy
+from qupulse.pulses import PointPT
+from qupulse.pulses.plotting import render
+
+
+class InterpolationConstantValueFixTest(unittest.TestCase):
+    """Test that constant_value methods work correctly for all interpolation strategies."""
+    
+    def test_hold_interpolation_constant_value(self):
+        """Test HoldInterpolationStrategy.constant_value method."""
+        hold = HoldInterpolationStrategy()
+        
+        # Different values should return None (not constant)
+        result = hold.constant_value((0, 5.0), (1, 3.0))
+        self.assertIsNone(result)
+        
+        # Same values should return the constant value
+        result = hold.constant_value((0, 5.0), (1, 5.0))
+        self.assertEqual(result, 5.0)
+        
+    def test_jump_interpolation_constant_value(self):
+        """Test JumpInterpolationStrategy.constant_value method."""
+        jump = JumpInterpolationStrategy()
+        
+        # Different values should return None (not constant)
+        result = jump.constant_value((0, 3.0), (1, 5.0))
+        self.assertIsNone(result)
+        
+        # Same values should return the constant value
+        result = jump.constant_value((0, 5.0), (1, 5.0))
+        self.assertEqual(result, 5.0)
+        
+    def test_linear_interpolation_constant_value(self):
+        """Test LinearInterpolationStrategy.constant_value method (should already work)."""
+        linear = LinearInterpolationStrategy()
+        
+        # Different values should return None (not constant)
+        result = linear.constant_value((0, 5.0), (1, 3.0))
+        self.assertIsNone(result)
+        
+        # Same values should return the constant value
+        result = linear.constant_value((0, 5.0), (1, 5.0))
+        self.assertEqual(result, 5.0)
+
+    def test_original_github_issue_case(self):
+        """Test the exact case from the GitHub issue to ensure it's fixed."""
+        # This is the exact case that was failing
+        second_point_pt = PointPT([(0, 'v_0+v_1'),  # defaults to 'hold'
+                                   ('t_2', 'v_0', 'linear')],
+                                  channel_names={'A'},
+                                  measurements={('M', 0, 1)})
+        parameters = dict(t=3,
+                          t_2=2,
+                          v_0=1,
+                          v_1=1.4)
+
+        program = second_point_pt.create_program(parameters=parameters,
+                                               channel_mapping={'A': 'A'},
+                                               measurement_mapping={'M': 'M'})
+        
+        times, voltages, measurements = render(program, sample_rate=100, render_measurements=True)
+        
+        waveform_data = voltages['A']
+        
+        # Should NOT be constant
+        self.assertFalse(np.allclose(waveform_data, waveform_data[0]))
+        
+        # Should show linear decline from 2.4 to 1.0
+        self.assertAlmostEqual(waveform_data[0], 2.4, places=1)
+        self.assertAlmostEqual(waveform_data[-1], 1.0, places=1)
+        
+        # Should have many different values (indicating interpolation is working)
+        self.assertGreater(len(np.unique(waveform_data)), 100)
+
+    def test_genuine_constant_case_still_works(self):
+        """Test that genuinely constant waveforms are still detected as constant."""
+        # Two points with same value - should be constant
+        constant_pt = PointPT([(0, 'v_same'),
+                               ('t_duration', 'v_same', 'linear')],
+                              channel_names={'A'})
+        parameters = dict(v_same=1.5, t_duration=2.0)
+
+        program = constant_pt.create_program(parameters=parameters,
+                                           channel_mapping={'A': 'A'},
+                                           measurement_mapping={})
+        
+        times, voltages, measurements = render(program, sample_rate=100, render_measurements=True)
+        
+        waveform_data = voltages['A']
+        
+        # Should BE constant
+        self.assertTrue(np.allclose(waveform_data, waveform_data[0]))
+        self.assertAlmostEqual(waveform_data[0], 1.5, places=1)
+
+
+if __name__ == '__main__':
+    unittest.main()

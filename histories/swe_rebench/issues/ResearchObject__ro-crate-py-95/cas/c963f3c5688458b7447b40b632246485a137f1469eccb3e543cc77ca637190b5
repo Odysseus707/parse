@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+
+import json
+import shutil
+from rocrate.rocrate import ROCrate
+from pathlib import Path
+
+# Clean up first
+shutil.rmtree("/tmp/out_crate", ignore_errors=True)
+
+# Debug by stepping through the creation process
+source = "test/test-data/read_crate"
+from rocrate.rocrate import read_metadata
+
+metadata_path = Path(source) / "ro-crate-metadata.json"
+context, entities = read_metadata(metadata_path)
+
+print("=== Before creating crate ===")
+print(f"Entities in raw data: {list(entities.keys())}")
+
+# Now let's create the crate step by step like __read does
+crate = ROCrate.__new__(ROCrate)
+crate.__entity_map = {}
+crate.default_entities = []
+crate.data_entities = []
+crate.contextual_entities = []
+crate.uuid = crate.uuid  # This will generate a UUID
+crate.arcp_base_uri = f"arcp://uuid,{crate.uuid}/"
+crate.preview = None
+
+print(f"\nARCP base URI: {crate.arcp_base_uri}")
+
+# Add metadata and root dataset
+from rocrate.model.metadata import Metadata
+from rocrate.model.root_dataset import RootDataset
+
+crate.add(Metadata(crate))
+
+# Process data entities like __read_data_entities does
+metadata_id, root_id = crate.find_root_entity_id(entities)
+print(f"Metadata ID: {metadata_id}, Root ID: {root_id}")
+
+entities.pop(metadata_id)  # added previously
+root_entity = entities.pop(root_id)
+assert root_id == root_entity.pop('@id')
+parts = root_entity.pop('hasPart', [])
+
+crate.add(RootDataset(crate, properties=root_entity))
+
+print("=== After adding root dataset ===")
+for entity in crate.get_entities():
+    print(f"ID: {entity.id}, Canonical ID: {entity.canonical_id()}, Type: {type(entity).__name__}")
+
+# Check for preview like __read_data_entities does
+from rocrate.model.preview import Preview
+if Preview.BASENAME in entities:
+    print(f"\nFound {Preview.BASENAME} in entities")
+    preview_entity = entities[Preview.BASENAME]
+    print(f"Preview entity: {preview_entity}")
+    crate.add(Preview(crate, Path(source) / Preview.BASENAME))
+
+print("=== After adding preview ===")
+for entity in crate.get_entities():
+    print(f"ID: {entity.id}, Canonical ID: {entity.canonical_id()}, Type: {type(entity).__name__}")
+
+# Now process contextual entities like __read_contextual_entities does
+print(f"\n=== Remaining entities to process as contextual ===")
+for identifier, entity in entities.items():
+    print(f"ID: '{identifier}', Type: {entity.get('@type')}")
+
+from rocrate.model.contextentity import ContextEntity
+from rocrate.utils import subclasses
+
+type_map = {cls.__name__: cls for cls in subclasses(ContextEntity)}
+for identifier, entity in entities.items():
+    print(f"\nProcessing entity '{identifier}':")
+    assert identifier == entity.pop('@id')
+    entity_type = entity.get('@type')
+    print(f"  Type: {entity_type}")
+    
+    # https://github.com/ResearchObject/ro-crate/issues/83
+    if isinstance(entity_type, list):
+        print(f"  ERROR: Multiple types detected!")
+        
+    cls = type_map.get(entity_type, ContextEntity)
+    print(f"  Will create class: {cls.__name__}")
+    # crate.add(cls(crate, identifier, entity))
+
+print(f"\nCanonical ID for 'ro-crate-preview.html': {crate.resolve_id('ro-crate-preview.html')}")
+print(f"Canonical ID for '#ro-crate-preview.html': {crate.resolve_id('#ro-crate-preview.html')}")

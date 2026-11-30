@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+Test the original issue from the bug report
+"""
+
+import os
+import subprocess
+import tempfile
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+from unittest.mock import Mock, patch
+
+def test_original_reproducer():
+    """Test using the exact pattern from the original issue"""
+    print("=== Testing Original Issue Pattern ===")
+    
+    # Create test files like in the original reproducer
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_file = os.path.join(temp_dir, "test-file")
+        test_tar = os.path.join(temp_dir, "test.tar")
+        
+        # Create a test file and tar it (like the original reproducer)
+        subprocess.check_call(["touch", test_file])
+        subprocess.check_call(["tar", "cf", test_tar, "-C", temp_dir, "test-file"])
+        print(f"Created tarball: {test_tar}")
+        
+        # Mock the accessor to test URL construction
+        accessor = _ArtifactoryAccessor()
+        
+        # Create a mock path object
+        path_obj = Mock()
+        path_obj.__str__ = Mock(return_value="http://example.com/artifactory/test-repo/test.tar")
+        path_obj.session = Mock()
+        path_obj.verify = True
+        path_obj.cert = None
+        path_obj.timeout = None
+        
+        # Capture the URL that would be sent
+        captured_urls = []
+        def capture_url(url, *args, **kwargs):
+            captured_urls.append(url)
+            return '{"success": true}', 201
+        
+        with patch.object(accessor, 'rest_put_stream', side_effect=capture_url):
+            with open(test_tar, "rb") as fobj:
+                print("\nTesting deploy_file with explode_archive=True and parameters...")
+                try:
+                    accessor.deploy(
+                        path_obj,
+                        fobj,
+                        parameters={"deb.architecture": "amd64"},
+                        explode_archive=True
+                    )
+                    print("✓ Success! No RuntimeError thrown.")
+                    
+                    if captured_urls:
+                        url = captured_urls[0]
+                        print(f"  URL sent to server: {url}")
+                        
+                        # Verify it's using query parameters, not matrix parameters
+                        if "?" in url and ";" not in url.split("?")[0]:
+                            print("  ✓ Using query parameters (fix working)")
+                        else:
+                            print("  ✗ Still using matrix parameters (fix not working)")
+                            
+                except RuntimeError as e:
+                    if "Unsupported archive extension" in str(e):
+                        print("✗ FAILED: Still getting the original error")
+                        print(f"  Error: {e}")
+                        return False
+                    else:
+                        print(f"✗ FAILED: Different RuntimeError: {e}")
+                        return False
+                except Exception as e:
+                    print(f"✗ FAILED: Unexpected error: {e}")
+                    return False
+        
+        return True
+
+if __name__ == "__main__":
+    success = test_original_reproducer()
+    if success:
+        print("\n🎉 Original issue appears to be fixed!")
+    else:
+        print("\n❌ Original issue still exists!")

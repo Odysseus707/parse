@@ -1,0 +1,189 @@
+edit r0/test_reproduce.py
+- #!/usr/bin/env python
+"""Proper test to reproduce the WebSocket open coroutine exception issue."""
+
+import tornado.testing
+from tornado import gen
+from tornado.concurrent import Future
+from tornado.websocket import WebSocketHandler, websocket_connect, WebSocketClosedError
+
+
+class CloseTrackingWebSocketHandler(WebSocketHandler):
+    """Base WebSocket handler that tracks when on_close is called."""
+    
+    def initialize(self, close_future):
+        self.close_future = close_future
+
+    def on_close(self):
+        self.close_future.set_result(True)
+
+
+class SyncOpenHandler(CloseTrackingWebSocketHandler):
+    """WebSocket handler with synchronous open that raises exception."""
+    
+    def open(self):
+        print('Sync open called')
+        raise Exception('sync open exception')
+
+
+class AsyncOpenHandler(CloseTrackingWebSocketHandler):
+    """WebSocket handler with coroutine open that raises exception."""
+    
+    @gen.coroutine
+    def open(self):
+        print('Async open called')
+        raise Exception('async open exception')
+
+
+class WebSocketOpenExceptionTest(tornado.testing.AsyncHTTPTestCase):
+    def get_app(self):
+        self.sync_close_future = Future()
+        self.async_close_future = Future()
+        
+        return tornado.web.Application([
+            ('/sync', SyncOpenHandler, dict(close_future=self.sync_close_future)),
+            ('/async', AsyncOpenHandler, dict(close_future=self.async_close_future)),
+        ])
+
+    def test_sync_open_exception_closes_connection(self):
+        """Test that sync open exception closes connection properly."""
+        print("\n=== Testing Sync Open Exception ===")
+        
+        # Connect to the sync handler (should connect but then close due to exception)
+        try:
+            ws = self.fetch_WS('/sync')
+            # Try to read a message - connection should be closed
+            msg = ws.read_message()
+            print(f"Message read result: {msg}")
+        except Exception as e:
+            print(f"Connection failed: {e}")
+        
+        # Check if on_close was called
+        try:
+            result = self.sync_close_future.result(1)
+            print(f"Sync close called: {result}")
+            self.assertTrue(result)
+        except Exception:
+            print("Sync close future not set - connection not closed properly")
+            self.fail("Sync open exception should close connection")
+
+    def test_async_open_exception_closes_connection(self):
+        """Test that async open exception closes connection properly."""
+        print("\n=== Testing Async Open Exception ===")
+        
+        # Connect to the async handler (should connect but then close due to exception)
+        try:
+            ws = self.fetch_WS('/async')
+            # Try to read a message - connection should be closed
+            msg = ws.read_message()
+            print(f"Message read result: {msg}")
+        except Exception as e:
+            print(f"Connection failed: {e}")
+        
+        # Check if on_close was called
+        try:
+            result = self.async_close_future.result(1)
+            print(f"Async close called: {result}")
+            self.assertTrue(result)
+        except Exception:
+            print("Async close future not set - connection not closed properly")
+            self.fail("Async open exception should close connection")
+
+    def fetch_WS(self, path):
+        """Helper to connect to WebSocket."""
+        url = 'ws://127.0.0.1:%d%s' % (self.get_http_port(), path)
+        return websocket_connect(url)
++ #!/usr/bin/env python
+"""Proper test to reproduce the WebSocket open coroutine exception issue."""
+
+import tornado.testing
+from tornado import gen
+from tornado.concurrent import Future
+from tornado.websocket import WebSocketHandler, websocket_connect, WebSocketClosedError
+from tornado.testing import gen_test
+
+
+class CloseTrackingWebSocketHandler(WebSocketHandler):
+    """Base WebSocket handler that tracks when on_close is called."""
+    
+    def initialize(self, close_future):
+        self.close_future = close_future
+
+    def on_close(self):
+        self.close_future.set_result(True)
+
+
+class SyncOpenHandler(CloseTrackingWebSocketHandler):
+    """WebSocket handler with synchronous open that raises exception."""
+    
+    def open(self):
+        print('Sync open called')
+        raise Exception('sync open exception')
+
+
+class AsyncOpenHandler(CloseTrackingWebSocketHandler):
+    """WebSocket handler with coroutine open that raises exception."""
+    
+    @gen.coroutine
+    def open(self):
+        print('Async open called')
+        raise Exception('async open exception')
+
+
+class WebSocketOpenExceptionTest(tornado.testing.AsyncHTTPTestCase):
+    def get_app(self):
+        self.sync_close_future = Future()
+        self.async_close_future = Future()
+        
+        return tornado.web.Application([
+            ('/sync', SyncOpenHandler, dict(close_future=self.sync_close_future)),
+            ('/async', AsyncOpenHandler, dict(close_future=self.async_close_future)),
+        ])
+
+    @gen_test
+    def test_sync_open_exception_closes_connection(self):
+        """Test that sync open exception closes connection properly."""
+        print("\n=== Testing Sync Open Exception ===")
+        
+        # Connect to the sync handler (should connect but then close due to exception)
+        try:
+            ws = yield websocket_connect('ws://127.0.0.1:%d/sync' % self.get_http_port())
+            # Try to read a message - connection should be closed (returns None)
+            msg = yield ws.read_message()
+            print(f"Message read result: {msg}")
+            self.assertIsNone(msg, "Connection should be closed, so read_message should return None")
+        except Exception as e:
+            print(f"Connection failed: {e}")
+        
+        # Check if on_close was called
+        try:
+            result = self.sync_close_future.result()
+            print(f"Sync close called: {result}")
+            self.assertTrue(result)
+        except Exception:
+            print("Sync close future not set - connection not closed properly")
+            self.fail("Sync open exception should close connection")
+
+    @gen_test
+    def test_async_open_exception_closes_connection(self):
+        """Test that async open exception closes connection properly."""
+        print("\n=== Testing Async Open Exception ===")
+        
+        # Connect to the async handler (currently fails to close properly)
+        try:
+            ws = yield websocket_connect('ws://127.0.0.1:%d/async' % self.get_http_port())
+            # Try to read a message - connection should be closed (returns None)
+            msg = yield ws.read_message()
+            print(f"Message read result: {msg}")
+            self.assertIsNone(msg, "Connection should be closed, so read_message should return None")
+        except Exception as e:
+            print(f"Connection failed: {e}")
+        
+        # Check if on_close was called
+        try:
+            result = self.async_close_future.result()
+            print(f"Async close called: {result}")
+            self.assertTrue(result)
+        except Exception:
+            print("Async close future not set - connection not closed properly")
+            self.fail("Async open exception should close connection")

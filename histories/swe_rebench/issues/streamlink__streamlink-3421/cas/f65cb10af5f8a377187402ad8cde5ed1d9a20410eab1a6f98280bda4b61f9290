@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""
+Test the final solution on the exact failing case
+"""
+
+import re
+from functools import partial
+from streamlink.utils import parse_json
+
+# Final solution pattern
+new_js_to_json = partial(re.compile(r'(\w+):(?!//)(?=\s*["\'\[\{tfn\d\-])').sub, r'"\1":')
+fix_brackets = partial(re.compile(r',\s*\}').sub, r'}')
+playlist_re = re.compile(r"var allVideos\s*=\s*(\[.*\]);", re.DOTALL)
+
+# Test cases that should now work
+test_cases = [
+    # The exact case that was failing
+    '''var allVideos=[{"sources":[{"type":"application/x-mpegurl","src":"https://example.com/video.m3u8","title":"Deconstructed: Drawing People - Lesson 1","playlistTitle":"Part 1","autoplay":true,"preload":"auto"}],"subtitles":[{"kind":"subtitles","srclang":"en","label":"English","src":"https://example.com/sub.vtt","default":true}]}];''',
+    
+    # Cases from existing tests (should still work)
+    """var allVideos=[
+        {sources:[{type:"application/x-mpegurl",src:"https://d8u31iyce9xic.cloudfront.net/14/1/part1.m3u8?Policy=TOKEN&Signature=TOKEN&Key-Pair-Id=TOKEN",title:"Gesture Drawing - Lesson 1 - Part 1",playlistTitle:"Part 1",}],},
+        {sources:[{type:"application/x-mpegurl",src:"https://d8u31iyce9xic.cloudfront.net/14/1/part2.m3u8?Policy=TOKEN&Signature=TOKEN&Key-Pair-Id=TOKEN",title:"Gesture Drawing - Lesson 1 - Part 2",playlistTitle:"Part 2",}]}
+        ];""",
+        
+    # Edge cases
+    '''var allVideos=[{sources:[{type:"video/mp4",src:"test.mp4",title:"Test: With Colon",enabled:false,count:42}]}];''',
+]
+
+def test_full_pipeline(html_content, test_name):
+    print(f"\n=== {test_name} ===")
+    print(f"HTML length: {len(html_content)}")
+    
+    # Extract JSON
+    match = playlist_re.search(html_content)
+    if not match:
+        print("❌ No match found for playlist regex")
+        return False
+        
+    json_str = match.group(1)
+    print(f"Extracted JSON length: {len(json_str)}")
+    
+    # Apply transformations
+    step1 = new_js_to_json(json_str)
+    print("Keys quoted successfully" if step1 != json_str else "No key changes needed")
+    
+    step2 = fix_brackets(step1)
+    print("Brackets fixed" if step2 != step1 else "No bracket changes needed")
+    
+    # Try to parse
+    try:
+        parsed = parse_json(step2)
+        print(f"✅ SUCCESS: Parsed {len(parsed)} video items")
+        for i, item in enumerate(parsed):
+            print(f"  Item {i+1}: {len(item.get('sources', []))} sources")
+        return True
+    except Exception as e:
+        print(f"❌ FAILED: {e}")
+        # Show context around typical error positions
+        if len(step2) > 100:
+            print(f"Result preview: {step2[:200]}...")
+        else:
+            print(f"Full result: {step2}")
+        return False
+
+# Test all cases
+success_count = 0
+for i, test_case in enumerate(test_cases):
+    if test_full_pipeline(test_case, f"Test Case {i+1}"):
+        success_count += 1
+
+print(f"\n=== SUMMARY ===")
+print(f"Passed: {success_count}/{len(test_cases)} tests")
+
+# Test with the original (broken) pattern to show the difference
+print(f"\n=== Comparison with original pattern ===")
+
+original_js_to_json = partial(re.compile(r'(?!<")(\w+):(?!/)').sub, r'"\1":')
+
+problematic_case = '''var allVideos=[{"sources":[{"type":"application/x-mpegurl","src":"https://example.com/video.m3u8","title":"Deconstructed: Drawing People - Lesson 1","playlistTitle":"Part 1","autoplay":true}],"subtitles":[{"kind":"subtitles","srclang":"en","label":"English","src":"https://example.com/sub.vtt","default":true}]}];'''
+
+match = playlist_re.search(problematic_case)
+if match:
+    json_str = match.group(1)
+    
+    print("Original pattern result:")
+    orig_result = original_js_to_json(json_str)
+    orig_fixed = fix_brackets(orig_result)
+    try:
+        orig_parsed = parse_json(orig_fixed)
+        print("✅ Original pattern works (unexpected!)")
+    except Exception as e:
+        print(f"❌ Original pattern fails: {e}")
+        
+    print("New pattern result:")  
+    new_result = new_js_to_json(json_str)
+    new_fixed = fix_brackets(new_result)
+    try:
+        new_parsed = parse_json(new_fixed)
+        print("✅ New pattern works!")
+    except Exception as e:
+        print(f"❌ New pattern fails: {e}")
+        
+    print(f"\nOriginal: {orig_result[:100]}...")
+    print(f"New:      {new_result[:100]}...")

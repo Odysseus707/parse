@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix handles various edge cases properly.
+"""
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import terminate, start, stop, describe, launch
+from aec.util.errors import NoInstancesError
+
+# Mock AWS environment
+@mock_ec2
+def test_edge_cases():
+    print("=== Testing Edge Cases ===")
+    
+    # Setup mock config
+    region = "ap-southeast-2"
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # Launch test instance
+    print("Launching test instance...")
+    instance = launch(mock_config, "test-instance", ami=ami_id)
+    instance_id = instance[0]["InstanceId"]
+    print(f"Created instance: {instance_id}")
+    
+    # Test 1: Normal operation still works
+    print("\n--- Test 1: Normal operation ---")
+    try:
+        # Stop the instance
+        result = stop(mock_config, "test-instance")
+        print(f"✅ Stop by name works: {result[0]['State']}")
+        
+        # Start the instance  
+        result = start(mock_config, "test-instance")
+        print(f"✅ Start by name works: {result[0]['State']}")
+        
+        # Terminate the instance
+        result = terminate(mock_config, "test-instance")
+        print(f"✅ Terminate by name works: {result[0]['State']}")
+        
+    except Exception as e:
+        print(f"❌ Normal operation failed: {e}")
+        return
+    
+    # Test 2: Empty string rejection
+    print("\n--- Test 2: Empty string rejection ---")
+    for func_name, func in [("terminate", terminate), ("start", start), ("stop", stop)]:
+        try:
+            func(mock_config, "")
+            print(f"❌ {func_name} accepted empty string (BAD!)")
+        except ValueError as e:
+            if "cannot be empty" in str(e):
+                print(f"✅ {func_name} correctly rejects empty string: {e}")
+            else:
+                print(f"❌ {func_name} threw unexpected ValueError: {e}")
+        except Exception as e:
+            print(f"❌ {func_name} threw unexpected exception: {e}")
+    
+    # Test 3: Whitespace-only strings (should be rejected)
+    print("\n--- Test 3: Whitespace-only strings ---")
+    for func_name, func in [("terminate", terminate), ("start", start), ("stop", stop)]:
+        try:
+            func(mock_config, "   ")
+            print(f"✅ {func_name} accepts whitespace (may be intended)")
+        except ValueError as e:
+            print(f"✅ {func_name} rejects whitespace: {e}")
+        except NoInstancesError as e:
+            print(f"✅ {func_name} correctly reports no instances found: {e}")
+        except Exception as e:
+            print(f"? {func_name} behavior with whitespace: {e}")
+    
+    # Test 4: Non-existent instance names (should raise NoInstancesError)
+    print("\n--- Test 4: Non-existent instance names ---")
+    launch(mock_config, "another-instance", ami=ami_id)  # Create a new instance
+    stop(mock_config, "another-instance")  # Stop it so we can test start
+    
+    for func_name, func in [("terminate", terminate), ("start", start), ("stop", stop)]:
+        try:
+            func(mock_config, "non-existent-instance")
+            print(f"❌ {func_name} succeeded with non-existent instance")
+        except NoInstancesError as e:
+            print(f"✅ {func_name} correctly reports no instances: {e}")
+        except Exception as e:
+            print(f"❌ {func_name} threw unexpected exception: {e}")
+    
+    # Test 5: Instance ID operations still work
+    print("\n--- Test 5: Instance ID operations ---")
+    instances = launch(mock_config, "id-test", ami=ami_id)
+    test_instance_id = instances[0]["InstanceId"]
+    
+    try:
+        # Test with actual instance ID
+        result = stop(mock_config, test_instance_id)
+        print(f"✅ Stop by instance ID works: {result[0]['State']}")
+        
+        result = start(mock_config, test_instance_id)
+        print(f"✅ Start by instance ID works: {result[0]['State']}")
+        
+        result = terminate(mock_config, test_instance_id)
+        print(f"✅ Terminate by instance ID works: {result[0]['State']}")
+        
+    except Exception as e:
+        print(f"❌ Instance ID operations failed: {e}")
+
+if __name__ == "__main__":
+    test_edge_cases()

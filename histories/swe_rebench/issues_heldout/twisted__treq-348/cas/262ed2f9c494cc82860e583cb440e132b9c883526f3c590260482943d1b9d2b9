@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Final verification test following the existing test patterns
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+
+# Import treq content functions
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_closes_transport():
+    """Test that transport is closed when collector throws exception."""
+    
+    # Setup - similar to existing tests
+    response = mock.Mock()
+    protocol = None  # Will be _BodyBufferingProtocol
+
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    buffered_response = _BufferedResponse(response)
+
+    # Mock transport setup (simulating what Twisted does)
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock()
+    transport.loseConnection = mock.Mock()
+
+    # Collector that throws exception
+    def failing_collector(data):
+        raise ValueError("Deliberate failure")
+
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+
+    # Simulate Twisted setting transport (what happens in real usage)
+    protocol.transport = transport
+    # Also set on original since _BodyBufferingProtocol is a proxy
+    if hasattr(protocol, 'original'):
+        protocol.original.transport = transport
+
+    # Send data - should trigger exception and transport closure
+    try:
+        protocol.dataReceived(b'test data')
+        assert False, "Expected exception was not raised"
+    except ValueError:
+        pass  # Expected
+
+    # Verify transport was closed
+    assert transport.abortConnection.called or transport.loseConnection.called
+    print("✅ Transport closure test PASSED")
+
+
+def test_normal_operation_no_transport_closure():
+    """Test that normal operation doesn't close transport."""
+    
+    # Setup
+    response = mock.Mock()
+    protocol = None
+
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    buffered_response = _BufferedResponse(response)
+
+    # Mock transport
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock()
+    transport.loseConnection = mock.Mock()
+
+    # Normal collector
+    collected = []
+    def normal_collector(data):
+        collected.append(data)
+
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+
+    # Set transport
+    protocol.transport = transport
+    if hasattr(protocol, 'original'):
+        protocol.original.transport = transport
+
+    # Send data normally
+    protocol.dataReceived(b'data1')
+    protocol.dataReceived(b'data2')
+
+    # Complete connection
+    protocol.connectionLost(Failure(ResponseDone()))
+
+    # Verify normal operation worked
+    assert collected == [b'data1', b'data2']
+
+    # Verify transport was NOT closed
+    assert not transport.abortConnection.called
+    assert not transport.loseConnection.called
+    print("✅ Normal operation test PASSED")
+
+
+def test_direct_bodycollector_transport_closure():
+    """Test _BodyCollector directly."""
+    
+    finished = Deferred()
+    
+    def failing_collector(data):
+        raise RuntimeError("Intentional failure")
+    
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Set transport
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock() 
+    transport.loseConnection = mock.Mock()
+    collector.transport = transport
+    
+    # Should close transport and raise exception
+    try:
+        collector.dataReceived(b'test')
+        assert False, "Expected exception"
+    except RuntimeError:
+        pass  # Expected
+    
+    # Verify transport closed
+    assert transport.abortConnection.called or transport.loseConnection.called
+    print("✅ Direct _BodyCollector test PASSED")
+
+
+if __name__ == "__main__":
+    print("Running final verification tests...")
+    print("-" * 50)
+    
+    test_direct_bodycollector_transport_closure()
+    test_collector_exception_closes_transport() 
+    test_normal_operation_no_transport_closure()
+    
+    print("-" * 50)
+    print("🎉 All tests PASSED! Fix is working correctly.")

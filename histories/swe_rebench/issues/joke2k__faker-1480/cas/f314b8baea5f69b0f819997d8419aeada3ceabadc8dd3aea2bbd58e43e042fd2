@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+Test that replicates the exact scenario from the original issue.
+This simulates the PySpark UDF environment where pickling/unpickling occurs.
+"""
+
+import pickle
+from faker import Faker
+
+
+class OperatorConfig:
+    """Mock version of presidio's OperatorConfig for testing."""
+    def __init__(self, operator_type, params):
+        self.operator_type = operator_type
+        self.params = params
+
+
+def anon_suffix(func):
+    """Mock anonymization function."""
+    if callable(func):
+        return func
+    return lambda: func
+
+
+def cap_num_generate(x):
+    """Mock function for CAP_NUM_SEQ."""
+    return "REDACTED"
+
+
+def anonymize_series(text_series):
+    """Mock pandas UDF function that uses Faker."""
+    # This simulates what would happen in the actual UDF
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    
+    # Simulate the fake operators from the issue
+    fake_operators = {
+        "PERSON": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.name)()}),
+        "MY_NAME_IS": OperatorConfig("custom", {"lambda": lambda x: "name is " + anon_suffix(fake.name)()}),
+        "PHONE_NUMBER": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.phone_number)()}),
+        "EMAIL_ADDRESS": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.email)()}),
+        "LOCATION": OperatorConfig("replace", {"new_value": "USA"}),
+        "CAP_NUM_SEQ": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(cap_num_generate)(x)}),
+        "URL": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.url)()})
+    }
+    
+    # Simulate processing
+    results = []
+    for text in text_series:
+        # Apply some anonymization
+        result = text.replace("John", fake_operators["PERSON"].params["lambda"](None))
+        result = result.replace("http://example.com", fake_operators["URL"].params["lambda"](None))
+        results.append(result)
+    
+    return results
+
+
+def test_spark_udf_simulation():
+    """Simulate the PySpark UDF workflow that caused the original issue."""
+    print("Testing PySpark UDF simulation...")
+    
+    # Step 1: Initialize fake as in the original issue
+    print("1. Initializing Faker with multiple locales...")
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    print(f"   Created Faker: {fake.locales}")
+    
+    # Step 2: Test that it works normally
+    print("2. Testing normal functionality...")
+    name = fake.name()
+    email = fake.email()
+    phone = fake.phone_number()
+    url = fake.url()
+    print(f"   Name: {name}")
+    print(f"   Email: {email}")
+    print(f"   Phone: {phone}")
+    print(f"   URL: {url}")
+    
+    # Step 3: Test unique functionality (uses UniqueProxy)
+    print("3. Testing unique functionality...")
+    unique_name1 = fake.unique.name()
+    unique_name2 = fake.unique.name()
+    print(f"   Unique name 1: {unique_name1}")
+    print(f"   Unique name 2: {unique_name2}")
+    assert unique_name1 != unique_name2, "Unique names should be different"
+    
+    # Step 4: Simulate the pandas UDF creation and pickling (PySpark serialization)
+    print("4. Simulating UDF pickling (PySpark serialization)...")
+    
+    # This represents what PySpark does when distributing the UDF to workers
+    try:
+        pickled_udf = pickle.dumps(anonymize_series)
+        print("   UDF pickled successfully!")
+        
+        unpickled_udf = pickle.loads(pickled_udf)
+        print("   UDF unpickled successfully!")
+        
+    except Exception as e:
+        print(f"   ❌ Error during UDF pickle/unpickle: {e}")
+        raise
+    
+    # Step 5: Test the unpickled UDF
+    print("5. Testing unpickled UDF functionality...")
+    try:
+        test_data = ["Hello John", "Visit http://example.com", "Contact John at john@email.com"]
+        results = unpickled_udf(test_data)
+        print(f"   UDF processed: {results}")
+        assert len(results) == len(test_data), "Should process all inputs"
+        print("   ✅ UDF works correctly after unpickling")
+        
+    except Exception as e:
+        print(f"   ❌ Error during UDF execution: {e}")
+        raise
+    
+    # Step 6: Test direct Faker pickling (the core issue)
+    print("6. Testing direct Faker object pickling...")
+    try:
+        pickled_fake = pickle.dumps(fake)
+        print("   Faker object pickled successfully!")
+        
+        unpickled_fake = pickle.loads(pickled_fake)
+        print("   Faker object unpickled successfully!")
+        
+        # Test that it still works
+        new_name = unpickled_fake.name()
+        new_email = unpickled_fake.email()
+        print(f"   New name: {new_name}")
+        print(f"   New email: {new_email}")
+        print("   ✅ Faker object works after unpickling")
+        
+    except Exception as e:
+        print(f"   ❌ Error during Faker pickle/unpickle: {e}")
+        raise
+    
+    print("\n🎉 PySpark UDF simulation test PASSED!")
+
+
+def main():
+    print("=" * 70)
+    print("TESTING ORIGINAL ISSUE SCENARIO: PYSPARK UDF RECURSION ERROR")  
+    print("=" * 70)
+    
+    try:
+        test_spark_udf_simulation()
+        return True
+    except Exception as e:
+        print(f"\n💥 TEST FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+if __name__ == "__main__":
+    import sys
+    success = main()
+    sys.exit(0 if success else 1)

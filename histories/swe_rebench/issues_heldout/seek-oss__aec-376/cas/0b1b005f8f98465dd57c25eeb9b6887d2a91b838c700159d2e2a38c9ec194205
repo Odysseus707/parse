@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""
+Specific test for the empty name validation fix.
+This test ensures that terminate/start/stop reject empty names to prevent accidental mass operations.
+"""
+
+import pytest
+from moto import mock_ec2
+from moto.ec2.models.amis import AMIS
+from moto.ec2 import ec2_backends
+
+from aec.command.ec2 import launch, describe, terminate, start, stop
+from aec.util.config import Config
+
+
+@pytest.fixture
+def mock_aws_config():
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+
+    config: Config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    yield config
+    
+    mock.stop()
+
+
+def test_terminate_rejects_empty_name(mock_aws_config):
+    """Test that terminate() rejects empty string name to prevent mass termination."""
+    # Launch an instance to ensure there are instances that could be affected
+    ami_id = AMIS[0]["ami_id"]
+    launch(mock_aws_config, "test-instance", ami_id)
+    
+    # Verify we have instances
+    instances_before = describe(mock_aws_config)
+    assert len(instances_before) == 1
+    
+    # This should raise ValueError, not terminate all instances
+    with pytest.raises(ValueError, match="Instance name cannot be empty"):
+        terminate(mock_aws_config, "")
+    
+    # Verify no instances were actually terminated
+    instances_after = describe(mock_aws_config)
+    assert len(instances_after) == 1
+
+
+def test_start_rejects_empty_name(mock_aws_config):
+    """Test that start() rejects empty string name."""
+    # Launch an instance 
+    ami_id = AMIS[0]["ami_id"]
+    launch(mock_aws_config, "test-instance", ami_id)
+    
+    with pytest.raises(ValueError, match="Instance name cannot be empty"):
+        start(mock_aws_config, "")
+
+
+def test_stop_rejects_empty_name(mock_aws_config):
+    """Test that stop() rejects empty string name."""
+    # Launch an instance 
+    ami_id = AMIS[0]["ami_id"]
+    launch(mock_aws_config, "test-instance", ami_id)
+    
+    with pytest.raises(ValueError, match="Instance name cannot be empty"):
+        stop(mock_aws_config, "")
+
+
+def test_terminate_rejects_none_name(mock_aws_config):
+    """Test that terminate() rejects None name."""
+    # Launch an instance 
+    ami_id = AMIS[0]["ami_id"]
+    launch(mock_aws_config, "test-instance", ami_id)
+    
+    with pytest.raises(ValueError, match="Instance name cannot be empty"):
+        terminate(mock_aws_config, None)
+
+
+def test_valid_terminate_still_works(mock_aws_config):
+    """Test that valid terminate operations still work correctly."""
+    # Launch an instance 
+    ami_id = AMIS[0]["ami_id"]
+    launch(mock_aws_config, "test-instance", ami_id)
+    
+    # This should work fine
+    result = terminate(mock_aws_config, "test-instance")
+    
+    # Should return termination result
+    assert len(result) == 1
+    assert result[0]["State"] == "shutting-down"
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

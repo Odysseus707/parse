@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""
+Script to test the fix for the installation_type issue.
+"""
+
+import os
+import sys
+import django
+from unittest import mock
+
+# Set up Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'kolibri.deployment.default.settings.base')
+django.setup()
+
+from kolibri.utils import server
+from kolibri.utils.constants import installation_types
+
+
+def test_installation_type_after_fix():
+    """Test that the fix works correctly"""
+    print("=== Testing Fixed Installation Type Detection ===")
+    
+    # Test 1: Development mode should always return devserver
+    print("\n--- Development Mode Tests ---")
+    
+    with mock.patch("django.conf.settings.DEVELOPER_MODE", True, create=True):
+        # Test various command lines in development
+        test_cases = [
+            (["kolibri", "start"], "kolibri start in dev"),
+            (["python", "-m", "kolibri", "start"], "python -m kolibri start in dev"),
+            (["/usr/local/bin/kolibri", "start"], "full path kolibri start in dev"),
+            (["kolibri", "manage", "runserver"], "runserver in dev (existing)"),
+        ]
+        
+        for cmd_line, description in test_cases:
+            with mock.patch("sys.argv", cmd_line):
+                result = server.installation_type()
+                expected = "devserver"
+                status = "✓ PASS" if result == expected else "✗ FAIL"
+                print(f"{description} -> '{result}' {status}")
+                
+    # Test 2: Production mode should work as before
+    print("\n--- Production Mode Tests ---")
+    
+    with mock.patch("django.conf.settings.DEVELOPER_MODE", False, create=True):
+        # These should behave as before
+        test_cases = [
+            (["/usr/local/bin/kolibri", "start"], "whl", "kolibri start (WHL)"),
+            (["C:\\Python34\\Scripts\\kolibri", "start"], "Windows - 1.0", "Windows with version"),
+        ]
+        
+        for cmd_line, expected, description in test_cases:
+            with mock.patch("sys.argv", cmd_line):
+                if "Windows" in expected:
+                    # Special setup for Windows test
+                    with mock.patch("sys.path", ["", "C:\\Program Files\\Kolibri\\kolibri.exe"]):
+                        with mock.patch.dict(os.environ, {"KOLIBRI_INSTALLER_VERSION": "1.0"}):
+                            result = server.installation_type()
+                            status = "✓ PASS" if expected in result else "✗ FAIL"
+                            print(f"{description} -> '{result}' {status}")
+                else:
+                    result = server.installation_type()
+                    status = "✓ PASS" if result == expected else "✗ FAIL" 
+                    print(f"{description} -> '{result}' {status}")
+                    
+    # Test 3: Edge cases
+    print("\n--- Edge Case Tests ---")
+    
+    # Test when settings can't be accessed
+    def mock_getattr_raises(*args, **kwargs):
+        raise AttributeError("Settings not available")
+        
+    with mock.patch("kolibri.utils.server.getattr", side_effect=mock_getattr_raises):
+        with mock.patch("sys.argv", ["/usr/local/bin/kolibri", "start"]):
+            result = server.installation_type()
+            print(f"Settings unavailable -> '{result}' (should fallback to normal detection)")
+            
+    # Test explicit KOLIBRI_INSTALLATION_TYPE override
+    with mock.patch.dict(os.environ, {"KOLIBRI_INSTALLATION_TYPE": "custom_installer"}):
+        with mock.patch("django.conf.settings.DEVELOPER_MODE", True, create=True):
+            result = server.installation_type()
+            # Even in dev mode, explicit env var should take precedence
+            print(f"Explicit env var in dev -> '{result}' (env var should take precedence)")
+
+
+def test_original_problem_cases():
+    """Test the specific cases that were problematic before the fix"""
+    print("\n=== Testing Original Problem Cases ===")
+    
+    with mock.patch("django.conf.settings.DEVELOPER_MODE", True, create=True):
+        # These were the problematic cases that returned 'whl' before
+        problematic_cases = [
+            (["/path/to/kolibri-dev/kolibri", "start"], "kolibri start in dev -> should be devserver"),
+            (["python", "-m", "kolibri", "start"], "python -m kolibri start -> should be devserver"),
+            (["./kolibri", "start"], "./kolibri start -> should be devserver"),
+        ]
+        
+        for cmd_line, description in problematic_cases:
+            with mock.patch("sys.argv", cmd_line):
+                result = server.installation_type()
+                status = "✓ FIXED" if result == "devserver" else "✗ STILL BROKEN"
+                print(f"{description}: '{result}' {status}")
+
+
+if __name__ == "__main__":
+    print("Testing the installation_type fix...")
+    test_installation_type_after_fix()
+    test_original_problem_cases()
+    print("\nFix verification complete!")

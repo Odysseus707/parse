@@ -1,0 +1,179 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test script for ESLProtocol.connect socket cleanup fix.
+Tests various edge cases and scenarios.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_normal_connect_still_works():
+    """Test that normal connect still works correctly."""
+    print("Testing normal connect functionality...")
+    
+    sock_mock = mock.MagicMock()
+    # Mock successful send response - needs to be an ESLEvent
+    mock_response = esl.ESLEvent('Content-Type: command/reply\nReply-Text: +OK\n')
+    mock_response.headers = {'test': 'data'}
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Override send method to return mock response
+    session.send = mock.MagicMock(return_value=mock_response)
+    
+    # Should work normally - connect returns None for new connections
+    result = session.connect()
+    
+    # Verify the state was updated correctly
+    assert session.session_data == {'test': 'data'}
+    assert session._outbound_connected == True
+    assert result is None  # connect() returns None for new connections
+    print("Normal connect works correctly")
+    return True
+
+
+def test_already_connected_shortcut():
+    """Test that already connected sessions return early."""
+    print("Testing already connected shortcut...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Set as already connected
+    session._outbound_connected = True
+    session.session_data = {'existing': 'data'}
+    
+    # Mock send to verify it's not called
+    session.send = mock.MagicMock()
+    
+    # Should return session data without calling send
+    result = session.connect()
+    
+    assert result == {'existing': 'data'}  # Returns session_data when already connected
+    assert not session.send.called
+    print("Already connected shortcut works correctly")
+    return True
+
+
+def test_various_exceptions_cleanup():
+    """Test that various exceptions trigger proper cleanup."""
+    print("Testing various exception types...")
+    
+    exception_types = [
+        socket.error("Generic socket error"),
+        BrokenPipeError("Broken pipe"),
+        ConnectionResetError("Connection reset"),
+        esl.OutboundSessionHasGoneAway(),
+        RuntimeError("Unexpected error")
+    ]
+    
+    for i, exception in enumerate(exception_types):
+        print(f"  Testing exception: {type(exception).__name__}")
+        
+        sock_mock = mock.MagicMock()
+        sock_mock.send.side_effect = exception
+        sock_mock.close = mock.MagicMock()
+        
+        client_address = ('127.0.0.1', 12345 + i)
+        session = esl.OutboundSession(client_address, sock_mock)
+        
+        try:
+            session.connect()
+            assert False, "Should have raised exception"
+        except Exception as e:
+            # Exception should be the same type (or subclass) as what we raised
+            assert isinstance(e, type(exception)), f"Expected {type(exception)}, got {type(e)}"
+            
+        # Socket should be closed
+        assert sock_mock.close.called, f"Socket not closed for {type(exception).__name__}"
+        
+    print("All exception types properly trigger cleanup")
+    return True
+
+
+def test_socket_close_error_handling():
+    """Test that socket close errors don't mask the original exception."""
+    print("Testing socket close error handling...")
+    
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = socket.error("Original error")
+    sock_mock.close.side_effect = RuntimeError("Close error")
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    try:
+        session.connect()
+        assert False, "Should have raised exception"
+    except socket.error as e:
+        # Original exception should be preserved
+        assert str(e) == "Original error"
+    except Exception as e:
+        assert False, f"Wrong exception type: {type(e)}"
+        
+    # Even with close error, close should have been attempted
+    assert sock_mock.close.called
+    print("Socket close errors properly handled")
+    return True
+
+
+def test_successful_connect_no_unnecessary_close():
+    """Test that successful connect doesn't unnecessarily close socket."""
+    print("Testing successful connect doesn't close socket prematurely...")
+    
+    sock_mock = mock.MagicMock()
+    sock_mock.close = mock.MagicMock()
+    
+    mock_response = esl.ESLEvent('Content-Type: command/reply\nReply-Text: +OK\n')
+    mock_response.headers = {'success': 'true'}
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    session.send = mock.MagicMock(return_value=mock_response)
+    
+    # Should succeed
+    result = session.connect()
+    
+    # Socket should NOT be closed on success
+    assert not sock_mock.close.called
+    assert session._outbound_connected == True
+    assert result is None  # connect() returns None for new connections
+    print("Successful connect doesn't close socket")
+    return True
+
+
+if __name__ == "__main__":
+    print("=== Comprehensive ESLProtocol.connect fix verification ===")
+    
+    tests = [
+        test_normal_connect_still_works,
+        test_already_connected_shortcut,
+        test_various_exceptions_cleanup,
+        test_socket_close_error_handling,
+        test_successful_connect_no_unnecessary_close
+    ]
+    
+    results = []
+    for test_func in tests:
+        try:
+            result = test_func()
+            results.append(result)
+            print(f"✓ {test_func.__name__} PASSED\n")
+        except Exception as e:
+            print(f"✗ {test_func.__name__} FAILED: {e}\n")
+            import traceback
+            traceback.print_exc()
+            results.append(False)
+    
+    if all(results):
+        print("*** ALL TESTS PASSED - Fix is working correctly ***")
+        exit(0)
+    else:
+        print("*** SOME TESTS FAILED ***")
+        exit(1)

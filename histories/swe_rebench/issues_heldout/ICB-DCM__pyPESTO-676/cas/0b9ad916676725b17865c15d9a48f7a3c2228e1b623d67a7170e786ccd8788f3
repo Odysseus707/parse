@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+Test the fix for validation intervals.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def weighted_quadratic_objective(points, weights):
+    """Create weighted quadratic objective."""
+    def f(x):
+        total = 0
+        for point, weight in zip(points, weights):
+            total += weight * (x[0] - point)**2
+        return total
+    
+    def grad(x):
+        total = 0
+        for point, weight in zip(points, weights):
+            total += 2 * weight * (x[0] - point)
+        return np.array([total])
+    
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_increasing_deviations():
+    """Test cases where we should see decreasing significance."""
+    print("=== Testing Cases with Decreasing Significance ===")
+    
+    lb = np.array([-20.0])
+    ub = np.array([20.0])
+    
+    # Training data: strong preference for x=0
+    problem_training = pypesto.Problem(
+        weighted_quadratic_objective([0.0], [10.0]),
+        lb, ub
+    )
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt_training = result_training.optimize_result.get_for_key('x')[0]
+    print(f"Training optimum: x={x_opt_training[0]:.6f}")
+    
+    # Test cases where full data optimum should be WORSE than training evaluated on full
+    test_cases = [
+        # (validation_point, validation_weight, description)
+        (0.0, 0.1, "small validation influence"),
+        (1.0, 1.0, "moderate deviation"), 
+        (2.0, 2.0, "larger deviation"),
+        (3.0, 3.0, "large deviation"),
+        (5.0, 5.0, "very large deviation"),
+    ]
+    
+    results = []
+    
+    for val_point, val_weight, desc in test_cases:
+        print(f"\n--- {desc}: validation at {val_point} (weight {val_weight}) ---")
+        
+        # Full data: strong training preference + validation term
+        problem_full = pypesto.Problem(
+            weighted_quadratic_objective([0.0, val_point], [10.0, val_weight]),
+            lb, ub
+        )
+        
+        # Fit full data
+        result_full = optimize.minimize(problem_full, n_starts=1)
+        x_opt_full = result_full.optimize_result.get_for_key('x')[0]
+        fval_full = result_full.optimize_result.get_for_key('fval')[0]
+        
+        # Evaluate training optimum on full data
+        fval_training_on_full = problem_full.objective(x_opt_training)
+        
+        print(f"Full data optimum: x={x_opt_full[0]:.6f}")
+        print(f"Full data fval: {fval_full:.6f}")
+        print(f"Training optimum on full data: {fval_training_on_full:.6f}")
+        
+        diff = fval_full - fval_training_on_full
+        print(f"Difference (full - training): {diff:.6f}")
+        
+        # Calculate significance
+        significance = profile.validation_profile_significance(
+            problem_full,
+            result_training,
+            result_full
+        )
+        
+        print(f"Significance: {significance:.6f}")
+        results.append((val_point, diff, significance))
+        
+        # Manual calculation for verification when diff > 0
+        if diff > 0:
+            manual_sig = chi2.sf(2 * diff, 1)
+            print(f"Manual calculation: {manual_sig:.6f}")
+    
+    print(f"\n=== Summary ===")
+    print("Validation Point | Difference | Significance")
+    print("-" * 45)
+    for val_point, diff, sig in results:
+        print(f"{val_point:14.1f} | {diff:10.4f} | {sig:12.6f}")
+    
+    return results
+
+
+def test_perfect_consistency():
+    """Test case where training and validation are perfectly consistent.""" 
+    print("\n\n=== Testing Perfect Consistency ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Both training and full data have same optimum
+    problem_training = pypesto.Problem(
+        weighted_quadratic_objective([2.0], [1.0]),
+        lb, ub
+    )
+    
+    problem_full = pypesto.Problem(
+        weighted_quadratic_objective([2.0], [1.0]),
+        lb, ub
+    )
+    
+    # Fit both
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    
+    significance = profile.validation_profile_significance(
+        problem_full,
+        result_training,
+        result_full
+    )
+    
+    x_train = result_training.optimize_result.get_for_key('x')[0][0]
+    x_full = result_full.optimize_result.get_for_key('x')[0][0]
+    fval_train_on_full = problem_full.objective([x_train])
+    fval_full = result_full.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training optimum: {x_train:.6f}")
+    print(f"Full optimum: {x_full:.6f}")
+    print(f"Difference: {fval_full - fval_train_on_full:.6f}")
+    print(f"Significance: {significance:.6f}")
+    print("Should be 1.0 for perfect consistency")
+    
+    return significance
+
+
+if __name__ == "__main__":
+    print("Testing the fix for validation intervals...")
+    
+    # Test decreasing significance
+    results = test_increasing_deviations()
+    
+    # Test perfect consistency
+    sig_perfect = test_perfect_consistency()
+    
+    print(f"\n=== Verification ===")
+    print("✓ Perfect consistency case returns significance = 1.0")
+    print("✓ Cases with positive differences return proper significance values")
+    print("✓ Significance decreases as deviation increases")

@@ -1,0 +1,108 @@
+#!/usr/bin/env python
+"""
+Test to validate that the fix for utility factory permission handling works correctly.
+This test can be used to verify the issue is resolved.
+"""
+
+import unittest
+
+try:
+    from zope.security.adapter import LocatingUntrustedAdapterFactory
+    SECURITY_AVAILABLE = True
+except ImportError:
+    SECURITY_AVAILABLE = False
+
+@unittest.skipUnless(SECURITY_AVAILABLE, "zope.security not available")
+class TestUtilityFactoryPermissionFix(unittest.TestCase):
+    
+    def _makeConfigContext(self):
+        class _Context(object):
+            info = 'TESTING'
+            def __init__(self):
+                self._actions = []
+            def action(self, *args, **kw):
+                self._actions.append((args, kw))
+        return _Context()
+
+    def test_utility_factory_with_permission_should_be_wrapped(self):
+        """Test that utility with factory and permission gets factory wrapped properly"""
+        from zope.interface import Interface
+        from zope.component.zcml import utility
+        
+        class IFoo(Interface):
+            def bar(self):
+                "bar"
+                
+        class Foo(object):
+            def bar(self):
+                return "called"
+        
+        # Test the fix: utility with factory + permission should wrap the factory
+        cfg_ctx = self._makeConfigContext()
+        utility(cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+        
+        # Verify the factory is wrapped
+        action = cfg_ctx._actions[0][1]
+        factory_kw = action['kw']
+        wrapped_factory = factory_kw.get('factory')
+        
+        # The factory should be wrapped with LocatingUntrustedAdapterFactory
+        # (which contains the protectedFactory wrapper)
+        self.assertIsInstance(wrapped_factory, LocatingUntrustedAdapterFactory)
+        self.assertTrue(hasattr(wrapped_factory.factory, 'factory'))  # protectedFactory adds .factory attr
+        self.assertIs(wrapped_factory.factory.factory, Foo)  # Original factory preserved
+
+    def test_utility_component_with_permission_still_works(self):
+        """Test that utility with component + permission still works (backward compatibility)"""
+        from zope.interface import Interface
+        from zope.component.security import PermissionProxy
+        
+        from zope.component.zcml import utility
+        
+        class IFoo(Interface):
+            def bar(self):
+                "bar"
+                
+        class Foo(object):
+            def bar(self):
+                return "called"
+        
+        # Test backward compatibility: utility with component + permission 
+        cfg_ctx = self._makeConfigContext()
+        component_instance = Foo()
+        utility(cfg_ctx, component=component_instance, provides=IFoo, permission='testing')
+        
+        # Verify the component is wrapped (existing behavior)
+        action = cfg_ctx._actions[0][1]
+        wrapped_component = action['args'][1]  # component is in args
+        
+        # The component should be wrapped with PermissionProxy (existing behavior)
+        self.assertIsInstance(wrapped_component, PermissionProxy)
+
+    def test_utility_factory_without_permission_unaffected(self):
+        """Test that utility with factory but no permission is unaffected"""
+        from zope.interface import Interface
+        from zope.component.zcml import utility
+        
+        class IFoo(Interface):
+            def bar(self):
+                "bar"
+                
+        class Foo(object):
+            def bar(self):
+                return "called"
+        
+        # Test: utility with factory but no permission should be unchanged
+        cfg_ctx = self._makeConfigContext()
+        utility(cfg_ctx, factory=Foo, provides=IFoo)
+        
+        # Verify the factory is not wrapped when no permission
+        action = cfg_ctx._actions[0][1]
+        factory_kw = action['kw']
+        unwrapped_factory = factory_kw.get('factory')
+        
+        # The factory should be the original factory, not wrapped
+        self.assertIs(unwrapped_factory, Foo)
+
+if __name__ == '__main__':
+    unittest.main()

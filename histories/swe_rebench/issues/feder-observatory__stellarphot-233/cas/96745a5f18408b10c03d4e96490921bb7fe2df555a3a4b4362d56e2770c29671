@@ -1,0 +1,131 @@
+# Solution Summary: Camera and Observatory Table Attributes
+
+## Issue Description
+The original issue was that `Camera` and `Observatory` objects in `PhotometryData` were being unpacked into individual attributes in the table's `meta` dictionary instead of being stored as proper table attributes. The comment in the code explained that they had tried using `TableAttribute` but encountered an error.
+
+## Root Cause
+1. `Camera` objects (Pydantic models) are not directly serializable to ECSV/YAML
+2. `EarthLocation` objects ARE directly serializable to ECSV/YAML
+3. The previous approach unpacked objects into individual meta attributes, losing cohesion
+
+## Solution Implemented
+
+### 1. Added Required Import
+```python
+from astropy.table import Column, QTable, Table, TableAttribute
+```
+
+### 2. Defined Table Attributes
+Added to `PhotometryData` class:
+```python
+# Table attributes for camera and observatory (internal storage)
+_camera_attr = TableAttribute()
+_observatory_attr = TableAttribute()
+```
+
+### 3. Modified Initialization
+Replaced unpacking code:
+```python
+# OLD (lines 718-727):
+self.meta["lat"] = observatory.lat
+self.meta["lon"] = observatory.lon
+self.meta["height"] = observatory.height
+self.meta["data_unit"] = camera.data_unit
+# ... (7 more lines)
+
+# NEW (lines 715-718):
+# Store camera and observatory as table attributes for proper ECSV serialization
+# Camera is stored as a dict since Camera objects aren't directly serializable
+self._camera_attr = camera.dict()
+self._observatory_attr = observatory
+```
+
+### 4. Updated Property Accessors
+Enhanced to handle both new and old storage mechanisms:
+```python
+@property
+def camera(self):
+    # Check for new-style TableAttribute storage first
+    if hasattr(self, '_camera_attr') and self._camera_attr is not None:
+        camera_dict = self._camera_attr
+        if isinstance(camera_dict, dict):
+            return Camera(**camera_dict)
+        else:
+            return camera_dict
+    elif "data_unit" in self.meta:
+        # Fall back to old-style meta storage
+        # ... original reconstruction code ...
+    else:
+        return None
+```
+
+## Key Benefits
+
+### 1. Proper Table Attributes
+- Camera and Observatory are now stored as cohesive objects
+- No more unpacking into 9 individual meta attributes
+- Uses astropy's TableAttribute mechanism correctly
+
+### 2. ECSV Serialization
+- Camera stored as dictionary (serializable via YAML)
+- Observatory stored directly (already serializable)
+- Full round-trip capability maintained
+
+### 3. Backward Compatibility
+- Existing property access continues to work
+- Falls back to meta-based reconstruction for legacy data
+- No breaking changes to API
+
+### 4. Improved Architecture
+- Cleaner separation of concerns
+- Better data integrity
+- More maintainable code
+
+## Technical Details
+
+### Camera Serialization Strategy
+Since `Camera` objects (Pydantic models) aren't directly serializable:
+- Store `.dict()` representation instead of the object itself
+- Reconstruct using `Camera(**camera_dict)` when accessed
+- Maintains all original functionality
+
+### Storage Location
+- New data: `phot_data._camera_attr` and `phot_data._observatory_attr`
+- Serialized to: `meta['__attributes__']` (TableAttribute standard)
+- NOT stored as: individual keys like `meta['lat']`, `meta['gain']`, etc.
+
+### Metadata Structure Comparison
+
+**Before:**
+```python
+meta = {
+    'lat': 46.86678 deg,
+    'lon': -96.45328 deg,
+    'height': 311.0 m,
+    'data_unit': Unit("adu"),
+    'gain': 1.5 electron / adu,
+    # ... 4 more individual attributes
+}
+```
+
+**After:**
+```python
+meta = {
+    '__attributes__': {
+        '_camera_attr': {'data_unit': ..., 'gain': ..., ...},
+        '_observatory_attr': EarthLocation(...)
+    }
+}
+```
+
+## Verification
+
+All existing tests pass:
+- ✅ ECSV round-trip test
+- ✅ Slicing test (attributes preserved)
+- ✅ Main photometry data test
+- ✅ Blank photometry creation
+- ✅ Recursive creation prevention
+- ✅ Computed columns retention
+
+The solution fully addresses the original issue while maintaining complete backward compatibility and all existing functionality.

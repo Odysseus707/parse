@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the shapes involved in the matrix operations.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_shapes():
+    """Debug the shapes of arrays in the computation"""
+    print("Debugging shapes in the computation...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382, 1822, 7970], dtype=float)  # Reduced for simplicity
+
+    # Define multiple receivers as single array (this is what causes the issue)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # 2D array (2,3)
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    # This approach passes the whole array to each receiver
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,  # Pass the entire 2D array
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Define the layer thicknesses and conductivities for the 1D simulation
+    thicknesses = np.array([10.0, 20.0])
+    topo = np.array([0.0, 0.0, 0.0])
+
+    # Conductivity model
+    conductivity_model = np.array([0.001, 0.01, 0.1])
+
+    # Map from model parameters to conductivities
+    conductivity_map = maps.IdentityMap(nP=len(conductivity_model))
+
+    # Define the 1D FDEM simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        topo=topo,
+        sigmaMap=conductivity_map,
+    )
+
+    # Manually compute the coefficients to see shapes
+    simulation._compute_hankel_coefficients()
+    simulation._compute_coefficients()
+    
+    print(f"Frequencies: {frequencies}")
+    print(f"Number of frequencies: {len(frequencies)}")
+    print(f"Receiver locations shape: {receiver_locations.shape}")
+    print(f"Number of receivers in first source: {len(survey.source_list[0].receiver_list)}")
+    print(f"First receiver locations shape: {survey.source_list[0].receiver_list[0].locations.shape}")
+    
+    # Check coefficient shapes
+    print(f"\nCoefficient shapes:")
+    print(f"_C0s shape: {simulation._C0s.shape}")
+    print(f"_C1s shape: {simulation._C1s.shape}")
+    print(f"_lambs shape: {simulation._lambs.shape}")
+    print(f"_unique_lambs shape: {simulation._unique_lambs.shape}")
+    print(f"_inv_lambs shape: {simulation._inv_lambs.shape}")
+    print(f"_W shape: {simulation._W.shape}")
+    print(f"_i_freq shape: {simulation._i_freq.shape}")
+    
+    print(f"\nFilter shapes:")
+    print(f"_fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"_fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+    
+    # Check what happens in the fields computation
+    print(f"\nIn fields computation:")
+    sig = simulation.compute_complex_sigma(frequencies)
+    mu = simulation.compute_complex_mu(frequencies)
+    print(f"sig shape: {sig.shape}")
+    print(f"mu shape: {mu.shape}")
+    
+    rTE = simulation._rTE_forward(frequencies, simulation._unique_lambs, sig, mu, simulation.thicknesses)
+    print(f"rTE shape: {rTE.shape}")
+    
+    rTE_selected = rTE[simulation._i_freq]
+    print(f"rTE_selected shape: {rTE_selected.shape}")
+    
+    rTE_final = np.take_along_axis(rTE_selected, simulation._inv_lambs, axis=1)
+    print(f"rTE_final shape: {rTE_final.shape}")
+    
+    term1 = (simulation._C0s * rTE_final) @ simulation._fhtfilt.j0
+    print(f"(C0s * rTE) @ j0 shape: {term1.shape}")
+    
+    term2 = (simulation._C1s * rTE_final) @ simulation._fhtfilt.j1
+    print(f"(C1s * rTE) @ j1 shape: {term2.shape}")
+    
+    combined = term1 + term2
+    print(f"Combined term shape: {combined.shape}")
+    
+    print(f"W shape: {simulation._W.shape}")
+    print(f"Combined shape: {combined.shape}")
+
+if __name__ == "__main__":
+    debug_shapes()

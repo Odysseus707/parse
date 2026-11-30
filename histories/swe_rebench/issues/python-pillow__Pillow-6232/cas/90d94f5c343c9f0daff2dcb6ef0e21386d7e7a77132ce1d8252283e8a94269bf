@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+
+"""Comprehensive test to verify the fix addresses the exact issue scenarios"""
+
+import os
+from PIL import Image
+import tempfile
+
+def test_exact_issue_scenarios():
+    """Test the exact scenarios described in the GitHub issue"""
+    print("=== Testing Exact Issue Scenarios ===")
+    
+    # Create a test BMP similar to the one mentioned in the issue
+    img = Image.new('RGB', (50, 50), color='white')
+    # Add some content to make it non-trivial
+    for x in range(0, 50, 5):
+        for y in range(0, 50, 5):
+            if (x + y) % 10 == 0:
+                for i in range(min(5, 50-x)):
+                    for j in range(min(5, 50-y)):
+                        img.putpixel((x+i, y+j), (128, 128, 128))
+    
+    temp_dir = tempfile.mkdtemp()
+    bmp_path = os.path.join(temp_dir, "test.bmp")
+    img.save(bmp_path, "BMP")
+    
+    results = []
+    
+    try:
+        # Scenario 1: Original failing case - save without compression specification
+        print("\n1. Testing: im.save('test.tiff', format='TIFF')")
+        try:
+            with Image.open(bmp_path) as im:
+                tiff_path = os.path.join(temp_dir, "test1.tiff")
+                im.save(tiff_path, format="TIFF")
+                print("   SUCCESS: No TypeError!")
+                results.append(True)
+        except TypeError as e:
+            if "argument 3 must be str, not int" in str(e):
+                print(f"   FAILED: Still getting original TypeError: {e}")
+                results.append(False)
+            else:
+                print(f"   FAILED: Different TypeError: {e}")
+                results.append(False)
+        except Exception as e:
+            print(f"   FAILED: Unexpected error: {e}")
+            results.append(False)
+        
+        # Scenario 2: Working case - save with compression=None  
+        print("\n2. Testing: im.save('test.tiff', format='TIFF', compression=None)")
+        try:
+            with Image.open(bmp_path) as im:
+                tiff_path = os.path.join(temp_dir, "test2.tiff")
+                im.save(tiff_path, format="TIFF", compression=None)
+                print("   SUCCESS: Still works with compression=None")
+                results.append(True)
+        except Exception as e:
+            print(f"   FAILED: Unexpected error: {e}")
+            results.append(False)
+        
+        # Scenario 3: Regression test - save with tiff_lzw compression
+        print("\n3. Testing: im.save('test.tiff', format='TIFF', compression='tiff_lzw')")
+        try:
+            with Image.open(bmp_path) as im:
+                tiff_path = os.path.join(temp_dir, "test3.tiff")
+                im.save(tiff_path, format="TIFF", compression="tiff_lzw")
+                print("   SUCCESS: tiff_lzw compression works!")
+                results.append(True)
+        except ValueError as e:
+            if "Requiring 768 items for Colormap" in str(e):
+                print(f"   FAILED: Colormap regression detected: {e}")
+                results.append(False)
+            else:
+                print(f"   FAILED: Unexpected ValueError: {e}")
+                results.append(False)
+        except Exception as e:
+            print(f"   FAILED: Unexpected error: {e}")
+            results.append(False)
+            
+        # Additional test: Verify the compression value in loaded BMP
+        print("\n4. Verifying BMP compression handling")
+        with Image.open(bmp_path) as im:
+            comp_value = im.info.get("compression")
+            print(f"   BMP compression value: {comp_value} (type: {type(comp_value)})")
+            if isinstance(comp_value, int) and comp_value == 0:
+                print("   CORRECT: BMP has integer compression=0 as expected")
+                results.append(True)
+            else:
+                print(f"   UNEXPECTED: Expected integer 0, got {comp_value}")
+                results.append(False)
+        
+        return all(results)
+        
+    finally:
+        # Cleanup
+        try:
+            files = os.listdir(temp_dir)
+            for f in files:
+                os.unlink(os.path.join(temp_dir, f))
+            os.rmdir(temp_dir)
+        except:
+            pass
+
+def test_compression_mapping():
+    """Test that various integer compression values map correctly"""
+    print("\n=== Testing Compression Value Mapping ===")
+    
+    test_cases = [
+        (0, "raw"),           # RAW compression from BMP
+        (1, "raw"),           # Standard TIFF uncompressed
+        (5, "tiff_lzw"),      # LZW compression
+        (32773, "packbits"),  # PackBits compression
+        (999, "raw"),         # Unknown should fallback to raw
+    ]
+    
+    results = []
+    
+    for int_comp, expected_str in test_cases:
+        print(f"\nTesting integer compression {int_comp} -> expected '{expected_str}'")
+        
+        # Create test image and manually set integer compression
+        img = Image.new('RGB', (10, 10), color='red')
+        img.info["compression"] = int_comp
+        
+        temp_dir = tempfile.mkdtemp()
+        test_path = os.path.join(temp_dir, "test.bmp")
+        output_path = os.path.join(temp_dir, "output.tiff")
+        
+        try:
+            img.save(test_path, "BMP")
+            
+            with Image.open(test_path) as im:
+                # Verify the compression value
+                actual_comp = im.info.get("compression")
+                print(f"   Loaded compression: {actual_comp} (type: {type(actual_comp)})")
+                
+                # Save as TIFF - this should work without error
+                im.save(output_path, format="TIFF")
+                
+                if os.path.exists(output_path):
+                    print("   SUCCESS: TIFF saved without error")
+                    results.append(True)
+                else:
+                    print("   FAILED: TIFF file not created")
+                    results.append(False)
+                    
+        except Exception as e:
+            print(f"   FAILED: Error occurred: {e}")
+            results.append(False)
+        finally:
+            try:
+                files = [f for f in os.listdir(temp_dir) if f.endswith(('.bmp', '.tiff'))]
+                for f in files:
+                    os.unlink(os.path.join(temp_dir, f))
+                os.rmdir(temp_dir)
+            except:
+                pass
+    
+    return all(results)
+
+def main():
+    print("Comprehensive test for BMP to TIFF conversion fix")
+    print("=" * 50)
+    
+    success1 = test_exact_issue_scenarios()
+    success2 = test_compression_mapping()
+    
+    print("\n" + "=" * 50)
+    print("FINAL RESULTS:")
+    print(f"Exact issue scenarios: {'PASS' if success1 else 'FAIL'}")
+    print(f"Compression mapping: {'PASS' if success2 else 'FAIL'}")
+    
+    if success1 and success2:
+        print("\n✅ ALL TESTS PASSED - Fix is working correctly!")
+        return 0
+    else:
+        print("\n❌ SOME TESTS FAILED - Fix needs more work!")
+        return 1
+
+if __name__ == "__main__":
+    exit(main())

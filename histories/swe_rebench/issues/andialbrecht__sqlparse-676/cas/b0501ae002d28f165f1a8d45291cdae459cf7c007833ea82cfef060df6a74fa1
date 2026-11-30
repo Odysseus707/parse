@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the space removal issue in extract presto function.
+"""
+
+import sqlparse
+from sqlparse.filters.others import StripWhitespaceFilter
+from sqlparse.filters.reindent import ReindentFilter
+
+def main():
+    # Test case from the issue
+    sql = "SELECT extract(HOUR from from_unixtime(hour_ts) AT TIME ZONE 'America/Los_Angeles') from table"
+    
+    print("=== Original Issue ===")
+    print(f"Input SQL: {sql}")
+    
+    # Test with full format
+    result = sqlparse.format(sql, reindent=True)
+    print(f"Full format result:")
+    print(repr(result))
+    print("Formatted:")
+    print(result)
+    
+    expected = """SELECT extract(HOUR
+               from from_unixtime(hour_ts) AT TIME ZONE 'America/Los_Angeles')
+from table"""
+    
+    print(f"\nExpected:")
+    print(repr(expected))
+    print("Expected formatted:")
+    print(expected)
+    
+    # Check if issue exists
+    if "fromfrom_unixtime" in result:
+        print("\n❌ BUG CONFIRMED: Space between 'from' and 'from_unixtime' is missing!")
+        return False
+    else:
+        print("\n✅ No bug detected")
+        return True
+
+def debug_processing_steps():
+    """Debug the individual processing steps to understand where the issue occurs"""
+    print("\n=== Debug Processing Steps ===")
+    
+    sql = "SELECT extract(HOUR from from_unixtime(hour_ts) AT TIME ZONE 'America/Los_Angeles') from table"
+    
+    # Parse the statement
+    parsed = sqlparse.parse(sql)[0]
+    
+    print("Original parsed structure:")
+    def print_tokens(tlist, level=0):
+        indent = "  " * level
+        if hasattr(tlist, 'tokens'):
+            print(f"{indent}{type(tlist).__name__}: {repr(tlist)}")
+            for i, token in enumerate(tlist.tokens):
+                if i < 8 or i > 2:  # Focus on the relevant part
+                    print(f"{indent}  [{i}] {type(token).__name__}: {repr(token)} - {getattr(token, 'ttype', 'N/A')}")
+                    if hasattr(token, 'tokens') and len(token.tokens) < 10:  # Avoid too much nesting
+                        print_tokens(token, level + 2)
+        else:
+            print(f"{indent}{type(tlist).__name__}: {repr(tlist)}")
+    
+    print_tokens(parsed)
+    
+    # Find the parenthesis group within extract function
+    def find_parenthesis_in_extract(stmt):
+        for token in stmt.tokens:
+            if isinstance(token, sqlparse.sql.Function) and 'extract' in str(token).lower():
+                for subtoken in token.tokens:
+                    if isinstance(subtoken, sqlparse.sql.Parenthesis):
+                        return subtoken
+        for sublist in stmt.get_sublists():
+            result = find_parenthesis_in_extract(sublist)
+            if result:
+                return result
+        return None
+    
+    parenthesis_group = find_parenthesis_in_extract(parsed)
+    if parenthesis_group:
+        print(f"\nFound parenthesis group in extract function:")
+        for i, token in enumerate(parenthesis_group.tokens):
+            print(f"  [{i}] {type(token).__name__}: {repr(token)} - {getattr(token, 'ttype', 'N/A')}")
+        
+        # Apply StripWhitespaceFilter to just this group
+        print(f"\nApplying StripWhitespaceFilter to parenthesis group...")
+        strip_filter = StripWhitespaceFilter()
+        strip_filter._stripws(parenthesis_group)
+        
+        print("After StripWhitespaceFilter:")
+        for i, token in enumerate(parenthesis_group.tokens):
+            print(f"  [{i}] {type(token).__name__}: {repr(token)} - {getattr(token, 'ttype', 'N/A')} - value: {repr(getattr(token, 'value', 'N/A'))}")
+
+if __name__ == "__main__":
+    success = main()
+    debug_processing_steps()
+    
+    if not success:
+        exit(1)

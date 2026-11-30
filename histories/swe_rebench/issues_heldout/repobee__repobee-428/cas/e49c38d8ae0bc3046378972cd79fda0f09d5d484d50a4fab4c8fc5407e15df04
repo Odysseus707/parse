@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test script to validate the GitLab plugin fix.
+Tests various edge cases and scenarios.
+"""
+
+import sys
+from unittest.mock import Mock, patch
+import gitlab
+
+# Add the source directory to the path
+sys.path.insert(0, '/workspace/repobee__repobee__2.4/src')
+
+import _repobee.ext.gitlab as gitlab_ext
+from _repobee import exception
+
+def test_non_existent_group_raises_notfounderror():
+    """Test that non-existent group raises proper NotFoundError."""
+    
+    print("Test 1: Non-existent group raises NotFoundError")
+    
+    # Mock the GitLab client
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Mock groups.list to return empty list (simulating non-existent group)
+    mock_gitlab.groups.list.return_value = []
+    
+    base_url = "https://gitlab.example.com"
+    token = "fake_token" 
+    non_existent_group = "this-group-does-not-exist"
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(base_url, token, non_existent_group)
+        print("  FAIL: Expected exception was not raised!")
+        return False
+    except exception.NotFoundError as e:
+        if "Could not find group with slug" in str(e) and non_existent_group in str(e):
+            print("  PASS: Got proper NotFoundError with descriptive message")
+            return True
+        else:
+            print(f"  FAIL: Got NotFoundError but wrong message: {e}")
+            return False
+    except Exception as e:
+        print(f"  FAIL: Got unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+def test_existing_group_works():
+    """Test that existing group works correctly."""
+    
+    print("Test 2: Existing group works correctly")
+    
+    # Mock the GitLab client
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Mock a group object
+    mock_group = Mock()
+    mock_group.path = "existing-group"
+    mock_group.id = 123
+    mock_group.name = "Existing Group"
+    
+    # Mock groups.list to return the existing group
+    mock_gitlab.groups.list.return_value = [mock_group]
+    
+    base_url = "https://gitlab.example.com"
+    token = "fake_token" 
+    existent_group = "existing-group"
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(base_url, token, existent_group)
+        print("  PASS: Existing group works correctly")
+        return True
+    except Exception as e:
+        print(f"  FAIL: Existing group failed: {type(e).__name__}: {e}")
+        return False
+
+def test_group_with_partial_match_filtered_out():
+    """Test that groups with partial name matches are filtered out properly."""
+    
+    print("Test 3: Partial name matches are filtered out")
+    
+    # Mock the GitLab client
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Mock groups with partial matches but not exact match
+    mock_group1 = Mock()
+    mock_group1.path = "existing-group-similar"  # partial match
+    
+    mock_group2 = Mock()
+    mock_group2.path = "prefix-existing-group"   # partial match
+    
+    # Mock groups.list to return partial matches only
+    mock_gitlab.groups.list.return_value = [mock_group1, mock_group2]
+    
+    base_url = "https://gitlab.example.com"
+    token = "fake_token" 
+    target_group = "existing-group"  # exact match doesn't exist
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(base_url, token, target_group)
+        print("  FAIL: Expected exception was not raised!")
+        return False
+    except exception.NotFoundError as e:
+        if "Could not find group with slug" in str(e) and target_group in str(e):
+            print("  PASS: Got proper NotFoundError for partial matches")
+            return True
+        else:
+            print(f"  FAIL: Got NotFoundError but wrong message: {e}")
+            return False
+    except Exception as e:
+        print(f"  FAIL: Got unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+def test_exact_group_match_among_many():
+    """Test that exact group match is found among many groups."""
+    
+    print("Test 4: Exact group match found among many groups")
+    
+    # Mock the GitLab client
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Mock multiple groups including the exact match
+    mock_group1 = Mock()
+    mock_group1.path = "similar-group-1"
+    mock_group1.id = 101
+    mock_group1.name = "Similar Group 1"
+    
+    mock_group2 = Mock()
+    mock_group2.path = "target-group"  # exact match!
+    mock_group2.id = 102
+    mock_group2.name = "Target Group"
+    
+    mock_group3 = Mock()
+    mock_group3.path = "similar-group-2"
+    mock_group3.id = 103
+    mock_group3.name = "Similar Group 2"
+    
+    # Mock groups.list to return multiple groups including exact match
+    mock_gitlab.groups.list.return_value = [mock_group1, mock_group2, mock_group3]
+    
+    base_url = "https://gitlab.example.com"
+    token = "fake_token" 
+    target_group = "target-group"
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(base_url, token, target_group)
+        
+        # Verify the correct group was selected
+        if api._group.path == target_group and api._group.id == 102:
+            print("  PASS: Exact group match found correctly among many groups")
+            return True
+        else:
+            print(f"  FAIL: Wrong group selected: {api._group.path}")
+            return False
+    except Exception as e:
+        print(f"  FAIL: Unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+def test_api_errors_still_wrapped():
+    """Test that actual API errors are still wrapped properly."""
+    
+    print("Test 5: API errors still wrapped properly")
+    
+    # Mock the GitLab client to raise API error
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Make groups.list raise a GitLab API error
+    mock_gitlab.groups.list.side_effect = gitlab.exceptions.GitlabError(
+        response_code=500, 
+        error_message="Internal Server Error"
+    )
+    
+    base_url = "https://gitlab.example.com"
+    token = "fake_token" 
+    target_group = "any-group"
+    
+    try:
+        with patch('gitlab.Gitlab', return_value=mock_gitlab):
+            api = gitlab_ext.GitLabAPI(base_url, token, target_group)
+        print("  FAIL: Expected exception was not raised!")
+        return False
+    except exception.APIError as e:
+        if "Internal Server Error" in str(e):
+            print("  PASS: API errors still wrapped as APIError")
+            return True
+        else:
+            print(f"  FAIL: Got APIError but wrong message: {e}")
+            return False
+    except Exception as e:
+        print(f"  FAIL: Got unexpected exception type: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("COMPREHENSIVE GITLAB PLUGIN FIX VALIDATION")
+    print("=" * 70)
+    
+    tests = [
+        test_non_existent_group_raises_notfounderror,
+        test_existing_group_works,
+        test_group_with_partial_match_filtered_out,
+        test_exact_group_match_among_many,
+        test_api_errors_still_wrapped,
+    ]
+    
+    results = []
+    for test in tests:
+        result = test()
+        results.append(result)
+        print()
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print("=" * 70)
+    print("FINAL RESULTS:")
+    print(f"  Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("\n✓ ALL TESTS PASSED! Fix is working correctly.")
+        sys.exit(0)
+    else:
+        print(f"\n✗ {total - passed} TEST(S) FAILED!")
+        sys.exit(1)

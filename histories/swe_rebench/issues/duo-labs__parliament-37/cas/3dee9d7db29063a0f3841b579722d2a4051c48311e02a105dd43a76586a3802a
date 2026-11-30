@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+
+import sys
+sys.path.insert(0, '/workspace/duo-labs__parliament__0.3')
+
+from parliament import is_arn_match
+
+# Test the specific case from the issue
+print("Testing redshift:GetClusterCredentials ARN matching after fix:")
+print("=" * 60)
+
+arn_format = "arn:*:redshift:*:*:dbuser:*/*"
+resource = "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+resource_type = "dbuser"
+
+result = is_arn_match(resource_type, arn_format, resource)
+print(f"Format: {arn_format}")
+print(f"Resource: {resource}") 
+print(f"Resource Type: {resource_type}")
+print(f"Match Result: {result}")
+print(f"FIXED: {'✓' if result else '✗'}")
+
+# Test the original reproduction case
+print("\nTesting original reproduction case:")
+policy_json = '''
+{
+    "Statement": [
+        {
+            "Action": "redshift:GetClusterCredentials",
+            "Effect": "Allow",
+            "Resource": "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+        }
+    ],
+    "Version": "2012-10-17"
+}
+'''
+
+from parliament import analyze_policy_string
+policy = analyze_policy_string(policy_json)
+print(f"Findings count: {len(policy.findings)}")
+for finding in policy.findings:
+    print(f"  - {finding.issue}: {finding.title}")
+
+if len(policy.findings) == 0:
+    print("SUCCESS: No RESOURCE_MISMATCH findings!")
+else:
+    print("FAILURE: Still getting RESOURCE_MISMATCH findings")
+
+# Test some edge cases to make sure we didn't break anything
+print("\nTesting edge cases:")
+test_cases = [
+    # S3 cases (should still work)
+    ("object", "arn:*:s3:::*/*", "arn:aws:s3:::bucket/object", True),
+    ("bucket", "arn:*:s3:::mybucket", "arn:*:s3:::mybucket", True),
+    
+    # Redshift cases (should now work)
+    ("dbuser", "arn:*:redshift:*:*:dbuser:*/*", "arn:aws:redshift:us-west-2:123456789012:dbuser:cluster/user", True),
+    ("dbuser", "arn:*:redshift:*:*:dbuser:*/*", "arn:aws:redshift:us-east-1:999999999999:dbuser:prod-cluster/admin", True),
+    
+    # Negative cases
+    ("dbuser", "arn:*:redshift:*:*:dbuser:*/*", "arn:aws:s3:::bucket/object", False),
+]
+
+for resource_type, format_arn, test_arn, expected in test_cases:
+    result = is_arn_match(resource_type, format_arn, test_arn)
+    status = "✓" if result == expected else "✗"
+    print(f"  {status} {resource_type}: {format_arn} vs {test_arn} = {result} (expected {expected})")

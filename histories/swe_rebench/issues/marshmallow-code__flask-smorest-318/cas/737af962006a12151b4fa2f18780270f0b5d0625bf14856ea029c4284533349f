@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Final verification that the fix works correctly"""
+
+from flask import Flask
+import json
+import http
+
+from flask_smorest import Api, Blueprint
+
+
+def verify_fix():
+    """Verify that status codes that should not have bodies are correctly documented"""
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Force registration of specific problematic status codes by accessing them
+    no_body_status_codes = [
+        http.HTTPStatus.CONTINUE,      # 100
+        http.HTTPStatus.SWITCHING_PROTOCOLS,  # 101
+        http.HTTPStatus.PROCESSING,    # 102
+        http.HTTPStatus.EARLY_HINTS,   # 103
+        http.HTTPStatus.NO_CONTENT,    # 204
+        http.HTTPStatus.NOT_MODIFIED,  # 304
+    ]
+    
+    print("=== Verifying Status Codes That Should NOT Have Bodies ===")
+    
+    issues_found = []
+    
+    for status in no_body_status_codes:
+        # Force registration by accessing the component
+        try:
+            response_component = api.spec.components.responses.get(status.name)
+            
+            # Check that it has no content/schema
+            has_content = 'content' in response_component
+            has_schema = 'schema' in response_component
+            
+            if has_content or has_schema:
+                issue_desc = ""
+                if has_content:
+                    issue_desc += " has content"
+                if has_schema:
+                    issue_desc += " has schema"
+                print(f"❌ {status.value} {status.name}{issue_desc}")
+                issues_found.append(status)
+            else:
+                print(f"✅ {status.value} {status.name} correctly has no content/schema")
+                
+        except Exception as e:
+            print(f"?  {status.value} {status.name} - Error accessing component: {e}")
+    
+    print(f"\n=== Verifying Regular Status Codes Still Have Error Schema ===")
+    
+    # Test some regular error status codes
+    regular_status_codes = [
+        http.HTTPStatus.BAD_REQUEST,    # 400
+        http.HTTPStatus.UNAUTHORIZED,   # 401
+        http.HTTPStatus.FORBIDDEN,      # 403
+        http.HTTPStatus.NOT_FOUND,      # 404
+        http.HTTPStatus.INTERNAL_SERVER_ERROR,  # 500
+    ]
+    
+    for status in regular_status_codes:
+        try:
+            response_component = api.spec.components.responses.get(status.name)
+            
+            # Check that it HAS content/schema
+            has_content = 'content' in response_component
+            has_schema = False
+            
+            if has_content:
+                content = response_component['content']
+                if content and isinstance(content, dict):
+                    for media_type in content.values():
+                        if 'schema' in media_type:
+                            has_schema = True
+                            break
+            
+            if has_content and has_schema:
+                print(f"✅ {status.value} {status.name} correctly has content/schema")
+            else:
+                missing = []
+                if not has_content:
+                    missing.append("content")
+                if not has_schema:
+                    missing.append("schema")
+                print(f"❌ {status.value} {status.name} missing {', '.join(missing)}")
+                issues_found.append(status)
+                
+        except Exception as e:
+            print(f"?  {status.value} {status.name} - Error accessing component: {e}")
+    
+    print(f"\n=== Final Result ===")
+    if issues_found:
+        print(f"❌ Found {len(issues_found)} issues:")
+        for issue in issues_found:
+            print(f"  - {issue.value} {issue.name}")
+        return False
+    else:
+        print("✅ All status codes are correctly documented!")
+        print("  - Status codes that MUST NOT have bodies (1xx, 204, 304) have no content/schema")
+        print("  - Regular status codes still have Error schema as expected")
+        return True
+
+
+if __name__ == '__main__':
+    success = verify_fix()
+    exit(0 if success else 1)

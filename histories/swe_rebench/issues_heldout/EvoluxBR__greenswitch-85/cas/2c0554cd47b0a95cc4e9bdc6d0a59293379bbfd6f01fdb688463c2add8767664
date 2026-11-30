@@ -1,0 +1,194 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test to validate the socket cleanup fix handles various edge cases.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+class MockSocketClosedError(socket.error):
+    """Mock socket error indicating the socket is closed."""
+    def __init__(self):
+        super(MockSocketClosedError, self).__init__("Socket is closed")
+
+
+class MockSocketFileError(Exception):
+    """Mock error for sock_file operations."""
+    def __init__(self):
+        super(MockSocketFileError, self).__init__("Sock file error")
+
+
+class TestOutboundSession(esl.OutboundSession):
+    """Test version that doesn't start event handlers automatically."""
+    def start_event_handlers(self):
+        # Don't start event handlers to avoid complications with mocks
+        pass
+
+
+def test_socket_close_exception_handling():
+    """
+    Test that exceptions during socket.close() don't prevent sock_file.close().
+    """
+    print("Testing exception handling during socket cleanup...")
+    
+    # Create a mock socket that raises an error on close
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = MockSocketClosedError()
+    sock_mock.close.side_effect = MockSocketFileError()  # This should not stop cleanup
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = TestOutboundSession(client_address, sock_mock)
+    
+    # Override connected to True so send() won't raise NotConnectedError
+    session.connected = True
+    
+    print("Socket close() will raise MockSocketFileError")
+    print(f"Initial socket close calls: {sock_mock.close.call_count}")
+    print(f"Initial sock_file close calls: {session.sock_file.close.call_count}")
+    
+    # Try to connect - this should fail but still attempt both cleanups
+    try:
+        print("Calling session.connect()...")
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except Exception as e:
+        print(f"Caught exception: {type(e).__name__}: {e}")
+        
+    # Check if both cleanup attempts were made
+    print(f"Final socket close calls: {sock_mock.close.call_count}")
+    print(f"Final sock_file close calls: {session.sock_file.close.call_count}")
+    
+    # Both close operations should have been attempted
+    socket_close_attempted = sock_mock.close.called
+    sock_file_close_attempted = session.sock_file.close.called
+    
+    print(f"Socket close attempted: {socket_close_attempted}")
+    print(f"Sock file close attempted: {sock_file_close_attempted}")
+    
+    if socket_close_attempted and sock_file_close_attempted:
+        print("SUCCESS: Both cleanup operations were attempted despite exceptions!")
+        return True
+    else:
+        print("FAILED: Not all cleanup operations were attempted.")
+        return False
+
+
+def test_already_connected_case():
+    """
+    Test that when already connected, the method returns early without issues.
+    """
+    print("\nTesting already connected case...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = TestOutboundSession(client_address, sock_mock)
+    
+    # Set the session as already connected
+    session._outbound_connected = True
+    session.session_data = {'test': 'data'}
+    
+    print("Session is already connected")
+    print(f"Initial socket close calls: {sock_mock.close.call_count}")
+    
+    # Call connect - should return immediately
+    try:
+        result = session.connect()
+        print(f"Connect returned: {result}")
+        
+        if result == {'test': 'data'}:
+            print("SUCCESS: Already connected case works correctly!")
+            return True
+        else:
+            print("FAILED: Wrong return value for already connected case")
+            return False
+            
+    except Exception as e:
+        print(f"ERROR: Already connected case failed: {type(e).__name__}: {e}")
+        return False
+
+
+def test_various_exception_types():
+    """
+    Test that the fix handles various types of exceptions from send().
+    """
+    print("\nTesting various exception types...")
+    
+    exception_types = [
+        (socket.error("Network error"), "socket.error"),
+        (esl.OutboundSessionHasGoneAway(), "OutboundSessionHasGoneAway"),
+        (RuntimeError("Unexpected error"), "RuntimeError"),
+    ]
+    
+    for exception_instance, exception_name in exception_types:
+        print(f"\n  Testing {exception_name}...")
+        
+        # Create a mock socket that will raise this specific exception
+        sock_mock = mock.MagicMock()
+        sock_mock.send.side_effect = exception_instance
+        
+        # Create an OutboundSession with the mock socket
+        client_address = ('127.0.0.1', 12345)
+        session = TestOutboundSession(client_address, sock_mock)
+        session.connected = True
+        
+        print(f"  Initial socket close calls: {sock_mock.close.call_count}")
+        
+        # Try to connect - should fail and cleanup
+        try:
+            session.connect()
+            print("  ERROR: connect() should have failed!")
+            return False
+        except Exception as e:
+            # Should be the same type of exception we raised
+            if type(e) == type(exception_instance):
+                print(f"  Caught expected exception: {type(e).__name__}")
+            else:
+                print(f"  Caught unexpected exception: {type(e).__name__}: {e}")
+                return False
+                
+        # Check cleanup happened
+        print(f"  Final socket close calls: {sock_mock.close.call_count}")
+        socket_closed = sock_mock.close.called
+        
+        if socket_closed:
+            print(f"  SUCCESS: Cleanup worked for {exception_name}")
+        else:
+            print(f"  FAILED: Cleanup failed for {exception_name}")
+            return False
+    
+    print("\nAll exception types handled correctly!")
+    return True
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("Comprehensive testing of socket cleanup fix")
+    print("=" * 70)
+    
+    # Test 1: Exception handling during cleanup
+    test1_passed = test_socket_close_exception_handling()
+    
+    # Test 2: Already connected case
+    test2_passed = test_already_connected_case()
+    
+    # Test 3: Various exception types
+    test3_passed = test_various_exception_types()
+    
+    print("\n" + "=" * 70)
+    print("COMPREHENSIVE TEST RESULTS:")
+    print(f"Exception handling during cleanup: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"Already connected case: {'PASS' if test2_passed else 'FAIL'}")
+    print(f"Various exception types: {'PASS' if test3_passed else 'FAIL'}")
+    
+    all_passed = test1_passed and test2_passed and test3_passed
+    
+    if all_passed:
+        print("\nALL TESTS PASSED: Fix is robust and handles edge cases!")
+    else:
+        print("\nSOME TESTS FAILED: Fix needs improvement.")

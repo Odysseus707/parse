@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to understand Mount url_path_for behavior.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+from starlette.routing import NoMatchFound
+
+
+class MockStaticApp:
+    """Mock app that behaves like StaticFiles for URL generation purposes."""
+    
+    def __init__(self, name=None):
+        self.name = name
+        self.routes = []  # Make it compatible with Mount expectations
+        
+    def url_path_for(self, name, **path_params):
+        print(f"    MockStaticApp.url_path_for called with name='{name}', path_params={path_params}")
+        if name == self.name and "path" in path_params:
+            # Simulate StaticFiles behavior - use the path parameter
+            result = f"/static/{path_params['path']}"
+            print(f"    MockStaticApp returning: {result}")
+            return result
+        print(f"    MockStaticApp raising NoMatchFound")
+        raise NoMatchFound()
+
+
+def debug_unnamed_mount():
+    """Debug the unnamed mount behavior."""
+    print("=== Debugging unnamed mount ===")
+    
+    # Create the app structure as described in the issue
+    app = Starlette()
+    
+    # Mount without a name (this is the problematic mount)
+    mock_static = MockStaticApp(name='static')
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=mock_static, name='static'),
+    ]))
+    
+    print("Trying to call app.url_path_for('static', path='css/bootstrap.min.css')")
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: {result}")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        
+    print("\nLet's manually trace through the Mount.url_path_for logic:")
+    mount = app.routes[0]  # The unnamed mount at /stuff
+    print(f"mount.name = {mount.name}")
+    print(f"mount.path = {mount.path}")
+    print(f"name parameter = 'static'")
+    print(f"path_params = {{'path': 'css/bootstrap.min.css'}}")
+    
+    # Manual tracing
+    name = 'static'
+    path_params = {'path': 'css/bootstrap.min.css'}
+    
+    print(f"\nCondition 1: self.name is not None and name == self.name and 'path' in path_params")
+    cond1 = mount.name is not None and name == mount.name and "path" in path_params
+    print(f"  mount.name is not None: {mount.name is not None}")
+    print(f"  name == mount.name: {name == mount.name}")
+    print(f"  'path' in path_params: {'path' in path_params}")
+    print(f"  Result: {cond1}")
+    
+    print(f"\nCondition 2: self.name is None or name.startswith(self.name + ':')")
+    cond2 = mount.name is None or (mount.name is not None and name.startswith(mount.name + ":"))
+    print(f"  mount.name is None: {mount.name is None}")
+    print(f"  mount.name is not None: {mount.name is not None}")
+    print(f"  name.startswith(mount.name + ':'): {mount.name is not None and name.startswith(mount.name + ':')}")
+    print(f"  Result: {cond2}")
+    
+    if cond2:
+        print("\nEntering condition 2 (unnamed mount handling)")
+        if mount.name is None:
+            print("  mount.name is None - no mount name")
+            remaining_name = name
+            print(f"  remaining_name = {remaining_name}")
+        else:
+            print("  mount.name is not None - named mount with child")
+            remaining_name = name[len(mount.name) + 1:]
+            print(f"  remaining_name = {remaining_name}")
+            
+        print(f"  BEFORE path_params['path'] = {path_params.get('path', 'NOT_SET')}")
+        path_params["path"] = ""  # This is the problematic line!
+        print(f"  AFTER path_params['path'] = {path_params.get('path', 'NOT_SET')}")
+        
+        print(f"  Calling replace_params with path_params = {path_params}")
+        # Simulate what happens next
+        print(f"  Iterating through {len(mount.routes)} child routes")
+        for i, route in enumerate(mount.routes):
+            print(f"    Trying child route {i}: {type(route)} with name '{getattr(route, 'name', None)}'")
+            try:
+                # This is where the path parameter has been cleared!
+                url = route.url_path_for(remaining_name, **path_params)
+                print(f"    SUCCESS from child {i}")
+                break
+            except NoMatchFound:
+                print(f"    NoMatchFound from child {i}")
+                pass
+        else:
+            print("    No child routes matched")
+
+
+if __name__ == "__main__":
+    debug_unnamed_mount()

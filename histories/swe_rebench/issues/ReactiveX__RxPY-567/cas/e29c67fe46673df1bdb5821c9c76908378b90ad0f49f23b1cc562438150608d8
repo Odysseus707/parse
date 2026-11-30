@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Comprehensive test that exactly replicates the original deadlock issue"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+
+def main():
+    print("Comprehensive test replicating original deadlock issue...")
+    
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    src = Subject()
+
+    processed_messages = []
+    
+    def log_and_push_another_one(msg):
+        # Limit the number of messages to prevent infinite loop
+        if len(processed_messages) >= 10:
+            return
+            
+        processed_messages.append(msg)
+        print(f"Processing: {msg}")
+        src.on_next(msg + "0")  # This was causing the deadlock
+        print(f'Done: {msg}')
+
+    # Exact same setup as original issue: two delays that cause the disposal cycle
+    obs = src.pipe(ops.delay(0.05, scheduler=scheduler), ops.delay(0.05, scheduler=scheduler))
+    obs.subscribe(log_and_push_another_one)
+
+    # Start the chain
+    loop.call_soon(src.on_next, "Message0")
+
+    try:
+        print("Running event loop for 2 seconds...")
+        # This used to deadlock, now it should complete
+        loop.run_until_complete(asyncio.wait_for(asyncio.sleep(2.0), timeout=2.5))
+        print("SUCCESS: No deadlock! Event loop completed normally.")
+        print(f"Processed messages: {processed_messages}")
+        success = True
+    except asyncio.TimeoutError:
+        print("FAILURE: Deadlock still exists!")
+        success = False
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        success = False
+    finally:
+        loop.close()
+        
+    return success
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

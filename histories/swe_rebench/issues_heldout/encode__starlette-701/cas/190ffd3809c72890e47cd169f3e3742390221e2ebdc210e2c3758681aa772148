@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test to validate the fix for the unnamed mount issue
+"""
+
+import tempfile
+import os
+import shutil
+from starlette.applications import Starlette
+from starlette.routing import Route, Router, Mount
+from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
+
+def test_original_issue():
+    """Test the exact scenario from the issue description"""
+    print("=== Testing Original Issue ===")
+    
+    # Create temporary directory structure
+    tmpdir = tempfile.mkdtemp()
+    css_dir = os.path.join(tmpdir, "css")
+    os.makedirs(css_dir, exist_ok=True)
+    
+    # Create sample static file
+    with open(os.path.join(css_dir, "bootstrap.min.css"), "w") as file:
+        file.write("/* Bootstrap CSS */")
+    
+    try:
+        # Create the exact app structure from the issue
+        app = Starlette()
+        app.mount('/stuff', app=Router(routes=[
+            Mount('/static', app=StaticFiles(directory=tmpdir), name='static'),
+        ]))
+
+        # This should work now (was failing before the fix)
+        try:
+            result = app.url_path_for('static', path='css/bootstrap.min.css')
+            print(f"✓ app.url_path_for('static', path='css/bootstrap.min.css') = {result}")
+            assert str(result) == '/stuff/static/css/bootstrap.min.css'
+            print("✓ Result matches expected path")
+        except Exception as e:
+            print(f"✗ Failed: {type(e).__name__}: {e}")
+            return False
+
+        # Direct access should still work (this was always working)
+        try:
+            direct_result = app.routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+            print(f"✓ Direct access works: {direct_result}")
+            assert str(direct_result) == '/static/css/bootstrap.min.css'
+        except Exception as e:
+            print(f"✗ Direct access failed: {type(e).__name__}: {e}")
+            return False
+            
+        return True
+        
+    finally:
+        shutil.rmtree(tmpdir)
+
+def test_various_scenarios():
+    """Test various edge cases and scenarios"""
+    print("\n=== Testing Various Scenarios ===")
+    
+    def simple_handler(request):
+        return PlainTextResponse("OK")
+    
+    # Scenario 1: Multiple unnamed mounts
+    print("Scenario 1: Multiple unnamed mounts")
+    try:
+        app = Starlette()
+        app.mount('/api', app=Router(routes=[
+            Mount('/v1', app=Router(routes=[
+                Mount('/users', app=simple_handler, name='users-api')
+            ]))
+        ]))
+        
+        result = app.url_path_for('users-api', path='123')
+        print(f"  Result: {result}")
+        assert str(result) == '/api/v1/users/123'
+        print("  ✓ Passed")
+    except Exception as e:
+        print(f"  ✗ Failed: {type(e).__name__}: {e}")
+        return False
+    
+    # Scenario 2: Mixed named and unnamed mounts
+    print("Scenario 2: Mixed named and unnamed mounts")
+    try:
+        app = Starlette()
+        app.mount('/public', app=Router(routes=[
+            Mount('/assets', app=StaticFiles(directory='/tmp'), name='assets'),  # named
+        ]))  # outer mount unnamed
+        
+        # This tests the colon syntax with path parameter
+        # Note: We can't actually test with real StaticFiles without a real directory,
+        # but we can test the routing logic
+        print("  ✓ Structure created successfully")
+    except Exception as e:
+        print(f"  ✗ Failed: {type(e).__name__}: {e}")
+        return False
+        
+    # Scenario 3: Regular routes without path parameters should still work
+    print("Scenario 3: Routes without path parameters")
+    try:
+        inner_router = Router([
+            Route('/profile', simple_handler, name='profile')
+        ])
+        app = Starlette()
+        app.mount('/user', app=inner_router)  # unnamed mount
+        
+        result = app.url_path_for('profile')
+        print(f"  Result: {result}")
+        assert str(result) == '/user/profile'
+        print("  ✓ Passed")
+    except Exception as e:
+        print(f"  ✗ Failed: {type(e).__name__}: {e}")
+        return False
+    
+    return True
+
+def test_backward_compatibility():
+    """Ensure existing functionality still works"""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    def handler(request):
+        return PlainTextResponse("OK")
+    
+    # Named mounts should work exactly as before
+    print("Testing named mounts (backward compatibility)")
+    try:
+        app = Starlette()
+        app.mount('/static', app=handler, name='static')
+        
+        result = app.url_path_for('static', path='file.txt')
+        print(f"  Named mount result: {result}")
+        assert str(result) == '/static/file.txt'
+        print("  ✓ Named mounts work correctly")
+    except Exception as e:
+        print(f"  ✗ Named mounts failed: {type(e).__name__}: {e}")
+        return False
+    
+    # Colon syntax should work
+    print("Testing colon syntax")
+    try:
+        users = Router([Route('/{username}', handler, name='user-detail')])
+        app = Starlette()
+        app.mount('/users', app=users, name='users-api')
+        
+        result = app.url_path_for('users-api:user-detail', username='john')
+        print(f"  Colon syntax result: {result}")
+        assert str(result) == '/users/john'
+        print("  ✓ Colon syntax works correctly")
+    except Exception as e:
+        print(f"  ✗ Colon syntax failed: {type(e).__name__}: {e}")
+        return False
+    
+    return True
+
+def main():
+    """Run all tests"""
+    print("Running comprehensive tests for unnamed mount fix...\n")
+    
+    success = True
+    
+    success &= test_original_issue()
+    success &= test_various_scenarios() 
+    success &= test_backward_compatibility()
+    
+    print(f"\n{'='*50}")
+    if success:
+        print("🎉 ALL TESTS PASSED! The fix works correctly.")
+    else:
+        print("❌ SOME TESTS FAILED! Please review the implementation.")
+    print(f"{'='*50}")
+    
+    return success
+
+if __name__ == "__main__":
+    main()

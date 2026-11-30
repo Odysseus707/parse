@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to demonstrate that the fix addresses the issue:
+"only raising the first problem in a region-yaml-file"
+"""
+
+import tempfile
+import yaml
+from pathlib import Path
+from nomenclature.codelist import RegionCodeList
+
+
+def create_comprehensive_test_yaml():
+    """Create a comprehensive test with mixed valid/invalid regions"""
+    return [
+        {
+            "countries": [
+                # This region has invalid country names - should generate error
+                {"BadRegion1": {
+                    "countries": ["NonExistentCountry1", "FakeCountry2"],
+                    "description": "Region with invalid country names"
+                }},
+                
+                # This region is completely valid - should be processed
+                {"ValidRegion1": {
+                    "countries": ["Austria", "Germany"],
+                    "description": "Region with valid country names"
+                }},
+                
+                # This region has invalid ISO3 codes - should generate error  
+                {"BadRegion2": {
+                    "iso3_codes": ["INVALID1", "BADCODE2"],
+                    "description": "Region with invalid ISO3 codes"
+                }},
+                
+                # This region is valid - should be processed
+                {"ValidRegion2": {
+                    "iso3_codes": ["USA", "CAN"],
+                    "description": "Region with valid ISO3 codes"
+                }},
+                
+                # This region has BOTH invalid countries AND invalid ISO3 codes - should generate both errors
+                {"BadRegion3": {
+                    "countries": ["FakeCountry3"],
+                    "iso3_codes": ["NOTREAL"],
+                    "description": "Region with both invalid countries and ISO3 codes"
+                }},
+                
+                # Simple valid region
+                {"World": {
+                    "description": "Simple world region"
+                }}
+            ]
+        }
+    ]
+
+
+def test_comprehensive_validation_collection():
+    """Test that all validation errors are collected and reported"""
+    
+    print("Testing comprehensive validation error collection...")
+    print("="*60)
+    
+    # Create temporary directory and file
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        yaml_file = temp_path / "comprehensive_test.yaml"
+        
+        # Write test content
+        content = create_comprehensive_test_yaml()
+        with open(yaml_file, 'w') as f:
+            yaml.dump(content, f)
+        
+        print("Created test YAML file with regions:")
+        for section in content:
+            for category, regions in section.items():
+                print(f"  Category: {category}")
+                for region_dict in regions:
+                    for region_name, region_attrs in region_dict.items():
+                        print(f"    - {region_name}")
+        print("="*60)
+        
+        # Try to parse the region codelist
+        try:
+            region_list = RegionCodeList.from_directory("region", temp_path)
+            print("UNEXPECTED SUCCESS: All regions validated without errors")
+            print(f"Number of regions parsed: {len(region_list.mapping)}")
+        except ValueError as e:
+            error_msg = str(e)
+            print("SUCCESS: Validation errors were properly collected!")
+            print(f"Error type: {type(e).__name__}")
+            
+            # Count how many errors were collected
+            if "Collected" in error_msg:
+                import re
+                match = re.search(r"Collected (\d+) error", error_msg)
+                if match:
+                    num_errors = int(match.group(1))
+                    print(f"Number of validation errors collected: {num_errors}")
+                    
+                    # Check that we got errors from all the expected bad regions
+                    expected_bad_regions = ["BadRegion1", "BadRegion2", "BadRegion3"]
+                    for region_name in expected_bad_regions:
+                        if region_name in error_msg:
+                            print(f"✓ Error from {region_name} was collected")
+                        else:
+                            print(f"✗ Error from {region_name} was NOT collected")
+                            
+                    # The third bad region should have BOTH country AND ISO3 errors
+                    if "BadRegion3" in error_msg:
+                        if "non-standard country name" in error_msg and "invalid ISO3 country code" in error_msg:
+                            print("✓ BadRegion3 generated BOTH country and ISO3 validation errors")
+                        elif "non-standard country name" in error_msg:
+                            print("✓ BadRegion3 generated country validation error")
+                        elif "invalid ISO3 country code" in error_msg:
+                            print("✓ BadRegion3 generated ISO3 validation error")
+                        
+            print("\nFull error message:")
+            print("-" * 40)
+            print(error_msg)
+            print("-" * 40)
+            
+        except Exception as e:
+            print(f"UNEXPECTED ERROR TYPE: {type(e).__name__}: {e}")
+
+
+def test_backward_compatibility():
+    """Test that single validation errors still work as before"""
+    
+    print("\n\nTesting backward compatibility with single validation error...")
+    print("="*60)
+    
+    # Test with just one invalid region
+    single_error_content = [
+        {
+            "countries": [
+                {"OnlyBadRegion": {
+                    "countries": ["InvalidCountry"],
+                    "description": "Single invalid region"
+                }}
+            ]
+        }
+    ]
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        yaml_file = temp_path / "single_error_test.yaml"
+        
+        with open(yaml_file, 'w') as f:
+            yaml.dump(single_error_content, f)
+            
+        try:
+            region_list = RegionCodeList.from_directory("region", temp_path)
+            print("ERROR: Should have failed validation")
+        except ValueError as e:
+            error_msg = str(e)
+            print("Single error handled correctly:")
+            if "OnlyBadRegion" in error_msg and "InvalidCountry" in error_msg:
+                print("✓ Correct region and error identified")
+            if "Collected 1 error" in error_msg:
+                print("✓ Single error formatted correctly")
+            print(f"Error message preview: {error_msg[:100]}...")
+
+
+if __name__ == "__main__":
+    test_comprehensive_validation_collection()
+    test_backward_compatibility()

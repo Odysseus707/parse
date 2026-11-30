@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the pyproject.toml fix.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+
+def test_multiple_path_dependencies():
+    """Test with multiple path dependencies."""
+    
+    # Copy the lib-enabled fixture to a temporary location
+    fixture_path = Path("/workspace/gerbenoostra__poetry-plugin-mono-repo-deps__0.3/tests/fixtures/simple_a/lib-enabled")
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_test_multi_"))
+    test_project = temp_dir / "lib-enabled"
+    
+    print(f"Testing multiple path dependencies in: {test_project}")
+    shutil.copytree(fixture_path, test_project)
+    
+    # Also copy the lib-a and lib-b dependencies
+    lib_a_fixture = Path("/workspace/gerbenoostra__poetry-plugin-mono-repo-deps__0.3/tests/fixtures/simple_a/lib-a")
+    lib_a_dest = temp_dir / "lib-a"
+    shutil.copytree(lib_a_fixture, lib_a_dest)
+    
+    lib_b_fixture = Path("/workspace/gerbenoostra__poetry-plugin-mono-repo-deps__0.3/tests/fixtures/simple_a/lib-b")
+    lib_b_dest = temp_dir / "lib-b"
+    shutil.copytree(lib_b_fixture, lib_b_dest)
+    
+    # Modify pyproject.toml to add another path dependency
+    pyproject_file = test_project / "pyproject.toml"
+    content = pyproject_file.read_text()
+    # Insert lib-b dependency
+    content = content.replace(
+        'lib-a = {path = "../lib-a", develop = true}',
+        'lib-a = {path = "../lib-a", develop = true}\nlib-b = {path = "../lib-b", develop = true}'
+    )
+    pyproject_file.write_text(content)
+    
+    # Change to test project directory
+    original_cwd = os.getcwd()
+    os.chdir(test_project)
+    
+    try:
+        # Create lock file
+        print("Creating lock file...")
+        os.system("poetry lock")
+        
+        # Run poetry build
+        print("Running poetry build...")
+        result = os.system("poetry build")
+        if result != 0:
+            print("❌ Build failed!")
+            return False
+            
+        # Check the distribution
+        dist_dir = test_project / "dist"
+        sdist_files = list(dist_dir.glob("*.tar.gz"))
+        if not sdist_files:
+            print("❌ No sdist file found!")
+            return False
+            
+        import tarfile
+        sdist_file = sdist_files[0]
+        with tarfile.open(sdist_file, "r:gz") as tar:
+            members = tar.getnames()
+            pyproject_in_dist = [member for member in members if "pyproject.toml" in member]
+            if not pyproject_in_dist:
+                print("❌ No pyproject.toml found in distribution!")
+                return False
+                
+            pyproject_content = tar.extractfile(pyproject_in_dist[0]).read().decode('utf-8')
+            print("=== pyproject.toml content in distribution ===")
+            print(pyproject_content)
+            
+            # Check that both path dependencies were replaced
+            if 'path = "../lib-a"' in pyproject_content:
+                print("❌ lib-a path dependency still present!")
+                return False
+            if 'path = "../lib-b"' in pyproject_content:
+                print("❌ lib-b path dependency still present!")
+                return False
+                
+            if 'lib-a = "' not in pyproject_content:
+                print("❌ lib-a not found as version constraint!")
+                return False
+            if 'lib-b = "' not in pyproject_content:
+                print("❌ lib-b not found as version constraint!")
+                return False
+                
+            print("✅ Both path dependencies correctly replaced!")
+            
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up {temp_dir}")
+        
+    return True
+
+def test_no_path_dependencies():
+    """Test with no path dependencies - should not crash."""
+    
+    # Copy the lib-independent fixture (should have no path dependencies)
+    fixture_path = Path("/workspace/gerbenoostra__poetry-plugin-mono-repo-deps__0.3/tests/fixtures/simple_a/lib-independent")
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_test_no_path_"))
+    test_project = temp_dir / "lib-independent"
+    
+    print(f"Testing no path dependencies in: {test_project}")
+    shutil.copytree(fixture_path, test_project)
+    
+    # Change to test project directory
+    original_cwd = os.getcwd()
+    os.chdir(test_project)
+    
+    try:
+        # Run poetry build
+        print("Running poetry build...")
+        result = os.system("poetry build")
+        if result != 0:
+            print("❌ Build failed!")
+            return False
+            
+        print("✅ Build succeeded with no path dependencies!")
+            
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up {temp_dir}")
+        
+    return True
+
+def main():
+    """Run edge case tests."""
+    print("Running edge case tests...")
+    
+    success = True
+    
+    print("\n=== Test 1: Multiple path dependencies ===")
+    if not test_multiple_path_dependencies():
+        success = False
+    
+    print("\n=== Test 2: No path dependencies ===") 
+    if not test_no_path_dependencies():
+        success = False
+    
+    if success:
+        print("\n✅ All edge case tests passed!")
+        return 0
+    else:
+        print("\n❌ Some edge case tests failed!")
+        return 1
+
+if __name__ == "__main__":
+    exit(main())

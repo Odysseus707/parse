@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Final verification that the fix addresses the original issue.
+"""
+
+import sys
+from pathlib import Path
+import unittest.mock
+import git
+
+# Add the src directory to the path so we can import mbed_tools
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def simulate_original_issue():
+    """
+    Simulate the exact scenario from the original issue report.
+    """
+    print("=== Simulating Original Issue Scenario ===")
+    print("Issue: 'ERROR: Cloning git repository from url 'https://github.com/ARMmbed/mbed-os/' failed. Error from VCS:'")
+    print("(Notice the empty error details after 'Error from VCS:')")
+    
+    # Mock the exact scenario where stderr is empty (which caused the original problem)
+    with unittest.mock.patch('git.Repo.clone_from') as mock_clone:
+        # This simulates what happens when GitCommandError has empty stderr
+        mock_clone.side_effect = git.exc.GitCommandError(
+            command=['git', 'clone', 'https://github.com/ARMmbed/mbed-os/'],
+            status=128,
+            stderr=None,  # This was the root cause - None/empty stderr
+            stdout=None
+        )
+        
+        try:
+            # This would be called when resolving mbed-os library dependencies
+            git_utils.clone("https://github.com/ARMmbed/mbed-os/", Path("/tmp/test"))
+            print("UNEXPECTED: Clone should have failed")
+            return False
+        except VersionControlError as e:
+            error_message = str(e)
+            print(f"Actual error message: {error_message}")
+            
+            # Check if we still have the unhelpful empty error message
+            if "Error from VCS:" in error_message and error_message.strip().endswith("Error from VCS:"):
+                print("❌ FAILURE: Still getting unhelpful empty error message")
+                print("   This means the original issue is NOT fixed")
+                return False
+            elif "Error from VCS:" in error_message:
+                error_details = error_message.split("Error from VCS:", 1)[1].strip()
+                if error_details:
+                    print("✅ SUCCESS: Now getting helpful error details")
+                    print(f"   Error details: '{error_details}'")
+                    print("   This means the original issue IS fixed")
+                    return True
+                else:
+                    print("❌ FAILURE: Still no error details after fix")
+                    return False
+            else:
+                print("❓ UNEXPECTED: Error message format changed")
+                return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
+            return False
+
+
+def show_before_and_after():
+    """
+    Show what the error message looked like before vs after the fix.
+    """
+    print("\n=== Before vs After Comparison ===")
+    print("BEFORE (problematic):")
+    print("  ERROR: Cloning git repository from url 'https://github.com/ARMmbed/mbed-os/' failed. Error from VCS:")
+    print("  (Notice the colon at the end with nothing after it - unhelpful!)")
+    
+    print("\nAFTER (fixed):")
+    print("  ERROR: Cloning git repository from url 'https://github.com/ARMmbed/mbed-os/' failed. Error from VCS: Cmd('git') failed due to: exit code(128)")
+    print("  cmdline: git clone https://github.com/ARMmbed/mbed-os/")
+    print("  (Now includes actual error information - much more helpful!)")
+
+
+if __name__ == "__main__":
+    success = simulate_original_issue()
+    show_before_and_after()
+    
+    if success:
+        print("\n🎉 VERIFICATION COMPLETE: Original issue has been FIXED!")
+        print("Users will now get meaningful error messages instead of empty ones.")
+        sys.exit(0)
+    else:
+        print("\n❌ VERIFICATION FAILED: Original issue NOT fixed!")
+        sys.exit(1)

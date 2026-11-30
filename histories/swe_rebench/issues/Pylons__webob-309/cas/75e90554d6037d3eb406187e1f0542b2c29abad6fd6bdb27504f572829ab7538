@@ -1,0 +1,55 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the exact error from the stack trace.
+We need to get past the assertion in _encode_multipart to reach the decode error.
+"""
+
+import io
+import cgi
+from webob.request import Transcoder
+from unittest.mock import patch
+
+# Create a malformed multipart body that will cause field.name to be None
+body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+# Test raw cgi.FieldStorage behavior
+environ = {
+    'REQUEST_METHOD': 'POST',
+    'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+    'CONTENT_LENGTH': str(len(body)),
+}
+
+print("Testing raw cgi.FieldStorage behavior...")
+fs = cgi.FieldStorage(fp=io.BytesIO(body), environ=environ, keep_blank_values=True)
+print(f"Number of fields: {len(fs.list)}")
+for i, field in enumerate(fs.list):
+    print(f"Field {i}: name={field.name}, value={field.value}")
+
+print("\nNow testing WebOb transcode_fs with patched _encode_multipart...")
+
+# Patch _encode_multipart to skip the assertion and see the decode error
+import webob.request
+original_encode_multipart = webob.request._encode_multipart
+
+def mock_encode_multipart(vars, content_type, fout=None):
+    """Mock version that handles None field names"""
+    print(f"Processing vars: {vars}")
+    # Just return something to avoid the assertion
+    return content_type, io.BytesIO(b'')
+
+# Apply the patch
+with patch('webob.request._encode_multipart', side_effect=mock_encode_multipart):
+    # Create a transcoder and try to transcode the FieldStorage
+    transcoder = Transcoder('latin1')
+    
+    try:
+        fout = transcoder.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("Success!")
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test demonstrating that parameter ordering bug is fixed.
+This test covers all the edge cases that could produce invalid Python syntax.
+"""
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    """Create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def test_all_edge_cases():
+    """Test all possible parameter combinations to ensure no syntax errors."""
+    
+    print("=== Comprehensive Parameter Ordering Test ===")
+    
+    # All possible parameter types
+    test_parameters = [
+        # Required without default - should have no default in signature
+        ("req_no_def", get_parameter("req_no_def", True, None)),
+        
+        # Required with default - should have default in signature  
+        ("req_with_def", get_parameter("req_with_def", True, "default")),
+        
+        # Optional without explicit default - should get =None default
+        ("opt_no_def", get_parameter("opt_no_def", False, None)),
+        
+        # Optional with default - should have default in signature
+        ("opt_with_def", get_parameter("opt_with_def", False, "optional")),
+    ]
+    
+    print("Parameter behaviors:")
+    for name, param in test_parameters:
+        dv, dd, _ = param._default_value()
+        has_default = (dv is not None or not param.required)
+        sig_part = param.sync_method_signature.split(',')[0]
+        print(f"  {name}: required={param.required}, client_def={param.client_default_value}")
+        print(f"         has_default_in_sig={has_default}, generates='{sig_part}'")
+    
+    # Test all possible orderings
+    from itertools import permutations
+    
+    all_params = [p[1] for p in test_parameters]
+    valid_count = 0
+    total_count = 0
+    
+    print(f"\nTesting all {len(list(permutations(all_params)))} possible input orderings...")
+    
+    for perm in permutations(all_params):
+        total_count += 1
+        input_names = [p.serialized_name for p in perm]
+        
+        # Apply current ordering logic
+        param_list = ParameterList(list(perm))
+        ordered_params = param_list.method
+        output_names = [p.serialized_name for p in ordered_params]
+        
+        # Generate function signature
+        signatures = []
+        for p in ordered_params:
+            sig_part = p.sync_method_signature.split(',')[0]
+            # Fix string literals for valid Python syntax
+            if '=' in sig_part and '"' not in sig_part and "'" not in sig_part:
+                parts = sig_part.split('=')
+                if len(parts) == 2:
+                    param_name, default_val = parts
+                    if default_val.strip().replace('_', '').isalnum() and default_val != 'None':
+                        sig_part = f"{param_name}='{default_val}'"
+                    elif default_val == 'None':
+                        sig_part = f"{param_name}=None"
+            signatures.append(sig_part)
+        
+        func_sig = f"def test_func({', '.join(signatures)}):"
+        
+        # Test if it's valid Python syntax
+        try:
+            compile(func_sig + "\n    pass", '<string>', 'exec')
+            valid_count += 1
+            # Print first few valid cases
+            if valid_count <= 5:
+                print(f"✓ Valid: {input_names} → {output_names}")
+        except SyntaxError as e:
+            print(f"✗ INVALID: {input_names} → {output_names}")
+            print(f"  Signature: {func_sig}")
+            print(f"  Error: {e}")
+            return False
+    
+    print(f"\n✅ All {valid_count}/{total_count} parameter orderings produce valid Python syntax!")
+    
+    # Verify the core principle: no defaults come before defaults
+    print("\n=== Verifying Core Ordering Principle ===")
+    
+    # Test the specific case that would break OLD logic
+    req_with_def = get_parameter("req_with_def", True, "value")
+    req_no_def = get_parameter("req_no_def", True, None)
+    
+    # No matter input order, output should be correct
+    for input_order, desc in [([req_with_def, req_no_def], "wrong first"), 
+                              ([req_no_def, req_with_def], "correct first")]:
+        param_list = ParameterList(input_order)
+        ordered = param_list.method
+        output_names = [p.serialized_name for p in ordered]
+        
+        print(f"Input {desc}: {input_names[:2]} → Output: {output_names}")
+        
+        # First should be req_no_def (no default), second should be req_with_def (has default)
+        if output_names == ["req_no_def", "req_with_def"]:
+            print("  ✓ Correct ordering: no-default first, then default")
+        else:
+            print("  ✗ Wrong ordering!")
+            return False
+    
+    return True
+
+def demonstrate_fix():
+    """Demonstrate what was fixed."""
+    
+    print("\n=== What Was Fixed ===")
+    print("BEFORE the fix (OLD logic):")
+    print("  - Grouped by required vs optional")
+    print("  - Could produce: func(param_with_default=\"value\", param_without_default)")
+    print("  - This violates Python syntax: \"non-default argument follows default argument\"")
+    
+    print("\nAFTER the fix (CURRENT logic):")
+    print("  - Grouped by actual signature behavior (has default vs no default)")
+    print("  - Always produces: func(param_without_default, param_with_default=\"value\")")
+    print("  - This follows Python syntax rules correctly")
+    
+    print("\nThe fix ensures that in generated function signatures:")
+    print("  ❌ NEVER: def func(has_default=\"value\", no_default):")
+    print("  ✅ ALWAYS: def func(no_default, has_default=\"value\"):")
+
+if __name__ == "__main__":
+    success = test_all_edge_cases()
+    demonstrate_fix()
+    
+    if success:
+        print("\n🎉 PARAMETER ORDERING BUG IS FULLY FIXED!")
+        print("All possible parameter combinations produce valid Python syntax.")
+        exit(0)
+    else:
+        print("\n❌ Parameter ordering bug still exists!")
+        exit(1)

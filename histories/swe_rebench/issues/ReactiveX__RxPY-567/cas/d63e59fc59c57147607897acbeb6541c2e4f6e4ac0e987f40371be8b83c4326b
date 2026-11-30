@@ -1,0 +1,101 @@
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+print("=== Comprehensive Test for AsyncIOThreadSafeScheduler Fix ===")
+
+# Test 1: Same thread (should not deadlock)
+print("\n1. Testing same thread scenario (no deadlock):")
+async def test_same_thread():
+    loop = asyncio.get_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    src = Subject()
+    messages = []
+
+    def on_next(msg):
+        messages.append(msg)
+        if len(messages) < 3:
+            src.on_next(msg + "0")
+
+    obs = src.pipe(ops.delay(0.01, scheduler=scheduler), ops.delay(0.01, scheduler=scheduler))
+    obs.subscribe(on_next)
+
+    src.on_next("SameThread")
+    
+    await asyncio.sleep(0.2)
+    
+    print(f"   Messages received: {messages}")
+    assert len(messages) >= 3
+    print("   ✓ Same thread test passed")
+
+# Test 2: Different thread cancellation (thread safety preserved)
+print("\n2. Testing different thread cancellation:")
+async def test_different_thread():
+    loop = asyncio.get_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    cancelled = False
+    
+    def schedule_and_cancel():
+        nonlocal cancelled
+        # Schedule from different thread
+        disposable = scheduler.schedule_relative(0.1, lambda s, st: None)
+        # Cancel from different thread (this should use the future mechanism)
+        disposable.dispose()
+        cancelled = True
+
+    thread = threading.Thread(target=schedule_and_cancel)
+    thread.start()
+    thread.join(timeout=1.0)
+    
+    await asyncio.sleep(0.2)  # Let any scheduled events process
+    
+    print(f"   Cancelled from different thread: {cancelled}")
+    assert cancelled
+    print("   ✓ Different thread cancellation test passed")
+
+# Test 3: Original deadlock scenario
+print("\n3. Testing original deadlock scenario:")
+async def test_original_scenario():
+    loop = asyncio.get_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    src = Subject()
+    messages = []
+
+    def on_next(msg):
+        messages.append(msg)
+        if len(messages) < 2:  # Just 2 to avoid infinite recursion
+            src.on_next(msg + "0")
+
+    # This exact pattern caused the deadlock
+    obs = src.pipe(ops.delay(0.05, scheduler=scheduler), ops.delay(0.05, scheduler=scheduler))
+    obs.subscribe(on_next)
+
+    # This would trigger the deadlock before the fix
+    loop.call_soon(src.on_next, "DeadlockTest")
+    
+    await asyncio.sleep(0.3)
+    
+    print(f"   Messages received: {messages}")
+    assert len(messages) >= 2
+    print("   ✓ Original deadlock scenario test passed")
+
+# Run all tests
+async def main():
+    try:
+        await test_same_thread()
+        await test_different_thread()
+        await test_original_scenario()
+        print("\n🎉 ALL TESTS PASSED! The deadlock fix is working correctly.")
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        raise
+
+if __name__ == "__main__":
+    asyncio.run(main())

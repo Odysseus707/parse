@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+Test to validate our fix for objects without created/modified fields.
+"""
+
+import stix2.utils
+import stix2.datastore
+import stix2.datastore.memory
+import stix2.v21
+
+def test_deduplicate_without_versioning_fields():
+    """Test that deduplicate works with objects lacking created/modified fields."""
+    print("=== Testing deduplicate with unversioned objects ===")
+    
+    # Create objects without versioning fields (SCOs)
+    software1 = stix2.v21.Software(name="test1")
+    software2 = stix2.v21.Software(name="test2") 
+    software3 = stix2.v21.Software(name="test1")  # Duplicate ID/name
+    
+    # Mix with objects that have versioning fields
+    indicator = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    
+    # Test list with duplicates
+    obj_list = [software1, software2, software3, indicator, indicator]
+    print(f"Input list has {len(obj_list)} objects")
+    
+    # This should not raise an exception
+    unique_objs = stix2.utils.deduplicate(obj_list)
+    print(f"Deduplicated list has {len(unique_objs)} objects")
+    
+    # Should have 3 unique objects (software1/3 deduplicated, plus software2, plus indicator)
+    assert len(unique_objs) == 3
+    
+    # Check that we have the right objects
+    ids = [obj['id'] for obj in unique_objs]
+    assert software1.id in ids
+    assert software2.id in ids
+    assert indicator.id in ids
+    
+    # Should have only one copy of each ID
+    assert ids.count(software1.id) == 1
+    assert ids.count(software2.id) == 1
+    assert ids.count(indicator.id) == 1
+    
+    print("✓ Deduplication test passed")
+
+def test_composite_datastore_with_scos():
+    """Test CompositeDataSource with SCOs specifically."""
+    print("\n=== Testing CompositeDataSource with SCOs ===")
+    
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+    
+    # Add the same SCO to both stores
+    software = stix2.v21.Software(name="composite-test")
+    m1.add(software)
+    m2.add(software)
+    
+    # This should not raise an exception anymore
+    result = c.get(software.id)
+    assert result is not None
+    assert result.id == software.id
+    assert result.name == "composite-test"
+    
+    print("✓ CompositeDataSource test passed")
+
+def test_sorting_with_missing_fields():
+    """Test that sorting handles missing modified fields."""
+    print("\n=== Testing sorting with missing fields ===")
+    
+    # Create objects with and without modified fields
+    software = stix2.v21.Software(name="no-version")
+    indicator1 = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    indicator2 = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"], 
+        pattern="[file:hashes.MD5 = 'aaaaaaaaaabbbbbbbbbbccccccccdd']",
+        pattern_type="stix"
+    )
+    
+    # Mix them up
+    mixed_list = [software, indicator1, indicator2]
+    
+    # Import the sorting function from datastore
+    from stix2.datastore import CompositeDataSource
+    import types
+    
+    # Create a dummy composite data source to access the sorting function
+    cds = CompositeDataSource()
+    
+    # Test that we can sort without exceptions
+    def get_modified_or_default(obj):
+        return obj.get('modified', obj.get('created', ''))
+    
+    try:
+        sorted_list = sorted(mixed_list, key=get_modified_or_default, reverse=True)
+        print(f"✓ Sorting test passed - sorted {len(sorted_list)} objects")
+    except Exception as e:
+        print(f"✗ Sorting test failed: {e}")
+        raise
+
+if __name__ == "__main__":
+    test_deduplicate_without_versioning_fields()
+    test_composite_datastore_with_scos()
+    test_sorting_with_missing_fields()
+    print("\n🎉 All validation tests passed!")

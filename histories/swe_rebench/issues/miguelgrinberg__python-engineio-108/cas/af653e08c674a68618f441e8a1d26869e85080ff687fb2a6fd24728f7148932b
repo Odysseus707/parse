@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test demonstrating ASGI3 implementation.
+This shows the new ASGI3 interface working with all features.
+"""
+
+import asyncio
+import tempfile
+import os
+from engineio.async_drivers import asgi as async_asgi
+from engineio import AsyncServer
+
+
+async def test_engineio_requests():
+    """Test Engine.IO request handling with ASGI3"""
+    print("=== Testing Engine.IO Requests (ASGI3) ===")
+    
+    # Create an async server with ASGI mode
+    eio = AsyncServer(async_mode='asgi')
+    
+    # Create ASGI app
+    app = async_asgi.ASGIApp(eio)
+    
+    # Test a basic Engine.IO request
+    scope = {
+        'type': 'http',
+        'path': '/engine.io/',
+        'method': 'GET',
+        'headers': [
+            (b'connection', b'keep-alive'),
+            (b'host', b'localhost:8000')
+        ]
+    }
+    
+    async def mock_receive():
+        return {'type': 'http.request', 'body': b''}
+    
+    messages_sent = []
+    async def mock_send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, mock_receive, mock_send)
+        print("✅ Engine.IO request handled successfully")
+        print(f"   Sent {len(messages_sent)} messages")
+        # Should include response start and body
+        has_start = any(msg.get('type') == 'http.response.start' for msg in messages_sent)
+        has_body = any(msg.get('type') == 'http.response.body' for msg in messages_sent)
+        if has_start and has_body:
+            print("   ✅ Response start and body messages sent")
+        else:
+            print("   ⚠️  Missing response messages")
+    except Exception as e:
+        print(f"❌ Engine.IO request failed: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+async def test_static_files():
+    """Test static file serving with ASGI3"""
+    print("\n=== Testing Static File Serving (ASGI3) ===")
+    
+    # Create a temporary file for testing
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f:
+        f.write("Hello, World!")
+        temp_filename = f.name
+    
+    try:
+        # Create ASGI app with static files
+        app = async_asgi.ASGIApp(None, static_files={
+            '/test.txt': {'content_type': 'text/plain', 'filename': temp_filename}
+        })
+        
+        scope = {
+            'type': 'http',
+            'path': '/test.txt',
+            'method': 'GET',
+            'headers': []
+        }
+        
+        async def mock_receive():
+            return {'type': 'http.request', 'body': b''}
+        
+        messages_sent = []
+        async def mock_send(message):
+            messages_sent.append(message)
+        
+        try:
+            await app(scope, mock_receive, mock_send)
+            print("✅ Static file served successfully")
+            print(f"   Sent {len(messages_sent)} messages")
+            
+            # Check for proper response
+            response_start = None
+            response_body = None
+            for msg in messages_sent:
+                if msg.get('type') == 'http.response.start':
+                    response_start = msg
+                elif msg.get('type') == 'http.response.body':
+                    response_body = msg
+            
+            if response_start and response_body:
+                if response_start.get('status') == 200:
+                    print("   ✅ Correct 200 status code")
+                else:
+                    print(f"   ⚠️  Unexpected status: {response_start.get('status')}")
+                
+                if response_body.get('body') == b'Hello, World!':
+                    print("   ✅ Correct file content served")
+                else:
+                    print(f"   ⚠️  Unexpected content: {response_body.get('body')}")
+            else:
+                print("   ⚠️  Missing response messages")
+                
+        except Exception as e:
+            print(f"❌ Static file serving failed: {e}")
+            import traceback
+            traceback.print_exc()
+            
+    finally:
+        # Clean up temp file
+        os.unlink(temp_filename)
+
+
+async def test_404_handling():
+    """Test 404 not found handling with ASGI3"""
+    print("\n=== Testing 404 Handling (ASGI3) ===")
+    
+    # Create ASGI app
+    app = async_asgi.ASGIApp(None)
+    
+    scope = {
+        'type': 'http',
+        'path': '/nonexistent-path',
+        'method': 'GET',
+        'headers': []
+    }
+    
+    async def mock_receive():
+        return {'type': 'http.request', 'body': b''}
+    
+    messages_sent = []
+    async def mock_send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, mock_receive, mock_send)
+        print("✅ 404 handling works")
+        print(f"   Sent {len(messages_sent)} messages")
+        
+        # Check for 404 response
+        response_start = None
+        response_body = None
+        for msg in messages_sent:
+            if msg.get('type') == 'http.response.start':
+                response_start = msg
+            elif msg.get('type') == 'http.response.body':
+                response_body = msg
+        
+        if response_start and response_body:
+            if response_start.get('status') == 404:
+                print("   ✅ Correct 404 status code")
+            else:
+                print(f"   ⚠️  Unexpected status: {response_start.get('status')}")
+            
+            if response_body.get('body') == b'not found':
+                print("   ✅ Correct 404 message")
+            else:
+                print(f"   ⚠️  Unexpected body: {response_body.get('body')}")
+        else:
+            print("   ⚠️  Missing response messages")
+            
+    except Exception as e:
+        print(f"❌ 404 handling failed: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+async def test_lifespan_events():
+    """Test lifespan event handling with ASGI3"""
+    print("\n=== Testing Lifespan Events (ASGI3) ===")
+    
+    # Create ASGI app
+    app = async_asgi.ASGIApp(None)
+    
+    # Test startup event
+    scope = {'type': 'lifespan'}
+    
+    async def mock_receive_startup():
+        return {'type': 'lifespan.startup'}
+    
+    messages_sent = []
+    async def mock_send_startup(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, mock_receive_startup, mock_send_startup)
+        print("✅ Lifespan startup handled")
+        
+        if messages_sent:
+            if messages_sent[0].get('type') == 'lifespan.startup.complete':
+                print("   ✅ Correct startup completion message")
+            else:
+                print(f"   ⚠️  Unexpected message: {messages_sent[0]}")
+        else:
+            print("   ⚠️  No completion message sent")
+            
+    except Exception as e:
+        print(f"❌ Lifespan startup failed: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+async def test_websocket_requests():
+    """Test WebSocket request handling with ASGI3"""
+    print("\n=== Testing WebSocket Requests (ASGI3) ===")
+    
+    # Create an async server with ASGI mode
+    eio = AsyncServer(async_mode='asgi')
+    
+    # Create ASGI app
+    app = async_asgi.ASGIApp(eio)
+    
+    # Test a WebSocket request to Engine.IO path
+    scope = {
+        'type': 'websocket',
+        'path': '/engine.io/',
+        'headers': [
+            (b'connection', b'upgrade'),
+            (b'upgrade', b'websocket')
+        ]
+    }
+    
+    async def mock_receive():
+        return {'type': 'websocket.connect'}
+    
+    messages_sent = []
+    async def mock_send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, mock_receive, mock_send)
+        print("✅ WebSocket request handled")
+        print(f"   Sent {len(messages_sent)} messages")
+        
+        # Check that websocket.accept was sent
+        accept_sent = any(msg.get('type') == 'websocket.accept' for msg in messages_sent)
+        if accept_sent:
+            print("   ✅ WebSocket connection accepted")
+        else:
+            print("   ⚠️  WebSocket accept message not sent")
+            
+    except Exception as e:
+        print(f"❌ WebSocket request failed: {e}")
+        # WebSockets might have special handling, so this could be expected
+        print("   (WebSocket handling may require additional setup)")
+
+
+def show_usage_example():
+    """Show example usage in docstring format"""
+    print("\n=== ASGI3 Usage Example ===")
+    print("""
+# Example usage with uvicorn:
+import engineio
+import uvicorn
+
+# Create Engine.IO server
+eio = engineio.AsyncServer(async_mode='asgi')
+
+# Create ASGI app
+app = engineio.ASGIApp(eio, static_files={
+    '/': {'content_type': 'text/html', 'filename': 'index.html'},
+})
+
+# Run with uvicorn (ASGI3 compatible)
+# uvicorn.run(app, host='127.0.0.1', port=5000)
+
+# The app now supports ASGI3 interface:
+# await app(scope, receive, send)
+""")
+
+
+async def main():
+    """Run all tests"""
+    print("Testing ASGI3 Implementation in python-engineio")
+    print("=" * 50)
+    
+    await test_engineio_requests()
+    await test_static_files()
+    await test_404_handling()
+    await test_lifespan_events()
+    await test_websocket_requests()
+    show_usage_example()
+    
+    print("\n" + "=" * 50)
+    print("ASGI3 implementation test completed!")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the hook status message fix.
+"""
+
+import datetime
+from unittest.mock import patch
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def create_mock_stack(name="test-stack"):
+    """Create a mock stack for testing."""
+    stack = Stack(
+        name=name,
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name=f"{name}-external",
+        notifications=[],
+        on_failure="ROLLBACK",
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+    return stack
+
+
+def test_various_hook_scenarios():
+    """Test various hook scenarios to ensure the fix works comprehensively."""
+    
+    test_cases = [
+        {
+            "name": "Success hook with FAIL mode",
+            "event": {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Bucket",
+                "ResourceType": "AWS::S3::Bucket",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "sample::Generic::Megahookblock",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                "HookStatusReason": "Hook succeeded with message: Hook Successfully completed",
+                "HookFailureMode": "FAIL",
+            },
+            "expected_not_contains": ["FAIL"],  # Should not contain FAIL at the end
+            "expected_contains": ["Hook succeeded with message: Hook Successfully completed"]
+        },
+        {
+            "name": "Failed hook with FAIL mode",
+            "event": {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Bucket", 
+                "ResourceType": "AWS::S3::Bucket",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "sample::Generic::Megahookwarn",
+                "HookStatus": "HOOK_COMPLETE_FAILED",
+                "HookStatusReason": "Hook failed with message: Rule failed.",
+                "HookFailureMode": "FAIL",
+            },
+            "expected_not_contains": ["FAIL."],  # Should not contain FAIL at the end
+            "expected_contains": ["Hook failed with message: Rule failed."]
+        },
+        {
+            "name": "Success hook with WARN mode",
+            "event": {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 40, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Bucket2",
+                "ResourceType": "AWS::S3::Bucket",
+                "ResourceStatus": "UPDATE_IN_PROGRESS",
+                "HookType": "sample::Generic::AnotherHook",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED", 
+                "HookStatusReason": "Validation passed successfully",
+                "HookFailureMode": "WARN",
+            },
+            "expected_not_contains": ["WARN"],
+            "expected_contains": ["Validation passed successfully"]
+        },
+        {
+            "name": "Hook without status reason",
+            "event": {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 45, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Table",
+                "ResourceType": "AWS::DynamoDB::Table",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "sample::Generic::DBHook",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                "HookFailureMode": "FAIL",
+            },
+            "expected_not_contains": ["FAIL"],
+            "expected_contains": []  # No specific content expected
+        },
+        {
+            "name": "InProgress hook",
+            "event": {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 50, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Function",
+                "ResourceType": "AWS::Lambda::Function",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "sample::Generic::LambdaHook",
+                "HookStatus": "HOOK_IN_PROGRESS",
+                "HookStatusReason": "Performing security checks",
+                "HookFailureMode": "WARN",
+            },
+            "expected_not_contains": ["WARN"],
+            "expected_contains": ["Performing security checks"]
+        }
+    ]
+    
+    print("Testing various hook scenarios...")
+    
+    for i, test_case in enumerate(test_cases):
+        print(f"\n--- Test Case {i+1}: {test_case['name']} ---")
+        
+        # Create stack and actions
+        stack = create_mock_stack(f"test-stack-{i}")
+        actions = StackActions(stack)
+        
+        # Mock the logger to capture output
+        with patch.object(actions, 'logger') as mock_logger:
+            # Mock describe_events 
+            with patch.object(actions, 'describe_events') as mock_describe_events:
+                mock_describe_events.return_value = {
+                    "StackEvents": [test_case["event"]]
+                }
+                
+                # Call the method that logs events
+                actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+                
+                # Check what was logged
+                logged_message = ""
+                if mock_logger.info.call_args_list:
+                    logged_message = mock_logger.info.call_args_list[0][0][0]
+                    print(f"Logged: {logged_message}")
+                
+                # Verify expectations
+                success = True
+                
+                # Check that it doesn't contain unwanted substrings
+                for unwanted in test_case["expected_not_contains"]:
+                    if unwanted in logged_message:
+                        print(f"❌ FAIL: Message contains unwanted '{unwanted}'")
+                        success = False
+                    else:
+                        print(f"✅ PASS: Message does not contain '{unwanted}'")
+                
+                # Check that it contains expected substrings
+                for expected in test_case["expected_contains"]:
+                    if expected in logged_message:
+                        print(f"✅ PASS: Message contains expected '{expected}'")
+                    else:
+                        print(f"❌ FAIL: Message does not contain expected '{expected}'")
+                        success = False
+                
+                if success:
+                    print(f"✅ Overall: Test case {i+1} PASSED")
+                else:
+                    print(f"❌ Overall: Test case {i+1} FAILED")
+
+
+def test_non_hook_events_still_work():
+    """Ensure non-hook events are not affected by the change."""
+    
+    print("\n\n--- Testing Non-Hook Events ---")
+    
+    # Create stack and actions
+    stack = create_mock_stack("non-hook-test")
+    actions = StackActions(stack)
+    
+    # Mock the logger to capture output
+    with patch.object(actions, 'logger') as mock_logger:
+        # Mock describe_events with regular (non-hook) events
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {
+                "StackEvents": [
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "MyBucket",
+                        "ResourceType": "AWS::S3::Bucket",
+                        "ResourceStatus": "CREATE_IN_PROGRESS",
+                        "ResourceStatusReason": "User Initiated",
+                    },
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 30, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "MyBucket",
+                        "ResourceType": "AWS::S3::Bucket", 
+                        "ResourceStatus": "CREATE_COMPLETE",
+                    }
+                ]
+            }
+            
+            # Call the method that logs events
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            # Check what was logged
+            print("Non-hook event messages:")
+            for call in mock_logger.info.call_args_list:
+                message = call[0][0]
+                print(f"  {message}")
+                
+                # Verify these don't have hook-related fields
+                if "HOOK_" not in message and "Hook" not in message:
+                    print("  ✅ PASS: No hook-related content in non-hook event")
+                else:
+                    print("  ⚠️  WARNING: Unexpected hook content in non-hook event")
+
+
+if __name__ == "__main__":
+    test_various_hook_scenarios()
+    test_non_hook_events_still_work()
+    print("\n🎉 All tests completed!")

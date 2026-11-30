@@ -1,0 +1,127 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the issue with non-standard SSL ports in webhook validation.
+
+The issue: Incoming SMS webhook using HTTPS on non-standard port (like 4433) 
+fails validation because the port is incorrectly stripped from the validation URL.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from twilio.request_validator import RequestValidator
+
+def test_standard_vs_non_standard_ports():
+    """Test the difference between standard and non-standard port handling."""
+    
+    print("=== Testing Port Handling in Twilio Request Validator ===\n")
+    
+    # Setup validator with a known token
+    token = "12345"
+    validator = RequestValidator(token)
+    
+    # Base parameters for testing
+    params = {
+        "CallSid": "CA1234567890ABCDE",
+        "Digits": "1234",
+        "From": "+14158675309",
+        "To": "+18005551212",
+        "Caller": "+14158675309",
+    }
+    
+    # Test case 1: HTTPS without port (should work)
+    print("1. Testing HTTPS without port:")
+    uri_no_port = "https://mycompany.com/myapp.php?foo=1&bar=2"
+    expected_sig_no_port = "RSOYDt4T1cUTdK1PDd93/VVr8B8="
+    result = validator.validate(uri_no_port, params, expected_sig_no_port)
+    print(f"   URI: {uri_no_port}")
+    print(f"   Valid: {result}")
+    print()
+    
+    # Test case 2: HTTPS with standard port 443 (should work, port should be removed)
+    print("2. Testing HTTPS with standard port 443:")
+    uri_std_https = "https://mycompany.com:443/myapp.php?foo=1&bar=2"
+    # This should have the same signature as no port since port 443 should be removed
+    result = validator.validate(uri_std_https, params, expected_sig_no_port)
+    print(f"   URI: {uri_std_https}")
+    print(f"   Valid (should be True): {result}")
+    print()
+    
+    # Test case 3: HTTPS with non-standard port 4433 (THE BUG - currently fails)
+    print("3. Testing HTTPS with non-standard port 4433:")
+    uri_nonstd_https = "https://mycompany.com:4433/myapp.php?foo=1&bar=2"
+    # This should have a DIFFERENT signature because the port 4433 should be kept
+    # But currently the validator strips ALL HTTPS ports, causing validation to fail
+    # We need to generate the correct expected signature
+    computed_sig = validator.compute_signature(uri_nonstd_https, params)
+    print(f"   URI: {uri_nonstd_https}")
+    print(f"   Computed signature: {computed_sig}")
+    result = validator.validate(uri_nonstd_https, params, computed_sig)
+    print(f"   Valid (should be True): {result}")
+    print()
+    
+    # Test case 4: HTTPS with another non-standard port 1234 (current test case)
+    print("4. Testing HTTPS with non-standard port 1234 (current behavior):")
+    uri_nonstd_1234 = "https://mycompany.com:1234/myapp.php?foo=1&bar=2"
+    result = validator.validate(uri_nonstd_1234, params, expected_sig_no_port)
+    print(f"   URI: {uri_nonstd_1234}")
+    print(f"   Valid (current test expects True, but this is WRONG): {result}")
+    print()
+    
+    # Test case 5: HTTP scenarios for completeness
+    print("5. Testing HTTP with standard port 80:")
+    uri_http_80 = "http://mycompany.com:80/myapp.php?foo=1&bar=2"
+    # For HTTP, port 80 should also be removed
+    result = validator.validate(uri_http_80, params, expected_sig_no_port)
+    print(f"   URI: {uri_http_80}")
+    print(f"   Valid: {result}")
+    print()
+
+def demonstrate_the_bug():
+    """Demonstrate the actual bug reported in the issue."""
+    print("=== Demonstrating the Actual Bug ===\n")
+    
+    token = "12345"
+    validator = RequestValidator(token)
+    
+    params = {
+        "CallSid": "CA1234567890ABCDE",
+        "Digits": "1234",
+        "From": "+14158675309",
+        "To": "+18005551212",
+        "Caller": "+14158675309",
+    }
+    
+    # This represents the real-world scenario from the issue:
+    # HTTPS webhook on non-standard port 4433
+    webhook_uri = "https://example.com:4433/webhook"
+    # The signature Twilio would compute INCLUDES the port 4433
+    # But the current validator strips it, causing validation to fail
+    
+    print("Real-world scenario from the issue:")
+    print(f"Webhook URL: {webhook_uri}")
+    print("Twilio computes signature WITH port 4433 included")
+    print("Current validator strips port 4433, causing validation failure")
+    print()
+    
+    # Show what happens with current logic
+    computed_sig_with_port = validator.compute_signature(webhook_uri, params)
+    print(f"Signature computed WITH port 4433: {computed_sig_with_port}")
+    
+    # Current validator would strip the port and compute signature without it
+    from urllib.parse import urlparse
+    parsed = urlparse(webhook_uri)
+    uri_without_port = f"{parsed.scheme}://{parsed.hostname}{parsed.path}?{parsed.query}" if parsed.query else f"{parsed.scheme}://{parsed.hostname}{parsed.path}"
+    computed_sig_without_port = validator.compute_signature(uri_without_port, params)
+    print(f"Signature computed WITHOUT port 4433: {computed_sig_without_port}")
+    print(f"Signatures match: {computed_sig_with_port == computed_sig_without_port}")
+    print()
+    
+    # Demonstrate that validation fails when it should succeed
+    validation_result = validator.validate(webhook_uri, params, computed_sig_with_port)
+    print(f"Validation result (should be True but probably False): {validation_result}")
+
+if __name__ == "__main__":
+    test_standard_vs_non_standard_ports()
+    demonstrate_the_bug()

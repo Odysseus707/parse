@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the issue where deploy_file fails with 
+"Unsupported archive extension" when specifying parameters and explode_archive=True
+"""
+
+import os
+import subprocess
+import tempfile
+import shutil
+from unittest.mock import patch, MagicMock
+
+# Import the artifactory module
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+def test_deploy_file_with_explode_and_parameters():
+    """Test case that reproduces the issue"""
+    
+    # Create a temporary directory for our test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.chdir(temp_dir)
+        
+        # Create a test file and tarball like in the issue
+        subprocess.check_call(["touch", "test-file"])
+        subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+        
+        # Mock the HTTP requests to avoid needing a real Artifactory instance
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put:
+            # Configure the mock to return a success response by default
+            mock_put.return_value = ('{"status": "success"}', 201)
+            
+            # Create ArtifactoryPath (we'll mock the actual HTTP calls)
+            artifactory_path = ArtifactoryPath(
+                "http://example.com/artifactory/test-repo/test.tar"
+            )
+            
+            print("Testing deploy_file with explode_archive=True and parameters...")
+            try:
+                artifactory_path.deploy_file(
+                    "test.tar", explode_archive=True, parameters={"deb.architecture": "amd64"}
+                )
+                print("SUCCESS: No exception raised")
+                
+                # Check what URL was called
+                called_url = mock_put.call_args[0][0]  # First positional argument
+                print(f"Called URL: {called_url}")
+                
+                # Check if parameters were properly appended
+                if ";deb.architecture=amd64" in called_url:
+                    print("Parameters correctly appended to URL")
+                else:
+                    print("ERROR: Parameters not found in URL")
+                    
+            except Exception as e:
+                print(f"ERROR: Exception occurred: {e}")
+                print(f"Exception type: {type(e)}")
+                
+                # Still check the URL that was attempted
+                if mock_put.called:
+                    called_url = mock_put.call_args[0][0]
+                    print(f"Attempted URL: {called_url}")
+                return False
+                
+        return True
+
+
+def test_deploy_file_without_explode():
+    """Test case that should work (without explode_archive)"""
+    
+    # Create a temporary directory for our test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.chdir(temp_dir)
+        
+        # Create a test file and tarball like in the issue
+        subprocess.check_call(["touch", "test-file"])
+        subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+        
+        # Mock the HTTP requests to avoid needing a real Artifactory instance
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put:
+            # Configure the mock to return a success response by default
+            mock_put.return_value = ('{"status": "success"}', 201)
+            
+            # Create ArtifactoryPath (we'll mock the actual HTTP calls)
+            artifactory_path = ArtifactoryPath(
+                "http://example.com/artifactory/test-repo/test.tar"
+            )
+            
+            print("Testing deploy_file WITHOUT explode_archive (should work)...")
+            try:
+                artifactory_path.deploy_file(
+                    "test.tar", explode_archive=False, parameters={"deb.architecture": "amd64"}
+                )
+                print("SUCCESS: No exception raised")
+                
+                # Check what URL was called
+                called_url = mock_put.call_args[0][0]  # First positional argument
+                print(f"Called URL: {called_url}")
+                return True
+                
+            except Exception as e:
+                print(f"ERROR: Exception occurred: {e}")
+                return False
+
+
+if __name__ == "__main__":
+    print("=== Reproducing the issue ===")
+    success1 = test_deploy_file_with_explode_and_parameters()
+    print()
+    success2 = test_deploy_file_without_explode()
+    
+    if not success1:
+        print("\n*** Issue reproduced successfully ***")
+        exit(1)
+    else:
+        print("\n*** Issue NOT reproduced - may already be fixed ***")
+        exit(0)

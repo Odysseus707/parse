@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand how the seeder works and where the --no-* flags should be processed.
+"""
+
+import tempfile
+from pathlib import Path
+from virtualenv.run import cli_run
+from virtualenv.seed.embed.base_embed import BaseEmbed
+from virtualenv.seed.via_app_data.via_app_data import FromAppData
+from argparse import Namespace
+
+
+def debug_seeder_options():
+    """Debug the seeder options processing."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        dest = Path(temp_dir) / "test_env"
+        
+        print("=== Debugging seeder options ===")
+        
+        # Test with --no-pip
+        print("\n--- Test 1: --no-pip ---")
+        try:
+            result = cli_run([
+                str(dest),
+                "--no-pip",
+                "--seeder", "app-data",
+                "-v"
+            ])
+            print("Success with --no-pip")
+        except Exception as e:
+            print(f"Error with --no-pip: {e}")
+        finally:
+            if dest.exists():
+                import shutil
+                shutil.rmtree(dest)
+            dest.mkdir()
+
+
+def inspect_base_embed():
+    """Inspect the BaseEmbed class to understand the issue."""
+    
+    print("\n=== Inspecting BaseEmbed.package_version method ===")
+    
+    # Create a mock options object
+    class MockOptions:
+        def __init__(self):
+            self.no_seed = False
+            self.download = False
+            self.extra_search_dir = []
+            self.pip = "latest"
+            self.setuptools = "latest" 
+            self.wheel = "latest"
+            self.no_pip = True  # This should exclude pip
+            self.no_setuptools = False
+            self.no_wheel = False
+            self.app_data = type('obj', (object,), {'folder': Path('/tmp')})()
+    
+    options = MockOptions()
+    
+    # Look at the package_version method logic
+    packages = ["pip", "setuptools", "wheel"]
+    package_versions = {package: getattr(options, "{}".format(package)) for package in packages}
+    
+    print(f"Raw package versions (ignoring no_* flags): {package_versions}")
+    
+    # Show what it SHOULD do
+    filtered_packages = {}
+    for package in packages:
+        no_flag = getattr(options, "no_{}".format(package))
+        if not no_flag:  # Only include if NOT excluded
+            version = getattr(options, "{}".format(package))
+            version = None if version == "latest" else version
+            filtered_packages[package] = version
+            
+    print(f"Filtered package versions (respecting no_* flags): {filtered_packages}")
+
+
+def inspect_actual_from_app_data():
+    """Look at how FromAppData actually processes packages."""
+    
+    print("\n=== Inspecting actual FromAppData processing ===")
+    
+    # Create a real FromAppData instance with --no-pip
+    from argparse import ArgumentParser
+    from virtualenv.discovery.py_info import PythonInfo
+    from virtualenv.app_data import AppDataDiskFolder
+    
+    parser = ArgumentParser()
+    interpreter = PythonInfo.current_system()
+    app_data = AppDataDiskFolder(Path("~/.local/share/virtualenv").expanduser())
+    
+    # Add the arguments
+    FromAppData.add_parser_arguments(parser, interpreter, app_data)
+    
+    # Parse with --no-pip
+    args = parser.parse_args(["--no-pip"])
+    
+    print(f"Parsed args: no_pip={args.no_pip}, no_setuptools={args.no_setuptools}, no_wheel={args.no_wheel}")
+    print(f"Package versions: pip={args.pip}, setuptools={args.setuptools}, wheel={args.wheel}")
+    
+    # Create the seeder
+    seeder = FromAppData(args)
+    
+    print(f"Seeder no_pip: {seeder.no_pip}")
+    print(f"Seeder package_version(): {seeder.package_version()}")
+    
+    # This shows the bug! package_version() returns ALL packages regardless of no_* flags
+
+
+if __name__ == "__main__":
+    debug_seeder_options()
+    inspect_base_embed()
+    try:
+        inspect_actual_from_app_data()
+    except Exception as e:
+        print(f"Error in inspect_actual_from_app_data: {e}")
+        import traceback
+        traceback.print_exc()

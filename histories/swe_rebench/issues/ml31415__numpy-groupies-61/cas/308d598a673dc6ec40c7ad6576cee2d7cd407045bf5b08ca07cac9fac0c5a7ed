@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""
+Debug the actual aggregate function execution
+"""
+
+import numpy_groupies as npg
+import numpy as np
+
+# Monkey patch to add debugging
+original_call = npg.aggregate_nb.Max.__call__
+
+def debug_call(self, group_idx, a, size=None, fill_value=0, order='C',
+               dtype=None, axis=None, ddof=0):
+    print(f"\n=== Max.__call__ called ===")
+    print(f"group_idx: {group_idx}")
+    print(f"a: {a}")
+    print(f"axis: {axis}")
+    print(f"size: {size}")
+    print(f"fill_value: {fill_value}")
+    
+    # Call the original method but capture intermediate results
+    from numpy_groupies.utils_numpy import input_validation
+    iv = input_validation(group_idx, a, size=size, order=order, axis=axis, check_bounds=False, func=self.func)
+    group_idx_proc, a_proc, flat_size, ndim_idx, size_proc, unravel_shape = iv
+    
+    print(f"After input_validation:")
+    print(f"  group_idx processed: {group_idx_proc}")
+    print(f"  a processed: {a_proc}")
+    print(f"  flat_size: {flat_size}")
+    print(f"  ndim_idx: {ndim_idx}")  
+    print(f"  size: {size_proc}")
+    print(f"  unravel_shape: {unravel_shape}")
+    
+    # Continue with normal processing
+    from numpy_groupies.utils_numpy import check_dtype, check_fill_value
+    dtype = check_dtype(dtype, self.func, a, len(group_idx))
+    check_fill_value(fill_value, dtype, func=self.func)
+    input_dtype = type(a) if np.isscalar(a) else a.dtype
+    
+    ret, counter, mean, outer = self._initialize(flat_size, fill_value, dtype, input_dtype, group_idx_proc.size)
+    print(f"After _initialize:")
+    print(f"  ret: {ret}")
+    print(f"  counter: {counter}")
+    
+    group_idx_proc = np.ascontiguousarray(group_idx_proc)
+    if not np.isscalar(a_proc):
+        a_proc = np.ascontiguousarray(a_proc)
+        jitfunc = self._jit_non_scalar
+    else:
+        jitfunc = self._jit_scalar
+        
+    print(f"About to call jitfunc...")
+    jitfunc(group_idx_proc, a_proc, ret, counter, mean, outer, fill_value, ddof)
+    print(f"After jitfunc:")
+    print(f"  ret: {ret}")
+    
+    self._finalize(ret, counter, fill_value)
+    print(f"After _finalize:")
+    print(f"  ret: {ret}")
+
+    if self.outer:
+        ret = outer
+
+    # Deal with ndimensional indexing
+    if ndim_idx > 1:
+        if unravel_shape is not None:
+            # argreductions only
+            mask = ret == fill_value
+            ret[mask] = 0
+            ret = np.unravel_index(ret, unravel_shape)[axis]
+            ret[mask] = fill_value
+        print(f"Before reshape: ret = {ret}")
+        print(f"Reshaping with size={size_proc}, order={order}")
+        ret = ret.reshape(size_proc, order=order)
+        print(f"After reshape: ret = {ret}")
+        
+    return ret
+
+# Apply the monkey patch
+npg.aggregate_nb.Max.__call__ = debug_call
+
+# Now run our test
+print("=== Running test with debug ===")
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+func = 'nanmax'
+fill_value = np.nan
+axis = 0
+
+try:
+    result = npg.aggregate(group_idx, x, axis=axis, func=func, fill_value=fill_value)
+    print(f"\nFinal result: {result}")
+except Exception as e:
+    print(f"Error: {e}")
+    import traceback
+    traceback.print_exc()

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+
+import numpy as np
+
+print("Understanding the flattening issue...")
+
+# Original data
+x = np.array([
+    [ 1.,  2.],  # index 0 -> group 1
+    [ 4.,  4.],  # index 1 -> group 2  
+    [ 5.,  2.],  # index 2 -> group 2
+    [np.nan, 3.], # index 3 -> group 0
+    [ 8.,  7.]]  # index 4 -> group 1
+)
+
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+
+print("Original x:")
+for i, row in enumerate(x):
+    print(f"  x[{i}] = {row} (group {group_idx[i]})")
+
+print(f"\nFlattened x (ravel): {x.ravel()}")
+
+# What _ravel_group_idx produces:
+# For each element in x, we need a corresponding group index
+# x[0,0] -> group (1,0) -> ravel_multi_index([1],[0], [3,2]) = 1*2 + 0 = 2
+# x[0,1] -> group (1,1) -> ravel_multi_index([1],[1], [3,2]) = 1*2 + 1 = 3  
+# x[1,0] -> group (2,0) -> ravel_multi_index([2],[0], [3,2]) = 2*2 + 0 = 4
+# x[1,1] -> group (2,1) -> ravel_multi_index([2],[1], [3,2]) = 2*2 + 1 = 5
+# etc...
+
+group_idx_2d = np.array([[1, 4],
+                        [2, 5], 
+                        [2, 5],
+                        [0, 3],
+                        [1, 4]])
+
+print(f"\n2D group indices:\n{group_idx_2d}")
+
+print(f"\nRaveled group indices (C order): {group_idx_2d.ravel()}")
+print(f"Raveled group indices (F order): {group_idx_2d.ravel(order='F')}")
+
+# Manual computation of what it should be:
+print(f"\nManual computation:")
+print("x elements in ravel order (C):")
+elements_c = []
+group_manual_c = []
+for i in range(x.shape[0]):
+    for j in range(x.shape[1]):
+        elements_c.append(x[i,j])
+        # Group for x[i,j] should be (group_idx[i], j)
+        group_num = group_idx[i]
+        flat_group = group_num * x.shape[1] + j  # C order flattening
+        group_manual_c.append(flat_group)
+        print(f"  x[{i},{j}] = {x[i,j]} -> group ({group_idx[i]},{j}) -> flat {flat_group}")
+
+print(f"Manual group indices (C): {group_manual_c}")
+print(f"x values (C): {elements_c}")
+
+print(f"\nComparing with _ravel_group_idx result:")
+print(f"Their result: {group_idx_2d.ravel()}")
+print(f"Match: {list(group_idx_2d.ravel()) == group_manual_c}")
+
+# But wait, let's double-check their _ravel_group_idx implementation
+print(f"\nDouble-checking _ravel_group_idx:")
+group_idx_list = []
+size_list = [3, 2]  # max group + 1 = 3, other dim = 2
+
+# Axis 0: group_idx = [1, 2, 2, 0, 1] reshaped to (5, 1)  
+axis0_idx = np.array([[1], [2], [2], [0], [1]])
+# Axis 1: arange(2) = [0, 1] reshaped to (1, 2)
+axis1_idx = np.array([[0, 1]])
+
+print(f"Axis 0 indices shape: {axis0_idx.shape}")
+print(f"Axis 1 indices shape: {axis1_idx.shape}")
+
+# ravel_multi_index
+manual_raveled = np.ravel_multi_index([axis0_idx, axis1_idx], size_list, order='C')
+print(f"Manual ravel_multi_index result:\n{manual_raveled}")
+print(f"Shape: {manual_raveled.shape}")
+
+# This should match their result
+print(f"Matches theirs: {np.array_equal(manual_raveled, group_idx_2d)}")
+
+# So the flattening is correct, but let's see what happens in the aggregation
+print(f"\nThe real issue might be in how the results are interpreted...")
+print(f"If we aggregate with group indices [2, 3, 4, 5, 4, 5, 0, 1, 2, 3]")
+print(f"We get results array of size 6 (max index + 1)")
+print(f"But we need to reshape it back to (3, 2)")
+
+# Let's simulate what the max function would do
+a_flat = x.ravel()
+group_flat = group_idx_2d.ravel()
+print(f"a_flat: {a_flat}")
+print(f"group_flat: {group_flat}")
+
+# Simulate _max function
+size = 6  # np.max(group_flat) + 1
+dmin = np.finfo(np.float64).min
+ret = np.full(size, np.nan, dtype=np.float64)  # fill_value = nan
+ret[group_flat] = dmin  # initialize with minimum
+
+# Apply np.maximum.at
+for i in range(len(group_flat)):
+    ret[group_flat[i]] = max(ret[group_flat[i]], a_flat[i])
+
+print(f"Aggregated result: {ret}")
+
+# Now reshape back to (3, 2)
+final_result = ret.reshape((3, 2))
+print(f"Reshaped result:\n{final_result}")
+
+print(f"\nBut this is wrong! The issue is conceptual.")
+
+# The correct approach:
+# For each GROUP, we want to aggregate across the non-axis dimension
+# Group 0: x[3,:] = [nan, 3.] -> result[0,:] = [nan, 3.]  
+# Group 1: x[0,:] and x[4,:] -> nanmax([[1., 2.], [8., 7.]]) -> result[1,:] = [8., 7.]
+# Group 2: x[1,:] and x[2,:] -> nanmax([[4., 4.], [5., 2.]]) -> result[2,:] = [5., 4.]
+
+print(f"\nCorrect approach:")
+correct_result = np.full((3, 2), np.nan)
+for group_num in range(3):
+    mask = group_idx == group_num
+    if np.any(mask):
+        group_data = x[mask]  # This selects rows, keeps columns
+        correct_result[group_num] = np.nanmax(group_data, axis=0)
+
+print(f"Correct result:\n{correct_result}")

@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+
+"""Simple test script to reproduce and verify the post_process_refs issue."""
+
+from spinta.manifests.xsd2.helpers import XSDReader
+import tempfile
+import os
+
+
+def test_simple_reference_case():
+    """Test a simple case with element references."""
+    
+    # Simple XSD with a referenced element - avoiding choice complexity
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    
+    <!-- Referenced element -->
+    <xs:element name="Person">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="name" type="xs:string"/>
+                <xs:element name="age" type="xs:integer"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    
+    <!-- Another element that will be referenced through type -->
+    <xs:complexType name="AddressType">
+        <xs:sequence>
+            <xs:element name="street" type="xs:string"/>
+            <xs:element name="city" type="xs:string"/>
+        </xs:sequence>
+    </xs:complexType>
+    
+</xs:schema>'''
+    
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_filename = f.name
+    
+    try:
+        # Process the XSD
+        reader = XSDReader(temp_filename, 'test_dataset')
+        reader.start()
+        
+        print("=== MODELS CREATED ===")
+        for model in reader.models:
+            print(f"Model: {model.name}")
+            print(f"  xsd_name: {model.xsd_name}")
+            print(f"  is_root_model: {model.is_root_model}")
+            print(f"  source: {model.source}")
+            print(f"  Properties:")
+            for prop_name, prop in model.properties.items():
+                print(f"    {prop_name}: type={prop.type.name}")
+                if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to:
+                    print(f"      xsd_ref_to: {prop.xsd_ref_to}")
+                if hasattr(prop, 'xsd_type_to') and prop.xsd_type_to:
+                    print(f"      xsd_type_to: {prop.xsd_type_to}")
+                if hasattr(prop, 'ref_model') and prop.ref_model:
+                    print(f"      ref_model: {prop.ref_model.name}")
+            print()
+        
+        print("=== TOP LEVEL MODELS ===")
+        print("top_level_element_models:", list(reader.top_level_element_models.keys()))
+        print("top_level_complex_type_models:", list(reader.top_level_complex_type_models.keys()))
+        
+        # Check if the top level models were registered correctly
+        expected_element_models = ['Person']
+        expected_complex_type_models = ['AddressType']
+        
+        success = True
+        for expected in expected_element_models:
+            if expected not in reader.top_level_element_models:
+                print(f"❌ Missing element model: {expected}")
+                success = False
+                
+        for expected in expected_complex_type_models:
+            if expected not in reader.top_level_complex_type_models:
+                print(f"❌ Missing complex type model: {expected}")
+                success = False
+                
+        if success:
+            print("✅ Top level models registered correctly")
+            
+        return success
+        
+    finally:
+        os.unlink(temp_filename)
+
+
+def test_reference_in_property():
+    """Test case where properties have references that need to be resolved."""
+    
+    # XSD where one element references another through ref attribute
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    
+    <!-- Referenced element -->
+    <xs:element name="Address">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="street" type="xs:string"/>
+                <xs:element name="city" type="xs:string"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    
+    <!-- Main element that references Address through ref -->
+    <xs:element name="Person">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="name" type="xs:string"/>
+                <xs:element ref="Address" minOccurs="0"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    
+</xs:schema>'''
+    
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_filename = f.name
+    
+    try:
+        # Process the XSD
+        reader = XSDReader(temp_filename, 'test_dataset')
+        reader.start()
+        
+        print("\n\n=== REFERENCE IN PROPERTY TEST ===")
+        print("=== MODELS CREATED ===")
+        for model in reader.models:
+            print(f"Model: {model.name} (xsd_name: {model.xsd_name})")
+            print(f"  Properties:")
+            for prop_name, prop in model.properties.items():
+                print(f"    {prop_name}: type={prop.type.name}")
+                if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to:
+                    print(f"      xsd_ref_to: {prop.xsd_ref_to}")
+                if hasattr(prop, 'xsd_type_to') and prop.xsd_type_to:
+                    print(f"      xsd_type_to: {prop.xsd_type_to}")
+                if hasattr(prop, 'ref_model') and prop.ref_model:
+                    print(f"      ref_model: {prop.ref_model.name}")
+            print()
+        
+        # Find the Person model and check if it has a reference property
+        person_model = None
+        for model in reader.models:
+            if model.xsd_name == "Person":
+                person_model = model
+                break
+                
+        if person_model:
+            # Look for the Address reference property
+            address_ref_prop = None
+            for prop_name, prop in person_model.properties.items():
+                if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to == "Address":
+                    address_ref_prop = prop
+                    break
+                    
+            if address_ref_prop:
+                print(f"Found Address reference property: {address_ref_prop.name}")
+                print(f"  xsd_ref_to: {address_ref_prop.xsd_ref_to}")
+                print(f"  ref_model: {address_ref_prop.ref_model}")
+                
+                # This is where the bug should be evident - ref_model should be set after post_process_refs
+                if address_ref_prop.ref_model is None:
+                    print("❌ ISSUE: Reference not resolved - ref_model is None (this is expected before post_process_refs)")
+                else:
+                    print("✅ SUCCESS: Reference already resolved")
+                    
+                return True
+            else:
+                print("⚠️ No Address reference property found")
+                return True
+        else:
+            print("❌ Person model not found")
+            return False
+            
+    finally:
+        os.unlink(temp_filename)
+
+
+if __name__ == "__main__":
+    print("Testing post_process_refs functionality...")
+    
+    success1 = test_simple_reference_case()
+    success2 = test_reference_in_property()
+    
+    if success1 and success2:
+        print("\n🎉 Basic structure tests passed!")
+    else:
+        print("\n❌ Some basic tests failed")

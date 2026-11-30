@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Test script to verify the fix for empty name filter issue."""
+
+import boto3
+from moto import mock_ec2
+
+# Import the functions we need to test
+from aec.command.ec2 import terminate, start, stop, describe, name_filters
+from aec.util.config import Config
+from aec.util.errors import NoInstancesError
+
+
+@mock_ec2
+def test_empty_name_safe_behavior():
+    """Test that empty name filters are now safe."""
+    print("Testing that empty name filters are now safe...")
+    
+    # Set up mock AWS config
+    region = "us-east-1"
+    mock_config = Config({
+        "region": region,
+    })
+    
+    # Create some test instances
+    ec2_resource = boto3.resource("ec2", region_name=region)
+    
+    # Launch test instances
+    instances = ec2_resource.create_instances(
+        ImageId='ami-12345678',
+        MinCount=2,
+        MaxCount=2,
+        TagSpecifications=[
+            {
+                'ResourceType': 'instance',
+                'Tags': [
+                    {'Key': 'Name', 'Value': 'test-instance-1'},
+                    {'Key': 'Name', 'Value': 'test-instance-2'}
+                ]
+            }
+        ]
+    )
+    
+    print(f"Created {len(instances)} test instances")
+    
+    # Test 1: name_filters with empty string should return filter that matches nothing
+    filters = name_filters(name="")
+    print(f"name_filters(name='') returns: {filters}")
+    assert len(filters) == 1
+    assert filters[0]["Name"] == "tag:Name"
+    assert "__NEVER_MATCH_ANYTHING_AEC_GUARD__" in filters[0]["Values"][0]
+    
+    # Test 2: describe with empty name should return no instances
+    result = describe(mock_config, name="")
+    print(f"describe(config, name='') found {len(result)} instances")
+    assert len(result) == 0
+    
+    # Test 3: terminate with empty name should raise NoInstancesError
+    try:
+        terminate(mock_config, name="")
+        assert False, "Should have raised NoInstancesError"
+    except NoInstancesError as e:
+        print(f"terminate(config, name='') correctly raised: {e}")
+        assert "Missing name or name_match" in str(e)
+    
+    # Test 4: start with empty name should raise NoInstancesError
+    try:
+        start(mock_config, name="")
+        assert False, "Should have raised NoInstancesError"
+    except NoInstancesError as e:
+        print(f"start(config, name='') correctly raised: {e}")
+        assert "Missing name or name_match" in str(e)
+    
+    # Test 5: stop with empty name should raise NoInstancesError
+    try:
+        stop(mock_config, name="")
+        assert False, "Should have raised NoInstancesError"
+    except NoInstancesError as e:
+        print(f"stop(config, name='') correctly raised: {e}")
+        assert "Missing name or name_match" in str(e)
+    
+    # Test 6: Verify normal operation still works
+    all_instances = describe(mock_config, name=None)  # Should return all instances
+    print(f"describe(config, name=None) correctly found {len(all_instances)} instances")
+    assert len(all_instances) == 2
+    
+    print("✅ All tests passed! Empty name filters are now safe.")
+
+
+@mock_ec2 
+def test_edge_cases():
+    """Test edge cases to ensure we didn't break anything."""
+    print("\nTesting edge cases...")
+    
+    region = "us-east-1"
+    mock_config = Config({
+        "region": region,
+    })
+    
+    ec2_resource = boto3.resource("ec2", region_name=region)
+    
+    # Create instance with empty name tag (edge case)
+    instances = ec2_resource.create_instances(
+        ImageId='ami-12345678',
+        MinCount=1,
+        MaxCount=1,
+        TagSpecifications=[
+            {
+                'ResourceType': 'instance',
+                'Tags': [
+                    {'Key': 'Name', 'Value': ''}
+                ]
+            }
+        ]
+    )
+    
+    # Test that searching for actual empty name still works
+    # (This would require a different approach since our fix prevents empty string searches)
+    # For now, just verify None still works
+    all_instances = describe(mock_config, name=None)
+    print(f"Edge case test: describe with None found {len(all_instances)} instances")
+    assert len(all_instances) == 1
+    
+    print("✅ Edge case tests passed!")
+
+
+if __name__ == "__main__":
+    test_empty_name_safe_behavior()
+    test_edge_cases()

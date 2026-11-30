@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""
+Script to test the fix for leftover artifacts when updating app_packages.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# Import briefcase modules
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestFixedCreateCommand(CreateCommand):
+    """Test command with the fix applied"""
+    
+    def __init__(self, base_path, app_packages_dir):
+        # Initialize with minimal required attributes
+        self._base_path = Path(base_path)
+        self._platform = 'linux'
+        self._output_format = 'appimage'
+        self.description = 'Test create command'
+        
+        # Use real subprocess and shutil
+        import subprocess
+        import shutil
+        self.subprocess = subprocess
+        self.shutil = shutil
+        self.cookiecutter = None
+        
+        # Store the app packages directory for testing
+        self.test_app_packages_dir = Path(app_packages_dir)
+        
+        # Create required directory structure
+        self.platform_path.mkdir(parents=True, exist_ok=True)
+        self.dot_briefcase_path.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def base_path(self):
+        return self._base_path
+    
+    @property
+    def platform(self):
+        return self._platform
+    
+    @property  
+    def output_format(self):
+        return self._output_format
+
+    @property
+    def platform_path(self):
+        return self.base_path / self.platform
+    
+    @property
+    def dot_briefcase_path(self):
+        return self.base_path / '.briefcase'
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def app_packages_path(self, app):
+        """Override to use our test directory"""
+        return self.test_app_packages_dir
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+
+def create_fake_dist_info(directory, package_name, version):
+    """Create fake dist-info directory to simulate old packages"""
+    dist_info_dir = directory / f"{package_name}-{version}.dist-info"
+    dist_info_dir.mkdir(exist_ok=True)
+    
+    # Create basic METADATA file
+    metadata_content = f"""Name: {package_name}
+Version: {version}
+Summary: Fake package for testing
+"""
+    (dist_info_dir / "METADATA").write_text(metadata_content)
+    
+    # Create basic RECORD file
+    (dist_info_dir / "RECORD").write_text("")
+    
+    return dist_info_dir
+
+
+def main():
+    # Create temporary directories
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir) / "project"
+        app_packages_dir = Path(temp_dir) / "app_packages"
+        
+        print(f"Working in temporary directory: {temp_dir}")
+        print("=" * 60)
+        
+        # Create test app config with simple dependencies
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='A test app',
+            sources=['src/test_app'],
+            requires=['six==1.16.0']  # Different version to test upgrade
+        )
+        
+        # Create app_packages directory
+        app_packages_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Manually create some old artifacts to simulate previous installation
+        print("Step 1: Creating old artifacts manually (simulating previous installation)")
+        
+        # Create old dist-info folders
+        create_fake_dist_info(app_packages_dir, "six", "1.15.0")  # Older version
+        create_fake_dist_info(app_packages_dir, "urllib3", "1.25.0")  # Package that will be removed
+        
+        # Create old .so files
+        (app_packages_dir / "old_extension.so").write_text("fake binary content")
+        (app_packages_dir / "legacy_module.so").write_text("another fake binary")
+        
+        # Create some Python files
+        (app_packages_dir / "old_module.py").write_text("# Old module content")
+        
+        print(f"Created old artifacts in {app_packages_dir}:")
+        initial_items = sorted([item.name for item in app_packages_dir.iterdir()])
+        for item in initial_items:
+            print(f"  - {item}")
+        print()
+        
+        # Create command instance
+        command = TestFixedCreateCommand(base_path=base_path, app_packages_dir=app_packages_dir)
+        
+        # Install updated dependencies (this is what happens during briefcase update -d)
+        print("Step 2: Installing updated dependencies with FIXED briefcase logic")
+        print("(This should clear old artifacts and install six==1.16.0)")
+        try:
+            command.install_app_dependencies(app)
+            print("✅ Installation completed successfully")
+        except Exception as e:
+            print(f"❌ Installation failed: {e}")
+            return False
+        print()
+        
+        # Show what's left after installation
+        print("Step 3: Examining what remains in app_packages after update")
+        remaining_items = sorted([item.name for item in app_packages_dir.iterdir()]) if app_packages_dir.exists() else []
+        print(f"Remaining items ({len(remaining_items)}):")
+        for item in remaining_items:
+            print(f"  - {item}")
+        print()
+            
+        # Check for old artifacts that should have been cleaned up
+        old_artifacts_remaining = []
+        for item in remaining_items:
+            # Check for old dist-info folders (should only have six-1.16.0 now)
+            if '1.15.0' in item or 'urllib3-1.25.0' in item:
+                old_artifacts_remaining.append(item)
+            # Check for old .so files
+            elif item in ['old_extension.so', 'legacy_module.so']:
+                old_artifacts_remaining.append(item)
+            # Check for old Python modules
+            elif item == 'old_module.py':
+                old_artifacts_remaining.append(item)
+                
+        print("FIX VALIDATION:")
+        if old_artifacts_remaining:
+            print(f"❌ PROBLEM: Old artifacts still present: {old_artifacts_remaining}")
+            print("The fix didn't work properly!")
+            return False
+        else:
+            # Check that we have the new package installed
+            new_six_found = any('six-1.16.0' in item for item in remaining_items)
+            if new_six_found:
+                print("✅ SUCCESS: No old artifacts found and new package installed!")
+                print("✅ The fix is working correctly!")
+                return True
+            else:
+                print("⚠️  WARNING: No old artifacts but also no new package found")
+                return False
+
+
+if __name__ == "__main__":
+    success = main()
+    print(f"\nFix validation: {'PASSED' if success else 'FAILED'}")
+    sys.exit(0 if success else 1)

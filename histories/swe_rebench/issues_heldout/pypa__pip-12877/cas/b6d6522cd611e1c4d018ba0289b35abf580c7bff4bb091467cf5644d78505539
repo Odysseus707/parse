@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the EXACT issue from the bug report.
+"""
+
+import tempfile
+import os
+from pathlib import Path
+
+def test_exact_scenario():
+    """Test the exact scenario described in the issue."""
+    print("Testing exact scenario from issue description...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = Path(temp_dir) / "requirements.txt"
+        req_file.write_text("-r requirements.txt\n")
+        
+        print(f"Created requirements file: {req_file}")
+        print(f"Content: {repr(req_file.read_text())}")
+        
+        # Try to parse it using pip - this is what pip install -r does internally
+        try:
+            from pip._internal.req.req_file import parse_requirements
+            from pip._internal.network.session import PipSession
+            
+            session = PipSession()
+            
+            # This mimics what pip.commands.install.run does
+            reqs = []
+            for parsed_req in parse_requirements(str(req_file), session=session):
+                reqs.append(parsed_req)
+                
+            print("ERROR: Should have failed but didn't!")
+            return False
+        except RecursionError as e:
+            print("GOT RecursionError - this reproduces the bug!")
+            print(f"Error type: {type(e)}")
+            return True
+        except Exception as e:
+            print(f"Got exception: {type(e).__name__}: {e}")
+            # Check if it's a RequirementsFileParseError with recursion message
+            if "recursively references itself" in str(e):
+                print("Got proper recursion detection - bug is already fixed!")
+                return False
+            return False
+
+def test_with_pip_command():
+    """Test using actual pip command."""
+    print("\nTesting with actual pip command...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = Path(temp_dir) / "requirements.txt"
+        req_file.write_text("-r requirements.txt\n")
+        
+        print(f"Created requirements file: {req_file}")
+        
+        # Try using pip directly
+        import subprocess
+        import sys
+        
+        try:
+            result = subprocess.run([
+                sys.executable, '-m', 'pip', 'install', '-r', str(req_file)
+            ], capture_output=True, text=True, timeout=10)
+            
+            print(f"Return code: {result.returncode}")
+            print(f"Stdout: {result.stdout}")
+            print(f"Stderr: {result.stderr}")
+            
+            if "RecursionError" in result.stderr or "maximum recursion depth" in result.stderr:
+                print("Got RecursionError via pip command!")
+                return True
+            elif "recursively references itself" in result.stderr:
+                print("Got proper error message - bug is already fixed!")
+                return False
+            else:
+                print("Unexpected result")
+                return False
+                
+        except subprocess.TimeoutExpired:
+            print("Command timed out - likely infinite recursion")
+            return True
+        except Exception as e:
+            print(f"Got exception: {type(e).__name__}: {e}")
+            return False
+
+if __name__ == "__main__":
+    print("Testing exact issue reproduction...\n")
+    
+    result1 = test_exact_scenario()
+    result2 = test_with_pip_command()
+    
+    if result1 or result2:
+        print("\nSuccessfully reproduced the RecursionError!")
+    else:
+        print("\nThe bug seems to be already fixed.")

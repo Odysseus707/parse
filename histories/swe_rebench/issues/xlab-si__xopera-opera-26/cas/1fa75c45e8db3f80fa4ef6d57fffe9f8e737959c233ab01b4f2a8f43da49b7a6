@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+
+# Add the source to the path
+sys.path.insert(0, '/workspace/xlab-si__xopera-opera__0.5/src')
+
+def test_csar_path_issue():
+    """Create a test case that reproduces the CSAR path issue"""
+    
+    # Create a temporary directory structure
+    test_dir = Path(tempfile.mkdtemp(prefix="csar_test_"))
+    print(f"Testing in directory: {test_dir}")
+    
+    try:
+        # Create the directory structure
+        subdir = test_dir / "subdir"
+        subdir.mkdir()
+        
+        playbooks_dir = subdir / "playbooks"
+        playbooks_dir.mkdir()
+        
+        # Create playbook files
+        (playbooks_dir / "create.yaml").write_text("""---
+- name: Create something
+  hosts: localhost
+  tasks:
+    - debug:
+        msg: "Creating something"
+""")
+        
+        (playbooks_dir / "delete.yaml").write_text("""---
+- name: Delete something
+  hosts: localhost
+  tasks:
+    - debug:
+        msg: "Deleting something"
+""")
+        
+        # Create the nested service file that references playbooks
+        (subdir / "nested_service.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test.type:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: playbooks/create.yaml
+          delete: playbooks/delete.yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test.type
+      requirements:
+        - host: test_compute
+    test_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+""")
+        
+        # Create main service file that imports the nested one
+        (test_dir / "main.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - subdir/nested_service.yaml
+
+topology_template:
+  inputs:
+    test_input:
+      type: string
+      default: test-value
+""")
+        
+        print("Created test structure:")
+        print(f"  {test_dir}/main.yaml")
+        print(f"  {test_dir}/subdir/nested_service.yaml")
+        print(f"  {test_dir}/subdir/playbooks/create.yaml")
+        print(f"  {test_dir}/subdir/playbooks/delete.yaml")
+        
+        # Now test the parsing
+        from opera.parser import tosca
+        
+        print("\nTesting parsing...")
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        try:
+            # This should work fine
+            ast = tosca.load(Path('.'), PurePath('main.yaml'))
+            print("✓ Parsing successful")
+            
+            # This should also work
+            template = ast.get_template({})
+            print("✓ Template creation successful")
+            
+            # The issue might occur when we try to instantiate and deploy
+            # Let's see what paths are stored
+            
+            # Let's examine the artifact paths
+            print("\nExamining artifact paths...")
+            topology_template = ast.data.get('topology_template')
+            if topology_template and hasattr(topology_template, 'data'):
+                node_templates = topology_template.data.get('node_templates', {})
+                for node_name, node_template in node_templates.data.items():
+                    print(f"Node: {node_name}")
+                    if hasattr(node_template, 'type') and hasattr(node_template.type, 'interfaces'):
+                        interfaces = node_template.type.interfaces
+                        if interfaces:
+                            for interface_name, interface in interfaces.data.items():
+                                print(f"  Interface: {interface_name}")
+                                if hasattr(interface, 'operations'):
+                                    for op_name, operation in interface.operations.data.items():
+                                        print(f"    Operation: {op_name}")
+                                        if hasattr(operation, 'implementation') and operation.implementation:
+                                            impl = operation.implementation
+                                            if hasattr(impl, 'primary') and impl.primary:
+                                                print(f"      Primary artifact file: {impl.primary.data}")
+                        
+        except Exception as e:
+            print(f"✗ Error: {e}")
+            import traceback
+            traceback.print_exc()
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        # Clean up
+        shutil.rmtree(test_dir)
+
+if __name__ == "__main__":
+    test_csar_path_issue()

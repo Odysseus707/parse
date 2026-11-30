@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+
+"""
+Test to verify the fix for path resolution in subdirectories.
+This test can be added to the official test suite.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+from opera.parser import tosca
+from opera.error import ParseError
+import pytest
+
+
+def test_path_resolution_with_subdirectory():
+    """Test that files are resolved correctly when main TOSCA file is in subdirectory."""
+    
+    # Create temporary test structure
+    temp_dir = tempfile.mkdtemp(prefix="opera_path_test_")
+    csar_dir = Path(temp_dir) / "test_csar"
+    csar_dir.mkdir()
+    
+    try:
+        # Create service template with relative file references
+        service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/create.sh
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+        
+        # Create script file
+        script_content = """#!/bin/bash
+echo "Test script"
+"""
+        
+        # Write files
+        service_file = csar_dir / "service.yaml"
+        script_file = csar_dir / "scripts" / "create.sh"
+        
+        with open(service_file, 'w') as f:
+            f.write(service_content)
+            
+        script_file.parent.mkdir(parents=True)
+        with open(script_file, 'w') as f:
+            f.write(script_content)
+        script_file.chmod(0o755)
+        
+        # Test path resolution from parent directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # This should work now with our fix
+            ast = tosca.load(Path.cwd(), PurePath("test_csar/service.yaml"))
+            template = ast.get_template({})
+            assert template is not None
+            
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+def test_import_resolution_with_subdirectory():
+    """Test that imports are resolved correctly when main TOSCA file is in subdirectory."""
+    
+    # Create temporary test structure
+    temp_dir = tempfile.mkdtemp(prefix="opera_import_test_")
+    csar_dir = Path(temp_dir) / "test_csar"
+    csar_dir.mkdir()
+    
+    try:
+        # Create imported file
+        imported_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  imported_node:
+    derived_from: tosca.nodes.Root
+    properties:
+      test_prop:
+        type: string
+"""
+        
+        # Create main service template
+        service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - types/imported.yaml
+
+node_types:
+  test_node:
+    derived_from: imported_node
+
+topology_template:
+  node_templates:
+    test_instance:
+      type: test_node
+"""
+        
+        # Write files
+        imported_file = csar_dir / "types" / "imported.yaml"
+        service_file = csar_dir / "service.yaml"
+        
+        imported_file.parent.mkdir(parents=True)
+        with open(imported_file, 'w') as f:
+            f.write(imported_content)
+            
+        with open(service_file, 'w') as f:
+            f.write(service_content)
+        
+        # Test import resolution from parent directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # This should work now with our fix
+            ast = tosca.load(Path.cwd(), PurePath("test_csar/service.yaml"))
+            template = ast.get_template({})
+            assert template is not None
+            
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    test_path_resolution_with_subdirectory()
+    test_import_resolution_with_subdirectory()
+    print("All fix verification tests passed!")

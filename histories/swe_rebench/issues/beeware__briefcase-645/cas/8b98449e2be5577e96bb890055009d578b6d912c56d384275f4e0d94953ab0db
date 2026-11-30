@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with leftover artifacts when updating app_packages.
+This script simulates what happens when dependencies are updated.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from unittest.mock import MagicMock
+
+# Import briefcase modules
+import sys
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command that allows us to simulate the issue"""
+    
+    def __init__(self, base_path, app_packages_dir):
+        # Initialize with minimal required attributes
+        self._base_path = Path(base_path)
+        self._platform = 'linux'
+        self._output_format = 'appimage'
+        self.description = 'Test create command'
+        
+        # Mock external services
+        self.subprocess = MagicMock()
+        self.cookiecutter = MagicMock()
+        self.shutil = shutil
+        
+        # Store the app packages directory for testing
+        self.test_app_packages_dir = Path(app_packages_dir)
+        
+        # Create required directory structure
+        self.platform_path.mkdir(parents=True, exist_ok=True)
+        self.dot_briefcase_path.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def base_path(self):
+        return self._base_path
+    
+    @property
+    def platform(self):
+        return self._platform
+    
+    @property  
+    def output_format(self):
+        return self._output_format
+
+    @property
+    def platform_path(self):
+        return self.base_path / self.platform
+    
+    @property
+    def dot_briefcase_path(self):
+        return self.base_path / '.briefcase'
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def app_packages_path(self, app):
+        """Override to use our test directory"""
+        return self.test_app_packages_dir
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+
+def simulate_old_artifacts(app_packages_dir):
+    """Simulate old dist-info folders and .so files from previous installations"""
+    app_packages = Path(app_packages_dir)
+    app_packages.mkdir(parents=True, exist_ok=True)
+    
+    # Create old dist-info folders
+    old_requests = app_packages / "requests-2.25.1.dist-info"
+    old_requests.mkdir(exist_ok=True)
+    (old_requests / "METADATA").write_text("Name: requests\nVersion: 2.25.1\n")
+    
+    old_numpy = app_packages / "numpy-1.20.0.dist-info"
+    old_numpy.mkdir(exist_ok=True)
+    (old_numpy / "METADATA").write_text("Name: numpy\nVersion: 1.20.0\n")
+    
+    # Create old .so files
+    (app_packages / "old_module.so").write_text("old binary")
+    (app_packages / "legacy_extension.so").write_text("legacy binary")
+    
+    # Create some regular Python files
+    (app_packages / "some_module.py").write_text("# Some module")
+    
+    print(f"Created old artifacts in {app_packages_dir}:")
+    for item in app_packages.iterdir():
+        print(f"  - {item.name}")
+
+
+def main():
+    # Create temporary directories
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir) / "project"
+        app_packages_dir = Path(temp_dir) / "app_packages"
+        
+        print(f"Working in temporary directory: {temp_dir}")
+        print("=" * 50)
+        
+        # Create test app config
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='A test app',
+            sources=['src/test_app'],
+            requires=['requests>=2.26.0', 'numpy>=1.21.0']  # Updated versions
+        )
+        
+        # Simulate old artifacts
+        print("Step 1: Simulating old artifacts from previous installation")
+        simulate_old_artifacts(app_packages_dir)
+        print()
+        
+        # Create command instance
+        command = TestCreateCommand(base_path=base_path, app_packages_dir=app_packages_dir)
+        
+        # Install updated dependencies (this is what happens during briefcase update -d)
+        print("Step 2: Installing updated dependencies (simulating briefcase update -d)")
+        command.install_app_dependencies(app)
+        print()
+        
+        # Show what's left after installation
+        print("Step 3: Examining what remains in app_packages after update")
+        remaining_items = list(app_packages_dir.iterdir()) if app_packages_dir.exists() else []
+        print(f"Remaining items ({len(remaining_items)}):")
+        for item in sorted(remaining_items):
+            print(f"  - {item.name}")
+            
+        # Check for old artifacts that should have been cleaned up
+        old_artifacts_remaining = []
+        for item in remaining_items:
+            if '2.25.1' in item.name or '1.20.0' in item.name:
+                old_artifacts_remaining.append(item.name)
+            elif item.name in ['old_module.so', 'legacy_extension.so']:
+                old_artifacts_remaining.append(item.name)
+                
+        print()
+        print("ISSUE DEMONSTRATION:")
+        if old_artifacts_remaining:
+            print(f"❌ PROBLEM: Old artifacts still present: {old_artifacts_remaining}")
+            print("These should have been removed during the update!")
+        else:
+            print("✅ No old artifacts found - issue may already be fixed")
+            
+        return len(old_artifacts_remaining) > 0
+
+
+if __name__ == "__main__":
+    has_issue = main()
+    sys.exit(1 if has_issue else 0)

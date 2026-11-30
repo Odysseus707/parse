@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""
+Test that specifically verifies the fix for the GitHub issue:
+"Exception variable does not include request object"
+"""
+
+import requests
+import responses
+
+
+def make_request(verb):
+    """Function from the issue description"""
+    try:
+        requests.request(verb, "https://httpbin.org/delay/2", timeout=1)
+    except Exception as exc:
+        return type(exc.request)
+
+
+@responses.activate
+def test_make_get_request():
+    """Test from the issue description - GET request"""
+    responses.get("https://httpbin.org/delay/2", body=requests.ReadTimeout())
+    assert make_request("GET") == requests.models.PreparedRequest
+
+
+@responses.activate
+def test_make_post_request():
+    """Test from the issue description - POST request"""
+    responses.post("https://httpbin.org/delay/2", body=requests.ReadTimeout())
+    assert make_request("POST") == requests.models.PreparedRequest
+
+
+def test_request_details_accessible():
+    """Test that request details are accessible from exception"""
+    
+    @responses.activate
+    def run_test():
+        responses.get("https://example.com/test-path", body=requests.ConnectionError("Test error"))
+        
+        try:
+            requests.get("https://example.com/test-path", headers={'User-Agent': 'test-agent'})
+            assert False, "Expected ConnectionError was not raised"
+        except requests.ConnectionError as exc:
+            # Verify request object exists and has expected attributes
+            assert hasattr(exc, 'request'), "Exception should have request attribute"
+            assert exc.request is not None, "Request should not be None"
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            
+            # Verify request details
+            assert exc.request.method == 'GET'
+            assert exc.request.url == 'https://example.com/test-path'
+            assert 'User-Agent' in exc.request.headers
+            assert exc.request.headers['User-Agent'] == 'test-agent'
+            
+            return True
+    
+    return run_test()
+
+
+def test_different_exception_types():
+    """Test that various exception types get request attached"""
+    
+    @responses.activate 
+    def run_test():
+        # Test different exception types
+        test_cases = [
+            (ValueError("Value error"), ValueError),
+            (requests.ConnectionError("Connection error"), requests.ConnectionError),
+            (requests.Timeout("Timeout error"), requests.Timeout),
+        ]
+        
+        for i, (exception_body, exception_type) in enumerate(test_cases):
+            url = f"https://example{i}.com"
+            responses.add(responses.GET, url, body=exception_body)
+            
+            try:
+                requests.get(url)
+                assert False, f"Expected {exception_type.__name__} was not raised"
+            except exception_type as exc:
+                assert hasattr(exc, 'request'), f"{exception_type.__name__} should have request attribute"
+                assert exc.request is not None, "Request should not be None"
+                assert isinstance(exc.request, requests.models.PreparedRequest)
+                assert exc.request.url == url
+                
+        return True
+        
+    return run_test()
+
+
+if __name__ == "__main__":
+    print("Running tests for GitHub issue fix...")
+    
+    try:
+        test_make_get_request()
+        print("✅ GET request test passed")
+    except Exception as e:
+        print(f"❌ GET request test failed: {e}")
+        exit(1)
+        
+    try:
+        test_make_post_request()
+        print("✅ POST request test passed")
+    except Exception as e:
+        print(f"❌ POST request test failed: {e}")
+        exit(1)
+        
+    try:
+        test_request_details_accessible()
+        print("✅ Request details accessibility test passed")
+    except Exception as e:
+        print(f"❌ Request details accessibility test failed: {e}")
+        exit(1)
+        
+    try:
+        test_different_exception_types()
+        print("✅ Different exception types test passed")
+    except Exception as e:
+        print(f"❌ Different exception types test failed: {e}")
+        exit(1)
+        
+    print("\n🎉 All tests passed! The GitHub issue has been fixed.")

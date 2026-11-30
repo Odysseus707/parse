@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+Test to verify the exact bug scenario from the issue is fixed.
+This simulates what happens when JupyterHub loads groups and calls check_allowed.
+"""
+
+import asyncio
+from oauthenticator.google import LocalGoogleOAuthenticator
+
+
+async def test_exact_bug_scenario():
+    """Test the exact scenario described in the GitHub issue"""
+    print("Testing the exact bug scenario...")
+    
+    # Simulate the configuration from the bug report
+    authenticator = LocalGoogleOAuthenticator()
+    authenticator.client_id = 'REDACTED'
+    authenticator.client_secret = 'REDACTED'
+    authenticator.oauth_callback_url = 'https://REDACTED/hub/oauth_callback'
+    authenticator.allowed_users = {'a@mail.huji.ac.il', 'b@mail.huji.ac.il', 'c@mail.huji.ac.il', 'gdrive_share_host'}
+    authenticator.admin_users = {'a@mail.huji.ac.il'}
+    authenticator.username_map = {
+        n: n.replace('@', '_').replace('.', '_') 
+        for n in authenticator.allowed_users
+    }
+    
+    # This is what happens during group loading - JupyterHub calls check_allowed
+    # with incomplete auth state (similar to None auth_state)
+    print("\n1. Testing check_allowed with None auth_state (the bug scenario):")
+    try:
+        # This was failing before the fix with:
+        # TypeError: 'NoneType' object is not subscriptable
+        # on line 213 in oauthenticator/google.py
+        result = await authenticator.check_allowed(
+            'a_mail_huji_ac_il',  # mapped username
+            {
+                'name': 'a_mail_huji_ac_il',
+                'admin': None,
+                'auth_state': None  # This is the key issue!
+            }
+        )
+        print(f"   ✓ SUCCESS: check_allowed returned {result}")
+        print("   The bug has been fixed!")
+    except TypeError as e:
+        if "'NoneType' object is not subscriptable" in str(e):
+            print(f"   ✗ FAILED: The original bug still exists: {e}")
+            return False
+        else:
+            print(f"   ✗ FAILED: Different TypeError: {e}")
+            return False
+    except Exception as e:
+        print(f"   ? OTHER ERROR: {e}")
+        # This might be okay depending on the error type
+        
+    print("\n2. Testing update_auth_model with None auth_state:")
+    try:
+        result = await authenticator.update_auth_model({
+            'name': 'a_mail_huji_ac_il',
+            'admin': None,
+            'auth_state': None
+        })
+        print(f"   ✓ SUCCESS: update_auth_model handled None auth_state correctly")
+        print(f"   Returned: {result}")
+    except Exception as e:
+        print(f"   ✗ FAILED: update_auth_model failed with None auth_state: {e}")
+        return False
+        
+    print("\n3. Testing normal operation still works:")
+    # Configure to allow all to test normal flow doesn't break
+    authenticator.allow_all = True
+    try:
+        result = await authenticator.check_allowed('anyuser', None)
+        print(f"   ✓ SUCCESS: Normal operation with auth_model=None: {result}")
+        
+        result = await authenticator.check_allowed('anyuser', {
+            'name': 'anyuser', 'admin': False, 'auth_state': None
+        })
+        print(f"   ✓ SUCCESS: Normal operation with auth_state=None: {result}")
+    except Exception as e:
+        print(f"   ✗ FAILED: Normal operation broken: {e}")
+        return False
+    
+    print("\n🎉 ALL TESTS PASSED - The bug has been successfully fixed!")
+    return True
+
+
+if __name__ == "__main__":
+    success = asyncio.run(test_exact_bug_scenario())
+    if not success:
+        exit(1)

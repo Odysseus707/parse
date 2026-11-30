@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+Script to test the fix for the path resolution bug.
+"""
+
+import tempfile
+import pathlib
+import os
+from opera.parser import tosca
+from pathlib import Path, PurePath
+
+
+def test_fixed_path_resolution():
+    """Test the fixed path resolution logic."""
+    
+    print("=== Testing Fixed Path Resolution Logic ===")
+    
+    # Create temporary directory (this simulates where the files actually are)
+    actual_dir = tempfile.mkdtemp()
+    print(f"Created actual directory: {actual_dir}")
+    
+    # Create main service template with artifact in same directory
+    main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test.type:
+    derived_from: tosca.nodes.Root
+    artifacts:
+      config_script:
+        type: tosca.artifacts.File
+        file: local_script.sh  # File in same folder as main TOSCA yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test.type
+"""
+    
+    # Create the referenced file in the SAME directory as main file
+    local_script = """#!/bin/bash
+echo "Local script in same directory"
+"""
+    
+    # Write files in the actual directory
+    main_file = pathlib.Path(actual_dir) / "service.yaml"
+    main_file.write_text(main_template.strip())
+    
+    script_file = pathlib.Path(actual_dir) / "local_script.sh"
+    script_file.write_text(local_script.strip())
+    
+    # Verify files exist in actual directory
+    print(f"Main file exists: {main_file.exists()}")
+    print(f"Script file exists: {script_file.exists()}")
+    print(f"Script file path: {script_file}")
+    
+    # Change to a DIFFERENT directory (simulating real usage)
+    original_cwd = os.getcwd()
+    temp_cwd = tempfile.mkdtemp()
+    os.chdir(temp_cwd)
+    print(f"Changed to different working directory: {temp_cwd}")
+    print(f"Actual files are in: {actual_dir}")
+    print(f"Full path to template: {main_file}")
+    
+    try:
+        # Test OLD (buggy) logic
+        print("\n--- Testing OLD logic ---")
+        try:
+            ast = tosca.load(Path.cwd(), PurePath(str(main_file)))
+            print("OLD: Service loaded successfully (this was the bug)")
+        except Exception as e:
+            print(f"OLD: Expected error: {e}")
+        
+        # Test NEW (fixed) logic
+        print("\n--- Testing NEW logic ---")
+        template_path = Path(str(main_file))
+        if template_path.is_absolute():
+            base_path = template_path.parent
+        else:
+            base_path = (Path.cwd() / template_path).parent
+            
+        print(f"Template path: {template_path}")
+        print(f"Calculated base_path: {base_path}")
+        print(f"Template name: {PurePath(template_path.name)}")
+        
+        try:
+            ast = tosca.load(base_path, PurePath(template_path.name))
+            print("NEW: Service loaded successfully (bug is FIXED!)")
+        except Exception as e:
+            print(f"NEW: Unexpected error: {e}")
+            import traceback
+            traceback.print_exc()
+        
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)  # Restore original directory
+        import shutil
+        shutil.rmtree(actual_dir)
+        shutil.rmtree(temp_cwd)
+        print(f"\nCleaned up test directories")
+
+
+def test_edge_cases():
+    """Test edge cases for the fix."""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    # Create temporary directory
+    actual_dir = tempfile.mkdtemp()
+    print(f"Created test directory: {actual_dir}")
+    
+    # Create main service template
+    main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+topology_template:
+  node_templates:
+    test_node:
+      type: tosca.nodes.Root
+"""
+    
+    # Write file
+    main_file = pathlib.Path(actual_dir) / "service.yaml"
+    main_file.write_text(main_template.strip())
+    
+    original_cwd = os.getcwd()
+    
+    try:
+        # Test 1: Relative path when in the same directory
+        print("\n--- Test 1: Relative path ---")
+        os.chdir(actual_dir)
+        template_path = Path("service.yaml")
+        if template_path.is_absolute():
+            base_path = template_path.parent
+        else:
+            base_path = (Path.cwd() / template_path).parent
+            
+        print(f"Relative template path: {template_path}")
+        print(f"Calculated base_path: {base_path}")
+        print(f"CWD: {Path.cwd()}")
+        
+        try:
+            ast = tosca.load(base_path, PurePath(template_path.name))
+            print("Relative path test: SUCCESS")
+        except Exception as e:
+            print(f"Relative path test: FAILED - {e}")
+        
+        # Test 2: Absolute path
+        print("\n--- Test 2: Absolute path ---")
+        os.chdir(tempfile.mkdtemp())  # Change to different directory
+        template_path = Path(main_file)  # This is absolute
+        if template_path.is_absolute():
+            base_path = template_path.parent
+        else:
+            base_path = (Path.cwd() / template_path).parent
+            
+        print(f"Absolute template path: {template_path}")
+        print(f"Calculated base_path: {base_path}")
+        
+        try:
+            ast = tosca.load(base_path, PurePath(template_path.name))
+            print("Absolute path test: SUCCESS")
+        except Exception as e:
+            print(f"Absolute path test: FAILED - {e}")
+        
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        import shutil
+        shutil.rmtree(actual_dir)
+        # Clean up temp directory from test 2
+        for item in pathlib.Path(tempfile.gettempdir()).iterdir():
+            if item.is_dir() and "tmp" in str(item):
+                try:
+                    list(item.iterdir())  # Check if it's one of our temp dirs
+                except:
+                    pass
+        print(f"Cleaned up test directory")
+
+
+if __name__ == "__main__":
+    test_fixed_path_resolution()
+    test_edge_cases()

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix works correctly
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+
+# Import treq content functions
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_fix_with_real_flow():
+    """Test the fix with the real flow through collect()."""
+    
+    print("Testing fix with real flow through collect()...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up a mock transport with proper methods
+        proto.transport = mock.Mock()
+        proto.transport.abortConnection = mock.Mock()
+        proto.transport.loseConnection = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        print(f"failing_collector received: {data}")
+        raise RuntimeError("Intentional failure for testing!")
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    print(f"Protocol created: {protocol is not None}")
+    if protocol:
+        print(f"Protocol type: {type(protocol)}")
+        print(f"Protocol transport: {protocol.transport}")
+    
+    # Simulate receiving data - this should trigger our fix
+    try:
+        print("Sending data to protocol...")
+        protocol.dataReceived(b'test chunk')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except RuntimeError as e:
+        print(f"SUCCESS: Caught expected exception: {e}")
+        
+    # Check if transport was closed
+    if protocol and protocol.transport:
+        abort_called = getattr(protocol.transport.abortConnection, 'called', False)
+        lose_called = getattr(protocol.transport.loseConnection, 'called', False)
+        
+        print(f"abortConnection called: {abort_called}")
+        print(f"loseConnection called: {lose_called}")
+        
+        if abort_called:
+            print("SUCCESS: transport.abortConnection() was called")
+            return True
+        elif lose_called:
+            print("SUCCESS: transport.loseConnection() was called (fallback)")
+            return True
+        else:
+            print("FAILURE: Transport was not closed")
+            return False
+    else:
+        print("FAILURE: No protocol or transport")
+        return False
+
+
+def test_normal_operation():
+    """Test that normal operation still works."""
+    
+    print("\nTesting normal operation...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        proto.transport = mock.Mock()
+        proto.transport.abortConnection = mock.Mock()
+        proto.transport.loseConnection = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a normal collector
+    data_received = []
+    def normal_collector(data):
+        data_received.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    # Send data normally
+    protocol.dataReceived(b'chunk1')
+    protocol.dataReceived(b'chunk2')
+    
+    # Complete the connection
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    if data_received == [b'chunk1', b'chunk2']:
+        print("SUCCESS: Normal data collection works")
+        
+        # Ensure transport wasn't closed during normal operation
+        abort_called = getattr(protocol.transport.abortConnection, 'called', False) 
+        lose_called = getattr(protocol.transport.loseConnection, 'called', False)
+        
+        if not abort_called and not lose_called:
+            print("SUCCESS: Transport not closed during normal operation")
+            return True
+        else:
+            print("FAILURE: Transport incorrectly closed during normal operation")
+            return False
+    else:
+        print(f"FAILURE: Data collection failed, got: {data_received}")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("Testing treq.collect() fix")
+    print("=" * 60)
+    
+    fix_works = test_fix_with_real_flow()
+    normal_works = test_normal_operation()
+    
+    print("\n" + "=" * 60)
+    if fix_works:
+        print("✅ FIX WORKS: Transport is closed when collector fails")
+    else:
+        print("❌ FIX FAILED: Transport is NOT closed when collector fails")
+        
+    if normal_works:
+        print("✅ NORMAL OPERATION: Works correctly")
+    else:
+        print("❌ NORMAL OPERATION: Broken")
+        
+    overall_success = fix_works and normal_works
+    print(f"\nOverall result: {'SUCCESS' if overall_success else 'FAILURE'}")
+    print("=" * 60)

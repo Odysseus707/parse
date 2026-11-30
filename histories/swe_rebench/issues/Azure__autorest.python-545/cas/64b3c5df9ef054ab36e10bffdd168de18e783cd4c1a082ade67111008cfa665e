@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to understand the exact issue with parameter ordering.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def debug_parameter_logic():
+    """Debug the exact logic used in ParameterList.method"""
+    
+    print("=== DEBUGGING PARAMETER SORTING LOGIC ===")
+    
+    # Create the problematic parameters
+    required_with_default = get_parameter(
+        name="filter",
+        required=True,
+        default_value="some_default"
+    )
+    
+    required_without_default = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    parameters = [required_with_default, required_without_default]
+    
+    print("\nAnalyzing each parameter:")
+    for param in parameters:
+        print(f"\nParameter: {param.serialized_name}")
+        print(f"  required: {param.required}")
+        print(f"  client_default_value: {param.client_default_value}")
+        print(f"  in_method_signature: {param.in_method_signature}")
+        
+        # Debug the ParameterList sorting logic
+        has_no_default_condition = not param.client_default_value and param.required
+        print(f"  not client_default_value and required: {has_no_default_condition}")
+        
+        # Check what default value would appear in signature
+        default_value, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_value is not None or not param.required)
+        print(f"  default_value for signature: {default_value}")
+        print(f"  has_default_in_signature: {has_default_in_signature}")
+        print(f"  sync signature part: {param.sync_method_signature}")
+    
+    print("\n=== CURRENT ParameterList METHOD LOGIC ===")
+    # Simulate the exact logic from ParameterList.method
+    signature_parameters_no_default_value = []
+    signature_parameters_default_value = []
+
+    for parameter in parameters:
+        if parameter.in_method_signature:
+            # This is the critical condition
+            if not parameter.client_default_value and parameter.required:
+                signature_parameters_no_default_value.append(parameter)
+                print(f"Parameter {parameter.serialized_name} goes to NO DEFAULT list")
+            else:
+                signature_parameters_default_value.append(parameter)
+                print(f"Parameter {parameter.serialized_name} goes to DEFAULT list")
+
+    signature_parameters = signature_parameters_no_default_value + signature_parameters_default_value
+    print(f"\nFinal order: {[p.serialized_name for p in signature_parameters]}")
+    
+    # Check if this creates invalid Python
+    param_list_obj = ParameterList(parameters)
+    sync_sigs = param_list_obj.sync_method_signature
+    print(f"\nGenerated signatures:")
+    for sig in sync_sigs:
+        print(f"  {sig}")
+    
+    # Validate Python syntax
+    validate_python_syntax(sync_sigs)
+
+
+def validate_python_syntax(signatures):
+    """Check if the parameter ordering would create valid Python syntax."""
+    print("\n=== VALIDATING PYTHON SYNTAX ===")
+    
+    # In Python, once a parameter has a default, ALL subsequent parameters must have defaults
+    has_seen_default = False
+    valid_ordering = True
+    
+    for i, sig in enumerate(signatures):
+        # Check if this parameter has a default (contains '=' but isn't just a comma)
+        has_default = '=' in sig and not sig.strip().endswith(',')
+        
+        print(f"Param {i+1}: {sig.strip()} -> has_default: {has_default}")
+        
+        if has_seen_default and not has_default:
+            print(f"  ❌ INVALID: Parameter {i+1} has no default but previous parameter had default!")
+            valid_ordering = False
+        
+        if has_default:
+            has_seen_default = True
+    
+    if valid_ordering:
+        print("  ✅ Valid Python parameter ordering")
+    else:
+        print("  ❌ Invalid Python parameter ordering - would cause SyntaxError!")
+
+
+def test_edge_cases():
+    """Test edge cases that might reveal the issue."""
+    print("\n\n=== TESTING EDGE CASES ===")
+    
+    # Case 1: Optional parameter with default, then required parameter without default
+    print("\nCase 1: Optional with default -> Required without default")
+    params1 = [
+        get_parameter("optional_with_default", required=False, default_value="opt_val"),
+        get_parameter("required_no_default", required=True)
+    ]
+    
+    param_list1 = ParameterList(params1)
+    sync_sigs1 = param_list1.sync_method_signature
+    print("Signatures:")
+    for sig in sync_sigs1:
+        print(f"  {sig}")
+    validate_python_syntax(sync_sigs1)
+    
+    # Case 2: Required with default -> Required without default (the reported issue)
+    print("\nCase 2: Required with default -> Required without default")
+    params2 = [
+        get_parameter("required_with_default", required=True, default_value="req_def"),
+        get_parameter("required_no_default", required=True)
+    ]
+    
+    param_list2 = ParameterList(params2)
+    sync_sigs2 = param_list2.sync_method_signature
+    print("Signatures:")
+    for sig in sync_sigs2:
+        print(f"  {sig}")
+    validate_python_syntax(sync_sigs2)
+
+
+if __name__ == "__main__":
+    debug_parameter_logic()
+    test_edge_cases()

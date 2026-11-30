@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for CHARGELOSS flag propagation.
+Tests various edge cases and scenarios.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_test_ramp(ngroups=6, nints=1, nrows=1, ncols=1):
+    """Create a test ramp."""
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=np.zeros_like(data), 
+                          pixeldq=np.zeros(shape=(nrows, ncols), dtype=np.uint32),
+                          groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    return ramp_model
+
+def test_basic_propagation():
+    """Test basic temporal propagation."""
+    print("=== Test 1: Basic Temporal Propagation ===")
+    
+    ramp_model = create_test_ramp(ngroups=5)
+    signal_threshold = 20000.0
+    
+    # Set data: only group 2 exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 25000.0  # Exceeds threshold
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Check that groups 2, 3, 4 are all flagged
+    expected_flagged = [2, 3, 4]
+    actual_flagged = []
+    
+    for i in range(5):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            actual_flagged.append(i)
+            
+    print(f"Groups that should be flagged: {expected_flagged}")
+    print(f"Groups actually flagged: {actual_flagged}")
+    
+    success = actual_flagged == expected_flagged
+    print(f"Result: {'✅ PASS' if success else '❌ FAIL'}")
+    return success
+
+def test_multiple_integrations():
+    """Test with multiple integrations."""
+    print("\n=== Test 2: Multiple Integrations ===")
+    
+    ramp_model = create_test_ramp(ngroups=4, nints=2)
+    signal_threshold = 15000.0
+    
+    # Integration 0: group 1 exceeds
+    ramp_model.data[0, 1, 0, 0] = 20000.0
+    
+    # Integration 1: group 2 exceeds  
+    ramp_model.data[1, 2, 0, 0] = 18000.0
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Check integration 0: groups 1, 2, 3 should be flagged
+    int0_flagged = []
+    for i in range(4):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            int0_flagged.append(i)
+            
+    # Check integration 1: groups 2, 3 should be flagged
+    int1_flagged = []
+    for i in range(4):
+        if result.groupdq[1, i, 0, 0] & CHLO:
+            int1_flagged.append(i)
+            
+    print(f"Integration 0 - Expected: [1, 2, 3], Actual: {int0_flagged}")
+    print(f"Integration 1 - Expected: [2, 3], Actual: {int1_flagged}")
+    
+    success = (int0_flagged == [1, 2, 3]) and (int1_flagged == [2, 3])
+    print(f"Result: {'✅ PASS' if success else '❌ FAIL'}")
+    return success
+
+def test_multiple_pixels():
+    """Test with multiple pixels."""
+    print("\n=== Test 3: Multiple Pixels ===")
+    
+    ramp_model = create_test_ramp(ngroups=4, nrows=2, ncols=2)
+    signal_threshold = 10000.0
+    
+    # Pixel (0,0): group 1 exceeds
+    ramp_model.data[0, 1, 0, 0] = 15000.0
+    
+    # Pixel (1,1): group 2 exceeds
+    ramp_model.data[0, 2, 1, 1] = 12000.0
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Check pixel (0,0): groups 1,2,3 should be flagged
+    pixel00_flagged = []
+    for i in range(4):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            pixel00_flagged.append(i)
+            
+    # Check pixel (1,1): groups 2,3 should be flagged
+    pixel11_flagged = []
+    for i in range(4):
+        if result.groupdq[0, i, 1, 1] & CHLO:
+            pixel11_flagged.append(i)
+            
+    print(f"Pixel (0,0) - Expected: [1, 2, 3], Actual: {pixel00_flagged}")
+    print(f"Pixel (1,1) - Expected: [2, 3], Actual: {pixel11_flagged}")
+    
+    success = (pixel00_flagged == [1, 2, 3]) and (pixel11_flagged == [2, 3])
+    print(f"Result: {'✅ PASS' if success else '❌ FAIL'}")
+    return success
+
+def test_no_exceedance():
+    """Test case where no groups exceed threshold."""
+    print("\n=== Test 4: No Groups Exceed Threshold ===")
+    
+    ramp_model = create_test_ramp(ngroups=3)
+    signal_threshold = 20000.0
+    
+    # All groups below threshold
+    ramp_model.data[0, :, 0, 0] = [5000.0, 8000.0, 12000.0]
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # No groups should be flagged
+    flagged = []
+    for i in range(3):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            flagged.append(i)
+            
+    print(f"No groups should be flagged. Actually flagged: {flagged}")
+    
+    success = len(flagged) == 0
+    print(f"Result: {'✅ PASS' if success else '❌ FAIL'}")
+    return success
+
+def test_first_group_exceeds():
+    """Test case where first group exceeds threshold."""
+    print("\n=== Test 5: First Group Exceeds ===")
+    
+    ramp_model = create_test_ramp(ngroups=4)
+    signal_threshold = 10000.0
+    
+    # First group exceeds
+    ramp_model.data[0, 0, 0, 0] = 15000.0
+    # Rest are below
+    ramp_model.data[0, 1:, 0, 0] = [5000.0, 8000.0, 6000.0]
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # All groups should be flagged
+    flagged = []
+    for i in range(4):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            flagged.append(i)
+            
+    print(f"All groups should be flagged. Actually flagged: {flagged}")
+    
+    success = flagged == [0, 1, 2, 3]
+    print(f"Result: {'✅ PASS' if success else '❌ FAIL'}")
+    return success
+
+def run_all_tests():
+    """Run all tests."""
+    print("Running comprehensive CHARGELOSS propagation tests...\n")
+    
+    tests = [
+        test_basic_propagation,
+        test_multiple_integrations, 
+        test_multiple_pixels,
+        test_no_exceedance,
+        test_first_group_exceeds
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = test()
+            results.append(result)
+        except Exception as e:
+            print(f"❌ Test failed with exception: {e}")
+            results.append(False)
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        return True
+    else:
+        print("❌ Some tests failed.")
+        return False
+
+if __name__ == "__main__":
+    success = run_all_tests()
+    exit(0 if success else 1)

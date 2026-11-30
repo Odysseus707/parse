@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""
+Final comprehensive validation test for the fix
+"""
+
+import numpy as np
+from astropy.table import Table, QTable
+from astropy.units import Quantity
+import astropy.units as u
+from astropy.table import vstack
+
+# Import lightkurve modules
+from lightkurve.lightcurve import LightCurve, QColumn
+from lightkurve.collections import LightCurveCollection
+
+def test_exact_error_conditions():
+    """Test the exact conditions that cause the original error"""
+    
+    print("=== Testing exact error conditions ===")
+    
+    # Recreate the exact scenario step by step
+    
+    # Step 1: Create incompatible column types that would cause the error
+    print("Step 1: Creating incompatible column types")
+    
+    # Quantity column (from QTable-style processing)
+    qty_col = Quantity([1, 2, 3], u.dimensionless_unscaled)
+    print(f"  Quantity column type: {type(qty_col)}")
+    
+    # QColumn column (from Table-style processing)  
+    qcol_col = QColumn([4, 5, 6], unit=u.dimensionless_unscaled)
+    print(f"  QColumn column type: {type(qcol_col)}")
+    
+    # Put them in tables
+    t1 = QTable()  # Preserves Quantity
+    t1['flux'] = qty_col
+    
+    t2 = Table()   # Would convert to Column, but we force QColumn
+    t2['flux'] = qcol_col
+    
+    print(f"  Table 1 flux type: {type(t1['flux'])}")
+    print(f"  Table 2 flux type: {type(t2['flux'])}")
+    
+    # Step 2: Verify this combination causes the original error
+    print("\nStep 2: Verifying original error occurs")
+    try:
+        result = vstack([t1, t2], join_type='inner')
+        print("  ❌ ERROR: Should have failed but didn't")
+        return False
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print(f"  ✅ CONFIRMED: Original error reproduced: {e}")
+        else:
+            print(f"  ❌ Different error: {e}")
+            return False
+    except Exception as e:
+        print(f"  ❌ Unexpected error type: {e}")
+        return False
+    
+    # Step 3: Create light curves with these column types
+    print("\nStep 3: Creating light curves with incompatible types")
+    
+    lc1 = LightCurve(
+        time=np.arange(3),
+        flux=t1['flux'],
+        flux_err=Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    lc2 = LightCurve(
+        time=np.arange(3, 6),
+        flux=t2['flux'],
+        flux_err=QColumn([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    print(f"  LC1 flux type: {type(lc1['flux'])}")
+    print(f"  LC2 flux type: {type(lc2['flux'])}")
+    
+    # Step 4: Test that our fix handles this case
+    print("\nStep 4: Testing fix with incompatible light curves")
+    try:
+        lcc = LightCurveCollection([lc1, lc2])
+        stitched = lcc.stitch()
+        print(f"  ✅ SUCCESS: stitch() completed with {len(stitched.flux)} points")
+        print(f"  Result flux type: {type(stitched['flux'])}")
+    except Exception as e:
+        print(f"  ❌ FAILED: Fix doesn't work: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+def test_backward_compatibility():
+    """Test that existing code patterns still work"""
+    
+    print("\n=== Testing backward compatibility ===")
+    
+    # Test case 1: Normal homogeneous light curves
+    print("Test 1: Normal homogeneous light curves")
+    try:
+        lc1 = LightCurve(
+            time=np.arange(5),
+            flux=Quantity(np.random.normal(1, 0.1, 5), unit=u.dimensionless_unscaled),
+            flux_err=Quantity(np.full(5, 0.01), unit=u.dimensionless_unscaled)
+        )
+        lc2 = LightCurve(
+            time=np.arange(5, 10),
+            flux=Quantity(np.random.normal(1, 0.1, 5), unit=u.dimensionless_unscaled),
+            flux_err=Quantity(np.full(5, 0.01), unit=u.dimensionless_unscaled)
+        )
+        
+        lcc = LightCurveCollection([lc1, lc2])
+        stitched = lcc.stitch()
+        print(f"  ✅ Normal case works: {len(stitched.flux)} points")
+    except Exception as e:
+        print(f"  ❌ Normal case failed: {e}")
+        return False
+    
+    # Test case 2: With normalization function
+    print("Test 2: With normalization function")
+    try:
+        stitched_norm = lcc.stitch(corrector_func=lambda x: x.normalize())
+        print(f"  ✅ Normalization works: {len(stitched_norm.flux)} points")
+    except Exception as e:
+        print(f"  ❌ Normalization failed: {e}")
+        return False
+    
+    return True
+
+def test_edge_cases():
+    """Test edge cases"""
+    
+    print("\n=== Testing edge cases ===")
+    
+    # Empty collection
+    print("Edge case 1: Empty collection")
+    try:
+        empty_lcc = LightCurveCollection([])
+        # This should handle gracefully (may raise appropriate error)
+        print("  Empty collection handled appropriately")
+    except Exception as e:
+        print(f"  Expected behavior for empty collection: {type(e).__name__}")
+    
+    # Single light curve
+    print("Edge case 2: Single light curve")
+    try:
+        lc = LightCurve(
+            time=np.arange(5),
+            flux=Quantity([1, 1.1, 0.9, 1.05, 0.95], unit=u.dimensionless_unscaled),
+            flux_err=Quantity([0.01]*5, unit=u.dimensionless_unscaled)
+        )
+        lcc = LightCurveCollection([lc])
+        stitched = lcc.stitch()
+        print(f"  ✅ Single light curve works: {len(stitched.flux)} points")
+    except Exception as e:
+        print(f"  ❌ Single light curve failed: {e}")
+        return False
+    
+    return True
+
+def main():
+    """Run all validation tests"""
+    
+    print("🔍 FINAL VALIDATION OF THE FIX")
+    print("=" * 50)
+    
+    test1_passed = test_exact_error_conditions()
+    test2_passed = test_backward_compatibility()
+    test3_passed = test_edge_cases()
+    
+    print("\n" + "=" * 50)
+    print("📊 VALIDATION SUMMARY:")
+    print(f"  Exact error conditions: {'✅ PASS' if test1_passed else '❌ FAIL'}")
+    print(f"  Backward compatibility: {'✅ PASS' if test2_passed else '❌ FAIL'}")
+    print(f"  Edge cases: {'✅ PASS' if test3_passed else '❌ FAIL'}")
+    
+    if all([test1_passed, test2_passed, test3_passed]):
+        print("\n🎉 ALL VALIDATIONS PASSED!")
+        print("✅ The fix successfully resolves the issue")
+        print("✅ Backward compatibility is maintained")
+        print("✅ Edge cases are handled properly")
+        return True
+    else:
+        print("\n💥 VALIDATION FAILED!")
+        print("The fix needs more work")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

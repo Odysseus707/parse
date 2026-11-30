@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def has_default_in_signature(param):
+    """Check if parameter actually has a default in its method signature"""
+    sig = param.sync_method_signature
+    return "=" in sig and ",  # type:" in sig.split("=")[1]
+
+def debug_current_logic():
+    print("=== Final Debug of Current Logic ===")
+    
+    # Create the exact problematic scenario
+    req_no_default = get_parameter("req_no_default", required=True)
+    req_with_default = get_parameter("req_with_default", required=True, default_value="val")
+    optional_param = get_parameter("optional_param", required=False)
+    
+    params = [optional_param, req_with_default, req_no_default]
+    
+    print("Parameters and their properties:")
+    for param in params:
+        has_default_sig = has_default_in_signature(param)
+        current_logic = not param.client_default_value and param.required
+        print(f"  {param.serialized_name}:")
+        print(f"    required={param.required}")
+        print(f"    client_default_value={param.client_default_value}")
+        print(f"    sync_signature='{param.sync_method_signature}'")
+        print(f"    has_default_in_signature={has_default_sig}")
+        print(f"    current_logic (no default)={current_logic}")
+        print()
+    
+    print("Current logic classification:")
+    no_defaults = []
+    with_defaults = []
+    for param in params:
+        if not param.client_default_value and param.required:
+            no_defaults.append(param)
+            print(f"  {param.serialized_name} -> NO DEFAULTS")
+        else:
+            with_defaults.append(param)
+            print(f"  {param.serialized_name} -> HAS DEFAULTS")
+    
+    print(f"\nNO DEFAULTS: {[p.serialized_name for p in no_defaults]}")
+    print(f"HAS DEFAULTS: {[p.serialized_name for p in with_defaults]}")
+    
+    final_result = no_defaults + with_defaults
+    print(f"FINAL (current): {[p.serialized_name for p in final_result]}")
+    
+    # What should it be?
+    expected_order = [req_no_default, req_with_default, optional_param]
+    print(f"EXPECTED: {[p.serialized_name for p in expected_order]}")
+    
+    is_correct = final_result == expected_order
+    print(f"CORRECT: {is_correct}")
+    
+    if not is_correct:
+        print("\n❌ ISSUE IDENTIFIED!")
+        print("The problem is that req_with_default and optional_param are both in 'HAS DEFAULTS'")
+        print("but req_with_default should come BEFORE optional_param in the final ordering")
+        print("because required parameters should come before optional parameters")
+    
+    # Test with ParameterList
+    print("\n--- Using ParameterList ---")
+    param_list = ParameterList(params)
+    result = param_list.method
+    print(f"ParameterList result: {[p.serialized_name for p in result]}")
+    
+    return not is_correct
+
+if __name__ == "__main__":
+    issue_found = debug_current_logic()
+    if issue_found:
+        print("\n🔍 ROOT CAUSE FOUND!")
+        print("The current sorting logic puts ALL non-required-no-default parameters in the same bucket.")
+        print("Within that bucket, original order is preserved, leading to incorrect final ordering.")
+    else:
+        print("\n✅ No issue found with current logic")

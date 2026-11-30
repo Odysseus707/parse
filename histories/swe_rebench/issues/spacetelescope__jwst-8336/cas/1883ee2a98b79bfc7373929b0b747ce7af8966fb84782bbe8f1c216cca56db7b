@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Final validation test for JP-3560: CHARGELOSS should be propagated to all subsequent groups in a ramp.
+
+Issue: When the CHARGELOSS flag is set in an integration ramp, all subsequent groups in the ramp 
+should be flagged as CHARGELOSS as well. For example, if in an m long ramp, group n is flagged 
+as CHARGELOSS, then all groups {n}+k should be flagged as CHARGELOSS as well, where n+k < m and k >= 0.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+# Define constants
+GOOD = dqflags.pixel["GOOD"]
+DNU = dqflags.pixel["DO_NOT_USE"] 
+CHLO = dqflags.pixel["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def create_ramp_model(ngroups=10, nints=1, nrows=1, ncols=1):
+    """Create a basic ramp model"""
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def validate_issue_requirement():
+    """Validate the exact requirement from JP-3560"""
+    print("🔍 VALIDATING JP-3560 REQUIREMENT")
+    print("=" * 50)
+    
+    # Test Case 1: Middle group exceeds threshold
+    print("\n📋 Test Case 1: Group n exceeds threshold in m-long ramp")
+    ngroups = 8
+    ramp_model = create_ramp_model(ngroups=ngroups)
+    signal_threshold = 25000.0
+    
+    # Set up ramp where group 3 exceeds threshold
+    ramp_model.data[0, :, 0, 0] = [10000., 15000., 20000., 30000., 12000., 18000., 16000., 14000.]
+    #                     indices:    0      1      2      3      4      5      6      7
+    #                                    ^group n=3 exceeds^    ^subsequent groups 4-7 should be flagged^
+    
+    print(f"   Ramp length (m): {ngroups}")
+    print(f"   Threshold-exceeding group (n): 3")
+    print(f"   Expected flagged groups: 3, 4, 5, 6, 7 (n+k where k>=0 and n+k<m)")
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # Check which groups have CHARGELOSS flag
+    chargeloss_groups = []
+    for i in range(ngroups):
+        if output_flags[i] & CHLO:
+            chargeloss_groups.append(i)
+    
+    expected_groups = [3, 4, 5, 6, 7]  # n=3, so n+k for k=0,1,2,3,4
+    
+    print(f"   Actual flagged groups: {chargeloss_groups}")
+    print(f"   Expected flagged groups: {expected_groups}")
+    
+    success1 = chargeloss_groups == expected_groups
+    print(f"   Result: {'✅ PASS' if success1 else '❌ FAIL'}")
+    
+    # Test Case 2: First group exceeds threshold  
+    print("\n📋 Test Case 2: First group (n=0) exceeds threshold")
+    ramp_model2 = create_ramp_model(ngroups=5)
+    ramp_model2.data[0, 0, 0, 0] = 30000.0  # Exceeds threshold
+    ramp_model2.data[0, 1:, 0, 0] = 15000.0  # Below threshold
+    
+    out_model2 = charge_migration(ramp_model2, signal_threshold)
+    output_flags2 = out_model2.groupdq[0, :, 0, 0]
+    
+    chargeloss_groups2 = []
+    for i in range(5):
+        if output_flags2[i] & CHLO:
+            chargeloss_groups2.append(i)
+    
+    expected_groups2 = [0, 1, 2, 3, 4]  # All groups should be flagged
+    print(f"   Ramp length (m): 5")
+    print(f"   Threshold-exceeding group (n): 0") 
+    print(f"   Actual flagged groups: {chargeloss_groups2}")
+    print(f"   Expected flagged groups: {expected_groups2}")
+    
+    success2 = chargeloss_groups2 == expected_groups2
+    print(f"   Result: {'✅ PASS' if success2 else '❌ FAIL'}")
+    
+    # Test Case 3: Last group exceeds threshold
+    print("\n📋 Test Case 3: Last group (n=m-1) exceeds threshold")
+    ramp_model3 = create_ramp_model(ngroups=4)
+    ramp_model3.data[0, :3, 0, 0] = 15000.0  # Below threshold
+    ramp_model3.data[0, 3, 0, 0] = 30000.0  # Exceeds threshold (last group)
+    
+    out_model3 = charge_migration(ramp_model3, signal_threshold)
+    output_flags3 = out_model3.groupdq[0, :, 0, 0]
+    
+    chargeloss_groups3 = []
+    for i in range(4):
+        if output_flags3[i] & CHLO:
+            chargeloss_groups3.append(i)
+    
+    expected_groups3 = [3]  # Only last group should be flagged
+    print(f"   Ramp length (m): 4")
+    print(f"   Threshold-exceeding group (n): 3")
+    print(f"   Actual flagged groups: {chargeloss_groups3}")
+    print(f"   Expected flagged groups: {expected_groups3}")
+    
+    success3 = chargeloss_groups3 == expected_groups3
+    print(f"   Result: {'✅ PASS' if success3 else '❌ FAIL'}")
+    
+    # Overall result
+    all_success = success1 and success2 and success3
+    print("\n" + "=" * 50)
+    print(f"🎯 JP-3560 VALIDATION: {'✅ PASS - REQUIREMENT SATISFIED' if all_success else '❌ FAIL - REQUIREMENT NOT MET'}")
+    print("=" * 50)
+    
+    if all_success:
+        print("\n📋 Summary of validated behavior:")
+        print("   • When group n exceeds signal_threshold → CHARGELOSS flag set")
+        print("   • All subsequent groups (n+1, n+2, ...) also get CHARGELOSS flag") 
+        print("   • Groups before n are unaffected")
+        print("   • Works for n=0 (first group), n=m-1 (last group), and middle groups")
+        print("   • Preserves existing DNU flags appropriately")
+    
+    return all_success
+
+if __name__ == "__main__":
+    validate_issue_requirement()

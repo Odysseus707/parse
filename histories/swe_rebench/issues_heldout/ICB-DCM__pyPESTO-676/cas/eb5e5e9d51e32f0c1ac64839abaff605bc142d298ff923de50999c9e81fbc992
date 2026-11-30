@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+Test proper validation interval behavior with truly inconsistent data.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def test_proper_validation():
+    """Test with data that should show decreasing significance."""
+    
+    print("=== Proper Validation Test ===")
+    
+    # Constrained bounds to force conflict
+    lb = np.array([0.0])
+    ub = np.array([2.0])
+    
+    # Training data objective (centered at 1)
+    problem_training = pypesto.Problem(
+        constrained_quadratic(1),
+        lb, ub)
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    print(f"Training optimum: x={x_opt[0]:.6f}")
+    
+    # Test case 1: Compatible validation data
+    print("\n--- Compatible validation data ---")
+    problem_compatible = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            constrained_quadratic(1),    # training (centered at 1) 
+            constrained_quadratic(1.2)   # validation (close to 1)
+        ]),
+        lb, ub)
+    
+    sig_compatible = profile.validation_profile_significance(
+        problem_compatible, result_training, n_starts=3)
+    print(f"Compatible significance: {sig_compatible:.12f}")
+    
+    # Test case 2: Incompatible validation data (conflicting constraints)
+    print("\n--- Incompatible validation data ---")
+    problem_incompatible = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            constrained_quadratic(1),    # training (centered at 1)
+            constrained_quadratic(3)     # validation (way outside bounds)
+        ]),
+        lb, ub)
+    
+    sig_incompatible = profile.validation_profile_significance(
+        problem_incompatible, result_training, n_starts=3)
+    print(f"Incompatible significance: {sig_incompatible:.12f}")
+    
+    # Manual calculation for incompatible case
+    result_full_incompat = optimize.minimize(problem_incompatible, n_starts=3)
+    nllh_new = result_full_incompat.optimize_result.get_for_key('fval')[0]
+    nllh_old = problem_incompatible.objective(
+        problem_incompatible.get_reduced_vector(x_opt))
+    
+    print(f"\nIncompatible case details:")
+    print(f"nllh_new: {nllh_new:.6f}")
+    print(f"nllh_old: {nllh_old:.6f}")  
+    print(f"difference: {nllh_new - nllh_old:.6f}")
+    manual_sig = chi2.sf(2 * (nllh_new - nllh_old), 1)
+    print(f"manual significance: {manual_sig:.12f}")
+
+
+def constrained_quadratic(center):
+    """Quadratic objective (x - center)^2 with proper gradient."""
+    def fun(x):
+        return np.sum((x[0] - center)**2)
+    
+    def grad(x):
+        return np.array([2 * (x[0] - center)])
+    
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+if __name__ == "__main__":
+    test_proper_validation()

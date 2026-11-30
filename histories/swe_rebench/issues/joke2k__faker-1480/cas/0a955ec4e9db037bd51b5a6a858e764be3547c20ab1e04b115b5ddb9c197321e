@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Test that simulates the exact PySpark UDF scenario from the issue
+"""
+
+import pickle
+from faker import Faker
+
+
+# Simulate the OperatorConfig class mentioned in the issue
+class OperatorConfig:
+    def __init__(self, operator_type, params):
+        self.operator_type = operator_type
+        self.params = params
+
+
+def anon_suffix(func):
+    """Simulate the anon_suffix function from the issue"""
+    if callable(func):
+        def wrapper():
+            return func()
+        return wrapper
+    else:
+        return lambda: func
+
+
+def cap_num_generate(x):
+    """Simulate the cap_num_generate function from the issue"""
+    return str(x).upper()
+
+
+def test_exact_issue_scenario():
+    """Test the exact scenario described in the GitHub issue"""
+    print("Testing exact issue scenario...")
+    
+    # Step 1: Initialize fake as described in the issue
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    print(f"✓ Initialized Faker with locales: {fake.locales}")
+    
+    # Step 2: Initialize fake operators used inside microsoft presidio
+    fake_operators = {
+        "PERSON": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.name)()}),
+        "MY_NAME_IS": OperatorConfig("custom", {"lambda": lambda x: "name is " + anon_suffix(fake.name)()}),
+        "PHONE_NUMBER": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.phone_number)()}),
+        "EMAIL_ADDRESS": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.email)()}),
+        "LOCATION": OperatorConfig("replace", {"new_value": "USA"}),
+        "CAP_NUM_SEQ": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(cap_num_generate)(x)}),
+        "URL": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.url)()})
+    }
+    print("✓ Initialized fake operators")
+    
+    # Test that the operators work
+    person_func = fake_operators["PERSON"].params["lambda"]
+    person_result = person_func(None)
+    print(f"✓ PERSON operator works: {person_result}")
+    
+    email_func = fake_operators["EMAIL_ADDRESS"].params["lambda"]
+    email_result = email_func(None)
+    print(f"✓ EMAIL_ADDRESS operator works: {email_result}")
+    
+    # Step 3: Convert to UDF (simulated) - this is where the issue occurred
+    # The problem was that when Faker object is serialized for distribution
+    # to Spark workers, it caused RecursionError
+    
+    print("✓ Attempting to pickle the Faker object (simulating UDF serialization)...")
+    try:
+        # This is the critical test - this used to fail with RecursionError
+        pickled_fake = pickle.dumps(fake)
+        unpickled_fake = pickle.loads(pickled_fake)
+        print("✓ Pickle serialization/deserialization successful")
+        
+        # Test that the unpickled fake still works
+        new_name = unpickled_fake.name()
+        new_email = unpickled_fake.email()
+        print(f"✓ Unpickled Faker works: {new_name}, {new_email}")
+        
+        # Test that unique still works
+        unique_name = unpickled_fake.unique.name()
+        print(f"✓ Unpickled Faker.unique works: {unique_name}")
+        
+    except RecursionError as e:
+        print(f"✗ RecursionError still occurs: {e}")
+        return False
+    except Exception as e:
+        print(f"✗ Other error occurred: {e}")
+        return False
+    
+    # Test the operators with the unpickled fake
+    print("✓ Testing operators with unpickled Faker...")
+    # Re-create operators with unpickled fake to simulate real usage
+    unpickled_operators = {
+        "PERSON": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(unpickled_fake.name)()}),
+        "EMAIL_ADDRESS": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(unpickled_fake.email)()}),
+    }
+    
+    unpickled_person_func = unpickled_operators["PERSON"].params["lambda"]
+    unpickled_person_result = unpickled_person_func(None)
+    print(f"✓ Operators work with unpickled Faker: {unpickled_person_result}")
+    
+    print("🎉 Exact issue scenario test passed!")
+    return True
+
+
+def test_edge_cases():
+    """Test edge cases that might cause issues"""
+    print("\nTesting edge cases...")
+    
+    # Empty locales
+    fake_empty = Faker()
+    pickled_empty = pickle.dumps(fake_empty)
+    unpickled_empty = pickle.loads(pickled_empty)
+    print(f"✓ Empty locales work: {unpickled_empty.name()}")
+    
+    # Single locale
+    fake_single = Faker('fr_FR')
+    pickled_single = pickle.dumps(fake_single)
+    unpickled_single = pickle.loads(pickled_single)
+    print(f"✓ Single locale works: {unpickled_single.name()}")
+    
+    # OrderedDict locales
+    from collections import OrderedDict
+    locales_dict = OrderedDict([('en_US', 2), ('fr_FR', 1)])
+    fake_ordered = Faker(locales_dict)
+    pickled_ordered = pickle.dumps(fake_ordered)
+    unpickled_ordered = pickle.loads(pickled_ordered)
+    print(f"✓ OrderedDict locales work: {unpickled_ordered.name()}")
+    
+    print("✓ All edge cases passed")
+    return True
+
+
+if __name__ == "__main__":
+    print("Testing PySpark UDF scenario from GitHub issue...\n")
+    
+    success1 = test_exact_issue_scenario()
+    success2 = test_edge_cases()
+    
+    if success1 and success2:
+        print("\n🎊 ALL TESTS PASSED - Issue has been resolved!")
+    else:
+        print("\n❌ Some tests failed")

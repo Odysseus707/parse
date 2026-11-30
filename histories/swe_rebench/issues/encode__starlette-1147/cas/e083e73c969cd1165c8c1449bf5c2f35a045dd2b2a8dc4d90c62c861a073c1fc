@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+Simple test to verify session cookie path functionality.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+async def clear_session(request):
+    request.session.clear()
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    app.add_route("/clear_session", clear_session, methods=["POST"])
+    return app
+
+
+def test_basic_functionality():
+    """Test that basic session functionality still works"""
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app)
+    
+    # Set session
+    response = client.post("/update_session", json={"key": "value"})
+    assert response.status_code == 200
+    
+    # Read session
+    response = client.get("/view_session")
+    assert response.json() == {"session": {"key": "value"}}
+    print("✓ Basic session functionality works")
+
+
+def test_cookie_path_with_root_path():
+    """Test that cookie path respects root_path"""
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1")
+    
+    # Set session
+    response = client.post("/update_session", json={"key": "value"})
+    assert response.status_code == 200
+    
+    # Check cookie path
+    set_cookie = response.headers["set-cookie"]
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    assert path_match is not None
+    path = path_match.group(1)
+    assert path == "/api/v1", f"Expected '/api/v1', got '{path}'"
+    print("✓ Cookie path respects root_path")
+
+
+def test_cookie_clearing_path():
+    """Test that clearing cookies also respects root_path"""
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/admin")
+    
+    # Set session
+    response = client.post("/update_session", json={"key": "value"})
+    session_cookie = response.headers["set-cookie"]
+    
+    # Extract the session cookie properly
+    cookie_parts = session_cookie.split(";")
+    session_part = cookie_parts[0]  # "session=..."
+    cookie_name, cookie_value = session_part.split("=", 1)
+    
+    # Clear session with cookie
+    response = client.post("/clear_session", cookies={cookie_name: cookie_value})
+    assert response.status_code == 200
+    
+    # Check clearing cookie path
+    clear_cookie = response.headers["set-cookie"]
+    path_match = re.search(r"; path=([^;]+);", clear_cookie)
+    assert path_match is not None
+    path = path_match.group(1)
+    assert path == "/admin", f"Expected '/admin', got '{path}'"
+    print("✓ Cookie clearing respects root_path")
+
+
+if __name__ == "__main__":
+    test_basic_functionality()
+    test_cookie_path_with_root_path()
+    test_cookie_clearing_path()
+    print("All tests passed!")

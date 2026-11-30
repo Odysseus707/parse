@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+
+"""Specific test to verify the deadlock fix works as described in the issue"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_original_issue_fixed():
+    """Test that reproduces the exact scenario from the issue description"""
+    print("Testing original deadlock scenario from issue description...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    src = Subject()
+
+    results = []
+    def log_and_push_another_one(msg):
+        results.append(msg)
+        # This is the critical part - pushing back to the same subject
+        # from within the observer, which caused the deadlock
+        if len(results) < 5:  # Limit iterations to prevent infinite loop
+            src.on_next(msg + "0")
+
+    # Two delays as mentioned in the issue - this was the problematic combination
+    obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+    obs.subscribe(log_and_push_another_one)
+
+    # Schedule the initial item
+    loop.call_soon(src.on_next, "Message0")
+
+    # Set up timeout to prevent hanging
+    def stop_after_timeout():
+        time.sleep(3)  # Should be enough time to process several items
+        if loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+
+    timeout_thread = threading.Thread(target=stop_after_timeout, daemon=True)
+    timeout_thread.start()
+
+    try:
+        start_time = time.time()
+        loop.run_forever()
+        elapsed = time.time() - start_time
+        
+        print(f"✓ Test completed successfully in {elapsed:.2f} seconds")
+        print(f"  Processed {len(results)} items: {results}")
+        
+        # Verify we got multiple items (proof that the loop wasn't deadlocked)
+        assert len(results) >= 3, f"Expected at least 3 items, got {len(results)}"
+        assert results[0] == "Message0", f"First item should be 'Message0', got '{results[0]}'"
+        assert "Message00" in results, "Should contain 'Message00'"
+        
+        print("✓ All assertions passed - deadlock is fixed!")
+        return True
+        
+    except Exception as e:
+        print(f"✗ Test failed with exception: {e}")
+        return False
+    finally:
+        loop.close()
+        if timeout_thread.is_alive():
+            timeout_thread.join(timeout=0.1)
+
+def test_scheduler_still_threadsafe():
+    """Verify that the scheduler still works correctly from different threads"""
+    print("Testing that scheduler remains thread-safe...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    results = []
+    errors = []
+    
+    def action(_, state):
+        results.append(state)
+    
+    def schedule_from_thread():
+        try:
+            # These calls happen from a different thread
+            scheduler.schedule(action, "thread_immediate")
+            scheduler.schedule_relative(0.1, action, "thread_delayed")
+        except Exception as e:
+            errors.append(str(e))
+    
+    # Start scheduler loop in background
+    def run_loop():
+        loop.run_forever()
+    
+    loop_thread = threading.Thread(target=run_loop, daemon=True)
+    loop_thread.start()
+    
+    # Schedule from main thread and another thread
+    scheduler.schedule(action, "main_immediate")
+    scheduler.schedule_relative(0.05, action, "main_delayed")
+    
+    thread_scheduler = threading.Thread(target=schedule_from_thread)
+    thread_scheduler.start()
+    
+    # Let it run and then stop
+    time.sleep(1)
+    loop.call_soon_threadsafe(loop.stop)
+    
+    thread_scheduler.join(timeout=1)
+    loop_thread.join(timeout=1)
+    loop.close()
+    
+    print(f"✓ Thread safety test completed. Results: {sorted(results)}")
+    if errors:
+        print(f"  Errors encountered: {errors}")
+        return False
+    
+    expected_items = {"thread_immediate", "thread_delayed", "main_immediate", "main_delayed"}
+    actual_items = set(results)
+    
+    missing = expected_items - actual_items
+    if missing:
+        print(f"✗ Missing expected items: {missing}")
+        return False
+    
+    print("✓ All thread safety tests passed!")
+    return True
+
+if __name__ == "__main__":
+    print("Testing the specific deadlock fix...\n")
+    
+    test1_passed = test_original_issue_fixed()
+    print()
+    test2_passed = test_scheduler_still_threadsafe()
+    
+    print(f"\nResults:")
+    print(f"  Deadlock fix test: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"  Thread safety test: {'PASS' if test2_passed else 'FAIL'}")
+    
+    if test1_passed and test2_passed:
+        print("\n🎉 All tests passed! The deadlock issue has been successfully fixed.")
+        print("   - No more synchronous waiting on futures that can cause deadlocks")
+        print("   - Scheduler still maintains thread-safety for cross-thread scheduling")
+        print("   - Existing functionality remains intact")
+    else:
+        print("\n❌ Some tests failed. The fix needs more work.")

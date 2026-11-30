@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for Matrix v3 transaction ID fix.
+
+Tests multiple scenarios to ensure the fix works correctly.
+"""
+
+import sys
+from unittest.mock import patch, MagicMock
+import requests
+from apprise import Apprise
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def mock_response(url, *args, **kwargs):
+    """Mock Matrix API responses."""
+    if 'login' in url:
+        response = MagicMock()
+        response.status_code = 200
+        response.content = b'{"access_token": "mock_token", "user_id": "@user:localhost", "home_server": "localhost"}'
+        response.headers = {'content-type': 'application/json'}
+        return response
+    elif 'join' in url:
+        response = MagicMock()
+        response.status_code = 200
+        response.content = b'{"room_id": "!roomid:localhost"}'
+        response.headers = {'content-type': 'application/json'}
+        return response
+    elif 'send/m.room.message' in url:
+        response = MagicMock()
+        response.status_code = 200
+        response.content = b'{"event_id": "$event123:localhost"}'
+        response.headers = {'content-type': 'application/json'}
+        return response
+    else:
+        response = MagicMock()
+        response.status_code = 404
+        return response
+
+
+def track_requests(called_urls):
+    """Create a request tracker function."""
+    def tracker(method, url, *args, **kwargs):
+        called_urls.append((method, url))
+        return mock_response(url, *args, **kwargs)
+    return tracker
+
+
+def test_multiple_messages():
+    """Test sending multiple messages with same instance."""
+    print("=== Testing Multiple Messages ===")
+    
+    called_urls = []
+    tracker = track_requests(called_urls)
+    
+    with patch('requests.post', side_effect=lambda url, **kw: tracker('POST', url, **kw)), \
+         patch('requests.put', side_effect=lambda url, **kw: tracker('PUT', url, **kw)):
+        
+        # Create Matrix instance  
+        matrix_url = "matrix://user:pass@localhost:8008/#room:localhost?v=3"
+        apprise_obj = Apprise()
+        apprise_obj.add(matrix_url)
+        
+        # Send 5 messages
+        transaction_ids = []
+        for i in range(5):
+            called_urls.clear()
+            result = apprise_obj.notify(
+                body=f"Test message {i+1}",
+                title=f"Title {i+1}"
+            )
+            txn_urls = [url.split('/')[-1] for method, url in called_urls if 'send/m.room.message' in url and method == 'PUT']
+            if txn_urls:
+                transaction_ids.append(int(txn_urls[0]))
+                print(f"Message {i+1} transaction ID: {transaction_ids[-1]}")
+            else:
+                print(f"Message {i+1}: No transaction ID found")
+                
+        # Verify IDs are incrementing
+        expected_ids = [1, 2, 3, 4, 5]
+        if transaction_ids == expected_ids:
+            print("✅ Multiple messages: Transaction IDs incrementing correctly")
+            return True
+        else:
+            print(f"❌ Multiple messages: Expected {expected_ids}, got {transaction_ids}")
+            return False
+
+
+def test_different_instances():
+    """Test that different instances start from transaction ID 1."""
+    print("\n=== Testing Different Instances ===")
+    
+    results = []
+    
+    for instance_num in range(3):
+        called_urls = []
+        tracker = track_requests(called_urls)
+        
+        with patch('requests.post', side_effect=lambda url, **kw: tracker('POST', url, **kw)), \
+             patch('requests.put', side_effect=lambda url, **kw: tracker('PUT', url, **kw)):
+            
+            # Create fresh Matrix instance  
+            matrix_url = "matrix://user:pass@localhost:8008/#room:localhost?v=3"
+            apprise_obj = Apprise()
+            apprise_obj.add(matrix_url)
+            
+            # Send one message
+            called_urls.clear()
+            result = apprise_obj.notify(body=f"Test from instance {instance_num+1}")
+            txn_urls = [url.split('/')[-1] for method, url in called_urls if 'send/m.room.message' in url and method == 'PUT']
+            
+            if txn_urls:
+                txn_id = int(txn_urls[0])
+                results.append(txn_id)
+                print(f"Instance {instance_num+1} first message transaction ID: {txn_id}")
+            else:
+                results.append(None)
+                print(f"Instance {instance_num+1}: No transaction ID found")
+    
+    # Each fresh instance should start from 1
+    expected = [1, 1, 1]
+    if results == expected:
+        print("✅ Different instances: Each starts with transaction ID 1")
+        return True
+    else:
+        print(f"❌ Different instances: Expected {expected}, got {results}")
+        return False
+
+
+def test_v2_unaffected():
+    """Test that Matrix v2 is unaffected by the changes."""
+    print("\n=== Testing Matrix v2 Unaffected ===")
+    
+    called_urls = []
+    tracker = track_requests(called_urls)
+    
+    with patch('requests.post', side_effect=lambda url, **kw: tracker('POST', url, **kw)), \
+         patch('requests.put', side_effect=lambda url, **kw: tracker('PUT', url, **kw)):
+        
+        # Create Matrix v2 instance  
+        matrix_url = "matrix://user:pass@localhost:8008/#room:localhost?v=2"
+        apprise_obj = Apprise()
+        apprise_obj.add(matrix_url)
+        
+        # Send 3 messages
+        message_paths = []
+        for i in range(3):
+            called_urls.clear()
+            result = apprise_obj.notify(body=f"V2 test message {i+1}")
+            # For v2, URLs should NOT contain transaction IDs
+            v2_urls = [url for method, url in called_urls if 'send/m.room.message' in url and 'send/m.room.message/' not in url]
+            message_paths.extend(v2_urls)
+            print(f"V2 Message {i+1} URL pattern: {'correct' if v2_urls else 'incorrect'}")
+                
+        # Verify no transaction IDs in v2 URLs
+        has_transaction_ids = any('send/m.room.message/' in url and url.split('/')[-1].isdigit() 
+                                 for method, url in message_paths)
+        
+        if not has_transaction_ids:
+            print("✅ Matrix v2: No transaction IDs in URLs (as expected)")
+            return True
+        else:
+            print("❌ Matrix v2: Unexpected transaction IDs found")
+            return False
+
+
+def run_all_tests():
+    """Run all test scenarios."""
+    results = []
+    results.append(test_multiple_messages())
+    results.append(test_different_instances())
+    results.append(test_v2_unaffected())
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {passed}/{total} tests")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        return True
+    else:
+        print("💥 Some tests failed!")
+        return False
+
+
+if __name__ == "__main__":
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

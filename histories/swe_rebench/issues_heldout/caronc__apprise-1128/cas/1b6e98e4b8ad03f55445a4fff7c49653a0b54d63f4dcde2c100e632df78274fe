@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Verification script for Matrix v3 transaction ID fix.
+
+This script verifies that the transaction ID fix works correctly by ensuring
+each message sent uses a unique transaction ID.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_transaction_id_uniqueness():
+    """Test that transaction IDs are unique across multiple sends."""
+    
+    print("Testing Matrix v3 transaction ID uniqueness fix...")
+    
+    # Track the URLs that are called
+    called_paths = []
+    
+    # Mock successful responses
+    def create_mock_response(content=b'{"event_id": "$test_event_id"}'):
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.content = content
+        mock_response.headers = {'Content-Type': 'application/json'}
+        return mock_response
+    
+    def mock_put(url, *args, **kwargs):
+        # Extract just the path part for easier comparison
+        from urllib.parse import urlparse
+        path = urlparse(url).path
+        called_paths.append(path)
+        return create_mock_response()
+    
+    def mock_post(url, *args, **kwargs):
+        # Handle login/registration/join responses
+        from urllib.parse import urlparse
+        path = urlparse(url).path
+        
+        if any(x in path for x in ['login', 'register', 'join', 'joined_rooms', 'directory/room']):
+            resp_content = b'{"access_token": "test_token", "user_id": "@test:localhost", "home_server": "localhost", "device_id": "DEVICE123"}'
+            if 'joined_rooms' in path:
+                resp_content = b'{"joined_rooms": ["!room1:localhost"]}'
+            elif 'directory/room' in path:
+                resp_content = b'{"room_id": "!room1:localhost"}'
+            
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.content = resp_content
+            resp.headers = {'Content-Type': 'application/json'}
+            return resp
+            
+        path = urlparse(url).path
+        called_paths.append(path)
+        return create_mock_response()
+        
+    def mock_get(url, *args, **kwargs):
+        # Handle room queries
+        from urllib.parse import urlparse
+        path = urlparse(url).path
+        
+        resp_content = b'{"access_token": "test_token", "user_id": "@test:localhost", "home_server": "localhost", "device_id": "DEVICE123"}'
+        if 'joined_rooms' in path:
+            resp_content = b'{"joined_rooms": ["!room1:localhost"]}'
+        elif 'directory/room' in path:
+            resp_content = b'{"room_id": "!room1:localhost"}'
+        
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.content = resp_content
+        resp.headers = {'Content-Type': 'application/json'}
+        return resp
+
+    # Create Matrix notification instance
+    with patch('requests.put', side_effect=mock_put), \
+         patch('requests.post', side_effect=mock_post), \
+         patch('requests.get', side_effect=mock_get):
+        
+        # Create Matrix notifier with v3 version
+        obj = NotifyMatrix(
+            user='testuser',
+            password='testpass',
+            targets=['#testroom:localhost'],
+            version='3',  # Matrix v3
+            host='localhost',
+            port=80
+        )
+        
+        print(f"Matrix version: {obj.version}")
+        print(f"Initial transaction counter: {obj._txn_id_counter}")
+        
+        # Test multiple sends with the same instance
+        transaction_ids = []
+        
+        for i in range(5):
+            print(f"\n--- Sending message {i+1} ---")
+            
+            # Clear previous calls
+            called_paths.clear()
+            
+            # Send message
+            result = obj.send(body=f"Test message {i+1}")
+            print(f"Message {i+1} result: {result}")
+            
+            # Extract transaction IDs from called paths
+            txn_ids = extract_transaction_ids_from_paths(called_paths)
+            print(f"Transaction IDs used: {txn_ids}")
+            
+            transaction_ids.extend(txn_ids)
+        
+        # Analysis
+        print("\n--- Final Analysis ---")
+        print(f"All transaction IDs: {transaction_ids}")
+        
+        if len(transaction_ids) == 0:
+            print("❌ No transaction IDs found")
+            return False
+            
+        # Check uniqueness
+        unique_ids = set(transaction_ids)
+        if len(unique_ids) == len(transaction_ids):
+            print("✅ SUCCESS: All transaction IDs are unique!")
+            
+            # Check monotonic increase (should be increasing)
+            sorted_ids = sorted([int(x) for x in transaction_ids])
+            if sorted_ids == [int(x) for x in transaction_ids]:
+                print("✅ SUCCESS: Transaction IDs are monotonically increasing!")
+            else:
+                print("⚠️  WARNING: Transaction IDs are not in increasing order")
+                
+            return True
+        else:
+            print("❌ FAILURE: Duplicate transaction IDs found!")
+            duplicates = [x for x in transaction_ids if transaction_ids.count(x) > 1]
+            print(f"   Duplicates: {set(duplicates)}")
+            return False
+
+
+def extract_transaction_ids_from_paths(paths):
+    """Extract transaction IDs from Matrix send paths."""
+    txn_ids = []
+    for path in paths:
+        # Look for pattern: /send/m.room.message/{transaction_id}
+        if '/send/m.room.message/' in path:
+            parts = path.split('/send/m.room.message/')
+            if len(parts) > 1:
+                txn_id = parts[1].split('/')[0] if '/' in parts[1] else parts[1]
+                # Only collect numeric transaction IDs (ignore test mocks)
+                if txn_id.isdigit():
+                    txn_ids.append(txn_id)
+    return txn_ids
+
+
+if __name__ == "__main__":
+    success = test_transaction_id_uniqueness()
+    sys.exit(0 if success else 1)

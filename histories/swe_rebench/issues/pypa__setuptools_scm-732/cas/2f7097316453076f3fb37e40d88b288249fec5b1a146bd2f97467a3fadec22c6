@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the fallback parsing order.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import urllib.request
+import tarfile
+
+def download_and_extract_package(package_name, version):
+    """Download and extract a source package."""
+    url = f"https://files.pythonhosted.org/packages/source/{package_name[0]}/{package_name}/{package_name}-{version}.tar.gz"
+    print(f"Downloading {package_name}-{version} from {url}")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        tarball_path = temp_path / f"{package_name}-{version}.tar.gz"
+        
+        # Download the tarball
+        urllib.request.urlretrieve(url, tarball_path)
+        
+        # Extract to a new directory
+        extract_dir = temp_path / f"{package_name}-{version}-extracted"
+        extract_dir.mkdir()
+        
+        with tarfile.open(tarball_path, "r:gz") as tar:
+            tar.extractall(extract_dir)
+            
+        # Move the actual package directory to our target location
+        package_dir = extract_dir / f"{package_name}-{version}"
+        target_dir = Path.cwd() / f"{package_name}-{version}-source"
+        
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+            
+        shutil.move(str(package_dir), str(target_dir))
+        print(f"Extracted to {target_dir}")
+        return target_dir
+
+def debug_fallback_parsing():
+    """Debug the fallback parsing mechanism."""
+    
+    # Import necessary modules
+    from setuptools_scm.config import Configuration
+    from setuptools_scm.discover import iter_matching_entrypoints
+    from setuptools_scm._entrypoints import iter_entry_points
+    from setuptools_scm import _get_version
+    from setuptools_scm.utils import trace
+    
+    # Enable tracing
+    import os
+    os.environ['SETUPTOOLS_SCM_DEBUG'] = '1'
+    
+    # Download and set up the test package
+    source_dir = download_and_extract_package("setuptools_scm_git_archive", "1.2")
+    
+    try:
+        os.chdir(source_dir)
+        print(f"\nWorking in: {os.getcwd()}")
+        
+        # List all files
+        print("Files in directory:")
+        for f in sorted(Path('.').iterdir()):
+            if f.is_file():
+                print(f"  {f}")
+        
+        # Show what entrypoints match
+        print("\nMatching fallback entrypoints:")
+        config = Configuration(dist_name="setuptools_scm_git_archive")
+        entrypoint = "setuptools_scm.parse_scm_fallback"
+        
+        matching_eps = list(iter_matching_entrypoints('.', entrypoint, config))
+        for ep in matching_eps:
+            print(f"  {ep.name}: {ep.value} (from {ep.module_name})")
+            
+        # Show all fallback entrypoints
+        print("\nAll fallback entrypoints:")
+        for ep in iter_entry_points(entrypoint):
+            print(f"  {ep.name}: {ep.value} (from {ep.module_name})")
+            
+        # Test each parser individually
+        print("\nTesting individual parsers:")
+        
+        # Test PKG-INFO parser
+        try:
+            from setuptools_scm.hacks import parse_pkginfo
+            result = parse_pkginfo('.', config)
+            print(f"  PKG-INFO parser result: {result}")
+            if result:
+                print(f"    Version tag: {result.tag}")
+        except Exception as e:
+            print(f"  PKG-INFO parser error: {e}")
+            
+        # Test git archival parser
+        try:
+            from setuptools_scm.git import parse_archival
+            result = parse_archival('.', config)
+            print(f"  Git archival parser result: {result}")
+            if result:
+                print(f"    Version tag: {result.tag}")
+        except Exception as e:
+            print(f"  Git archival parser error: {e}")
+            
+        # Test setuptools_scm_git_archive parser (if available)
+        try:
+            import setuptools_scm_git_archive
+            print(f"  setuptools_scm_git_archive module found: {setuptools_scm_git_archive.__file__}")
+            from setuptools_scm_git_archive import parse
+            result = parse('.', config)
+            print(f"  setuptools_scm_git_archive parser result: {result}")
+            if result:
+                print(f"    Version tag: {result.tag}")
+        except ImportError:
+            print("  setuptools_scm_git_archive module not available")
+        except Exception as e:
+            print(f"  setuptools_scm_git_archive parser error: {e}")
+            
+        # Test overall version detection
+        print("\nOverall version detection:")
+        try:
+            version = _get_version(config)
+            print(f"  Final version: {version}")
+        except Exception as e:
+            print(f"  Overall detection error: {e}")
+            import traceback
+            traceback.print_exc()
+            
+    finally:
+        os.chdir('..')
+        shutil.rmtree(source_dir)
+
+if __name__ == "__main__":
+    debug_fallback_parsing()

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+
+"""
+Final validation that our fix resolves the original issue.
+"""
+
+import optuna
+import numpy as np
+from optuna._transform import _SearchSpaceTransform
+from optuna.distributions import IntUniformDistribution
+
+
+def test_exact_issue_example():
+    """Test the exact example from the issue description."""
+    print("Testing exact issue example...")
+    
+    # Recreate the exact distributions from the issue
+    search_space = {
+        'initial_learning_rate': optuna.distributions.LogUniformDistribution(high=0.001, low=1e-05),
+        'learning_rate_decay_factor': optuna.distributions.UniformDistribution(high=0.9999, low=0.8),
+        'base_filter_size_ln2': IntUniformDistribution(high=6, low=3, step=1),
+        'block_size': IntUniformDistribution(high=2, low=1, step=1),
+        'bottleneck_size': optuna.distributions.IntUniformDistribution(high=150, low=10, step=10),
+        'num_blocks': IntUniformDistribution(high=5, low=2, step=1),
+        'num_downsampling_steps': IntUniformDistribution(high=7, low=3, step=1),
+        'reg_scale_l1': optuna.distributions.LogUniformDistribution(high=0.1, low=0.0001),
+        'number_of_epochs': IntUniformDistribution(high=1000, low=500, step=100),
+        'weight_decay': optuna.distributions.LogUniformDistribution(high=0.001, low=1e-06)
+    }
+    
+    # Test the problematic values from the issue
+    trans = _SearchSpaceTransform(search_space)
+    
+    # The problematic values from the issue description
+    problematic_values = np.array([
+        -11.512925464970229,  # initial_learning_rate: 9.999999999999997e-06
+        0.9998999999999999,   # learning_rate_decay_factor: 0.9998999999999999
+        6.51,                 # base_filter_size_ln2: 7 (should be clipped to 6)
+        0.51,                 # block_size: 1 (OK)
+        15.51,                # bottleneck_size: 150 (OK - this is divisible by 10)
+        1.51,                 # num_blocks: 2 (OK)
+        2.51,                 # num_downsampling_steps: 3 (OK)
+        -9.210340371976182,   # reg_scale_l1: 0.00010000000000000009
+        500.51,               # number_of_epochs: 500 (OK - this rounds to 500)
+        -6.907755278982137    # weight_decay: 0.0009999999999999998
+    ])
+    
+    print("Testing problematic values from issue description:")
+    external_values = trans.untransform(problematic_values)
+    
+    # Validate each parameter
+    violations = []
+    for param_name, param_value in external_values.items():
+        dist = search_space[param_name]
+        internal_repr = dist.to_internal_repr(param_value)
+        is_contained = dist._contains(internal_repr)
+        
+        print(f"  {param_name}: {param_value} (bounds: [{dist.low}, {dist.high}], contained: {is_contained})")
+        
+        if not is_contained:
+            violations.append((param_name, param_value, f"[{dist.low}, {dist.high}]"))
+    
+    if violations:
+        print(f"\n❌ Found {len(violations)} boundary violations:")
+        for param_name, param_value, bounds in violations:
+            print(f"  {param_name}: {param_value} violates bounds {bounds}")
+        return False
+    else:
+        print("\n✅ All parameters are within bounds after fix!")
+        return True
+
+
+def test_cmaes_no_warnings():
+    """Test that CmaEsSampler no longer generates warnings for integer parameters."""
+    print("\nTesting CmaEsSampler with integer parameters...")
+    
+    def objective(trial):
+        # Use the same integer parameters that were problematic
+        base_filter_size_ln2 = trial.suggest_int("base_filter_size_ln2", 3, 6)
+        block_size = trial.suggest_int("block_size", 1, 2)
+        num_blocks = trial.suggest_int("num_blocks", 2, 5)
+        num_downsampling_steps = trial.suggest_int("num_downsampling_steps", 3, 7)
+        number_of_epochs = trial.suggest_int("number_of_epochs", 500, 1000, step=100)
+        return base_filter_size_ln2 + block_size + num_blocks + num_downsampling_steps + number_of_epochs
+    
+    # Capture stderr to check for warnings
+    import sys
+    from io import StringIO
+    
+    old_stderr = sys.stderr
+    sys.stderr = captured_stderr = StringIO()
+    
+    try:
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        study = optuna.create_study(sampler=optuna.samplers.CmaEsSampler(seed=42))
+        study.optimize(objective, n_trials=50)
+        
+        stderr_output = captured_stderr.getvalue()
+        independent_warnings = stderr_output.count("sampled independently")
+        integer_warnings = sum(1 for line in stderr_output.split('\n') 
+                             if "sampled independently" in line and 
+                             any(p in line for p in ["base_filter_size_ln2", "block_size", "num_blocks", 
+                                                   "num_downsampling_steps", "number_of_epochs"]))
+        
+        print(f"CMA-ES trials completed: {len(study.trials)}")
+        print(f"Independent sampling warnings: {independent_warnings}")
+        print(f"Integer parameter warnings: {integer_warnings}")
+        
+        if integer_warnings == 0:
+            print("✅ No integer boundary warnings from CmaEsSampler!")
+            return True
+        else:
+            print("❌ Still getting integer boundary warnings.")
+            return False
+            
+    finally:
+        sys.stderr = old_stderr
+
+
+if __name__ == "__main__":
+    print("Final validation of the fix for CmaEsSampler boundary violations\n")
+    
+    success1 = test_exact_issue_example()
+    success2 = test_cmaes_no_warnings()
+    
+    if success1 and success2:
+        print("\n🎉 SUCCESS: All validations passed! The issue has been resolved.")
+    else:
+        print("\n❌ FAILURE: Some validations failed.")

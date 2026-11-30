@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+
+"""
+Check that our fix specifically addresses the integer boundary violations 
+that were causing the frequent warnings in the original issue.
+"""
+
+import numpy as np
+from optuna._transform import _SearchSpaceTransform
+from optuna.distributions import IntUniformDistribution
+
+
+def test_integer_clipping():
+    """Test that integer distributions are properly clipped."""
+    print("Testing integer parameter clipping fix...")
+    
+    # Test the exact integer parameters from the issue
+    integer_distributions = {
+        'base_filter_size_ln2': IntUniformDistribution(high=6, low=3, step=1),
+        'block_size': IntUniformDistribution(high=2, low=1, step=1),
+        'bottleneck_size': IntUniformDistribution(high=150, low=10, step=10),
+        'num_blocks': IntUniformDistribution(high=5, low=2, step=1),
+        'num_downsampling_steps': IntUniformDistribution(high=7, low=3, step=1),
+        'number_of_epochs': IntUniformDistribution(high=1000, low=500, step=100),
+    }
+    
+    trans = _SearchSpaceTransform(integer_distributions)
+    
+    # Test values that would previously cause boundary violations
+    test_cases = [
+        # (input_values, expected_clipped_values)
+        ([2.49, 0.49, 9.49, 1.49, 2.49, 499.49], [3, 1, 10, 2, 3, 500]),  # Below bounds
+        ([6.51, 2.51, 15.51, 5.51, 7.51, 1000.51], [6, 2, 20, 5, 7, 1000]),  # Above bounds
+        ([4.49, 1.51, 8.49, 3.49, 5.49, 750.49], [4, 2, 80, 3, 5, 700]),   # Within bounds
+    ]
+    
+    all_passed = True
+    
+    for i, (input_vals, expected_vals) in enumerate(test_cases):
+        print(f"\nTest case {i+1}:")
+        params_array = np.array(input_vals)
+        external_values = trans.untransform(params_array)
+        
+        for j, (param_name, expected_val) in enumerate(zip(integer_distributions.keys(), expected_vals)):
+            actual_val = external_values[param_name]
+            dist = integer_distributions[param_name]
+            
+            # Check if value is within bounds
+            internal_repr = dist.to_internal_repr(actual_val)
+            is_contained = dist._contains(internal_repr)
+            
+            status = "✅" if (actual_val == expected_val and is_contained) else "❌"
+            print(f"  {status} {param_name}: input={input_vals[j]:.2f} -> output={actual_val} (expected={expected_val}, contained={is_contained})")
+            
+            if actual_val != expected_val or not is_contained:
+                all_passed = False
+    
+    return all_passed
+
+
+def test_problematic_case_from_issue():
+    """Test the specific case mentioned in the issue."""
+    print("\nTesting the specific problematic case from the issue...")
+    
+    # The exact case: base_filter_size_ln2 with value 6.51 should become 6, not 7
+    dist = IntUniformDistribution(high=6, low=3, step=1)
+    search_space = {'base_filter_size_ln2': dist}
+    
+    trans = _SearchSpaceTransform(search_space)
+    
+    # Value 6.51 would previously round to 7, violating bounds [3,6]
+    params_array = np.array([6.51])
+    external_values = trans.untransform(params_array)
+    
+    actual_value = external_values['base_filter_size_ln2']
+    expected_value = 6  # Should be clipped to upper bound
+    
+    internal_repr = dist.to_internal_repr(actual_value)
+    is_contained = dist._contains(internal_repr)
+    
+    print(f"Input: 6.51 -> Output: {actual_value} (expected: {expected_value}, contained: {is_contained})")
+    
+    if actual_value == expected_value and is_contained:
+        print("✅ Integer clipping is working correctly!")
+        return True
+    else:
+        print("❌ Integer clipping is not working!")
+        return False
+
+
+if __name__ == "__main__":
+    print("Checking integer boundary fix for CmaEsSampler issue\n")
+    
+    success1 = test_integer_clipping()
+    success2 = test_problematic_case_from_issue()
+    
+    if success1 and success2:
+        print("\n🎉 SUCCESS: Integer boundary fix is working perfectly!")
+        print("The original issue with frequent warnings for integer parameters should now be resolved.")
+    else:
+        print("\n❌ FAILURE: Integer boundary fix has issues.")

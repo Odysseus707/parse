@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Verify that the fix works correctly.
+"""
+
+from unittest import mock
+from twisted.internet.testing import StringTransport
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet import defer
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from treq.content import collect
+
+
+class FailingCollector:
+    """A collector that throws an exception after receiving some data."""
+    def __init__(self, fail_after_chunks=1):
+        self.chunks_received = 0
+        self.fail_after_chunks = fail_after_chunks
+    
+    def __call__(self, data):
+        self.chunks_received += 1
+        print(f"Collector received chunk {self.chunks_received}: {data}")
+        if self.chunks_received >= self.fail_after_chunks:
+            raise ValueError("Intentional failure in collector")
+
+
+def test_collect_with_proper_transport():
+    """Test collect() with failing collector using proper transport setup."""
+    print("Testing collect() with failing collector and proper transport...")
+    
+    # Mock response object
+    response = mock.Mock()
+    response.length = 100  # Non-zero length to trigger body collection
+    
+    protocol = None
+    transport = None
+    
+    def deliverBody(proto):
+        nonlocal protocol, transport
+        protocol = proto
+        # Create proper transport like Twisted would
+        transport = StringTransport()
+        proto.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    
+    # Create a failing collector that fails on the second chunk
+    failing_collector = FailingCollector(fail_after_chunks=2)
+    
+    # Call collect
+    d = collect(response, failing_collector)
+    
+    print("Sending data chunks...")
+    
+    # Send first chunk - should work
+    protocol.dataReceived(b'chunk1')
+    print("Sent chunk1 successfully")
+    print(f"Transport disconnected after chunk1: {transport.disconnecting}")
+    
+    # Send second chunk - should trigger exception and close transport
+    protocol.dataReceived(b'chunk2')
+    print("Sent chunk2 - should have triggered exception")
+    print(f"Transport disconnected after chunk2: {transport.disconnecting}")
+    print(f"Deferred called: {d.called}")
+    
+    # Send third chunk - should be ignored (transport closed)
+    protocol.dataReceived(b'chunk3')
+    print("Sent chunk3 - should be ignored since transport is closed")
+    print(f"Transport disconnected after chunk3: {transport.disconnecting}")
+    
+    # Check results
+    if d.called:
+        result = d.result
+        if isinstance(result, Failure):
+            print(f"Deferred failed as expected: {result.getErrorMessage()}")
+            if transport.disconnecting:
+                print("✅ SUCCESS: Transport was closed when collector failed")
+                return True
+            else:
+                print("❌ FAILURE: Transport was not closed when collector failed")
+                return False
+        else:
+            print(f"Unexpected success result: {result}")
+            return False
+    else:
+        print("❌ FAILURE: Deferred was not called")
+        return False
+
+
+def test_normal_collect_still_works():
+    """Ensure normal collect behavior is not broken."""
+    print("\nTesting that normal collect() still works...")
+    
+    # Mock response object
+    response = mock.Mock()
+    response.length = 100
+    
+    protocol = None
+    transport = None
+    
+    def deliverBody(proto):
+        nonlocal protocol, transport
+        protocol = proto
+        transport = StringTransport()
+        proto.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    
+    # Normal collector
+    data = []
+    d = collect(response, data.append)
+    
+    print("Sending data chunks...")
+    protocol.dataReceived(b'chunk1')
+    protocol.dataReceived(b'chunk2')
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    print(f"Collected data: {data}")
+    print(f"Deferred called: {d.called}")
+    print(f"Transport disconnected: {transport.disconnecting}")
+    
+    if d.called and d.result is None and data == [b'chunk1', b'chunk2']:
+        print("✅ SUCCESS: Normal collect still works")
+        return True
+    else:
+        print("❌ FAILURE: Normal collect is broken")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("VERIFYING TREQ COLLECT FIX")
+    print("=" * 60)
+    
+    # Test normal behavior
+    normal_ok = test_normal_collect_still_works()
+    
+    print("\n" + "=" * 60)
+    
+    # Test fix
+    fix_ok = test_collect_with_proper_transport()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Normal collect works: {'✅' if normal_ok else '❌'}")
+    print(f"Fix works correctly: {'✅' if fix_ok else '❌'}")
+    
+    if normal_ok and fix_ok:
+        print("🎉 ALL TESTS PASSED!")
+    else:
+        print("💥 SOME TESTS FAILED!")
+    
+    print("=" * 60)

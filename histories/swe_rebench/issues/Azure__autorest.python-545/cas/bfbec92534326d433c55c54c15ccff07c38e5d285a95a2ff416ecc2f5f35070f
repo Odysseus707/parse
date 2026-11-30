@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+
+"""
+Test to reproduce the actual issue with signature generation.
+The issue is that required parameters with default values are getting defaults in signatures,
+which violates Python syntax.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_actual_issue():
+    """Test the actual issue: required parameter with default getting a default in signature."""
+    
+    print("=== Testing the actual issue ===")
+    
+    # This simulates the swagger scenario from the issue:
+    # A required parameter with a default value (like 'filter' parameter)
+    filter_param = get_parameter(
+        name="filter",
+        required=True,
+        default_value="SomeDefaultFilter"
+    )
+    
+    # A required parameter without a default value (like 'apply' parameter) 
+    apply_param = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    # Order as they might appear in swagger
+    parameter_list = [filter_param, apply_param]
+    
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Input parameters:")
+    for i, param in enumerate(parameter_list):
+        default_info = f"default='{param.client_default_value}'" if param.client_default_value else "no default"
+        print(f"  {i+1}. {param.serialized_name}: required={param.required}, {default_info}")
+    
+    print("\nMethod parameter order (after sorting):")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        default_info = f"default='{param.client_default_value}'" if param.client_default_value else "no default"
+        print(f"  {i+1}. {param.serialized_name}: required={param.required}, {default_info}")
+    
+    print("\nGenerated signatures:")
+    print("Sync signatures:")
+    sync_sigs = param_list_obj.sync_method_signature
+    for sig in sync_sigs:
+        print(f"  {sig}")
+    
+    print("Async signatures:")
+    async_sigs = param_list_obj.async_method_signature
+    for sig in async_sigs:
+        print(f"  {sig}")
+    
+    # The REAL issue: Does any required parameter have a default in its signature?
+    print("\nAnalyzing signature correctness:")
+    issue_found = False
+    
+    for param in method_params:
+        # Get the actual default value logic
+        default_value, default_decl, type_annot = param._default_value()
+        would_have_default = (default_value is not None or not param.required)
+        
+        print(f"  {param.serialized_name}: required={param.required}, actual_default={default_value}, would_have_default={would_have_default}")
+        
+        # THE ISSUE: If a parameter is required but would_have_default, that's wrong!
+        if param.required and would_have_default:
+            print(f"    ❌ ISSUE: Required parameter '{param.serialized_name}' gets a default value in signature!")
+            print(f"       This generates invalid syntax like: def func({param.serialized_name}={default_decl}):")
+            issue_found = True
+        
+    # Also check the ordering issue
+    signature_has_defaults = []
+    for param in method_params:
+        default_value, _, _ = param._default_value()
+        has_default = (default_value is not None or not param.required)
+        signature_has_defaults.append(has_default)
+    
+    print(f"\nSignature default pattern: {signature_has_defaults}")
+    
+    # Check for ordering violation: [True, False] pattern means default followed by no-default
+    for i in range(len(signature_has_defaults) - 1):
+        if signature_has_defaults[i] and not signature_has_defaults[i + 1]:
+            print(f"❌ ORDERING ISSUE: Position {i} has default but {i+1} doesn't - invalid Python!")
+            issue_found = True
+    
+    if not issue_found:
+        print("✅ No issues found")
+    
+    return not issue_found
+
+
+def test_edge_case():
+    """Test edge case with optional parameter."""
+    
+    print("\n\n=== Testing edge case with optional parameter ===")
+    
+    # Required with default
+    filter_param = get_parameter(
+        name="filter",
+        required=True,
+        default_value="SomeDefaultFilter"
+    )
+    
+    # Optional without explicit default (but optional parameters implicitly have None default)
+    optional_param = get_parameter(
+        name="top",
+        required=False
+    )
+    
+    parameter_list = [filter_param, optional_param]
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Input parameters:")
+    for i, param in enumerate(parameter_list):
+        req_status = "required" if param.required else "optional"
+        default_info = f"default='{param.client_default_value}'" if param.client_default_value else "no explicit default"
+        print(f"  {i+1}. {param.serialized_name}: {req_status}, {default_info}")
+    
+    print("\nMethod parameter order:")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        req_status = "required" if param.required else "optional"
+        default_info = f"default='{param.client_default_value}'" if param.client_default_value else "no explicit default"
+        print(f"  {i+1}. {param.serialized_name}: {req_status}, {default_info}")
+    
+    print("\nGenerated signatures:")
+    sync_sigs = param_list_obj.sync_method_signature
+    for sig in sync_sigs:
+        print(f"  {sig}")
+        
+    # Check for the core issue
+    for param in method_params:
+        default_value, default_decl, _ = param._default_value()
+        would_have_default = (default_value is not None or not param.required)
+        
+        if param.required and would_have_default:
+            print(f"❌ ISSUE: Required parameter '{param.serialized_name}' gets a default!")
+            return False
+            
+    print("✅ Edge case handled correctly")
+    return True
+
+
+if __name__ == "__main__":
+    print("Testing the actual parameter signature issue...")
+    
+    result1 = test_actual_issue()
+    result2 = test_edge_case()
+    
+    print(f"\n=== Final Results ===")
+    print(f"Main test: {'PASS' if result1 else 'FAIL'}")
+    print(f"Edge case: {'PASS' if result2 else 'FAIL'}")
+    
+    if result1 and result2:
+        print("✅ All tests passed - no issues found")
+        sys.exit(0)
+    else:
+        print("❌ Issues found!")
+        sys.exit(1)

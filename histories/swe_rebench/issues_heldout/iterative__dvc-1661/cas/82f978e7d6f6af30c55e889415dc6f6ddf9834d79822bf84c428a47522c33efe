@@ -1,0 +1,239 @@
+edit r1/test_reproduce_issue.py
+- #!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue for directories.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.repo import Repo as DvcRepo
+from dvc.main import main
+
+
+def test_directory_md5_recomputation():
+    """Test that demonstrates the MD5 recomputation issue."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(test_dir)
+        
+        # Initialize git repo (required for DVC)
+        os.system("git init")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        
+        # Initialize DVC repo
+        main(["init"])
+        
+        # Create a directory with many files to trigger the "large directory" message
+        data_dir = "large_dataset"
+        os.makedirs(data_dir)
+        
+        # Create multiple files in the directory
+        for i in range(50):  # LARGE_DIR_SIZE is 100, so this won't trigger it, but let's make it 100 to be sure
+            with open(os.path.join(data_dir, f"file_{i}.txt"), "w") as f:
+                f.write(f"Content of file {i}\n" * 10)  # Make files big enough
+        
+        # Add the directory to DVC
+        print("Adding directory to DVC...")
+        main(["add", data_dir])
+        
+        # Commit to git
+        os.system("git add .")
+        os.system("git commit -m 'Add DVC files'")
+        
+        # Run status the first time - this should compute MD5
+        print("\n--- First status run ---")
+        main(["status"])
+        
+        # Run status again - this should NOT recompute MD5 if working correctly
+        print("\n--- Second status run ---")
+        main(["status"])
+        
+        # Simulate a scenario that might trigger cache metadata change
+        # by touching the cache directory (simulating what might happen on reboot)
+        dvc_repo = DvcRepo(".")
+        cache_dir = dvc_repo.cache.local.cache_dir
+        print(f"Cache directory: {cache_dir}")
+        
+        # Touch a file in cache to simulate change
+        if os.path.exists(cache_dir):
+            test_cache_file = os.path.join(cache_dir, "test_touch")
+            with open(test_cache_file, "w") as f:
+                f.write("test")
+            
+        # Run status again - this currently triggers recomputation but shouldn't
+        print("\n--- Third status run (after cache change) ---")
+        main(["status"])
+        
+        # Clean up test file
+        if os.path.exists(test_cache_file):
+            os.remove(test_cache_file)
+            
+        # Run status again - should not recompute
+        print("\n--- Fourth status run ---")
+        main(["status"])
+        
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir)
++ #!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue for directories.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.repo import Repo as DvcRepo
+from dvc.main import main
+import logging
+
+# Enable debug logging to see the MD5 computation messages
+logging.basicConfig(level=logging.DEBUG)
+
+
+def test_directory_md5_recomputation():
+    """Test that demonstrates the MD5 recomputation issue."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(test_dir)
+        
+        # Initialize git repo (required for DVC)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        
+        # Initialize DVC repo
+        main(["init"])
+        
+        # Create a directory with many files to trigger the "large directory" message
+        data_dir = "large_dataset"
+        os.makedirs(data_dir)
+        
+        # Create enough files to trigger LARGE_DIR_SIZE (which is 100)
+        print("Creating large directory with 150 files...")
+        for i in range(150):
+            with open(os.path.join(data_dir, f"file_{i:03d}.txt"), "w") as f:
+                f.write(f"Content of file {i}\n" * 5)  # Make files with some content
+        
+        # Add the directory to DVC - this will trigger MD5 computation
+        print("Adding directory to DVC...")
+        main(["add", data_dir])
+        
+        # Commit to git
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add DVC files' >/dev/null 2>&1")
+        
+        # Run status the first time - should be up to date
+        print("\n--- First status run ---")
+        main(["status"])
+        
+        # Run status again - this should NOT recompute MD5 if working correctly
+        print("\n--- Second status run ---")
+        main(["status"])
+        
+        # The issue occurs when _cache_metadata_changed() returns True
+        # Let's examine what happens in the changed_cache method
+        
+        # Load the DVC repo to examine internal state
+        dvc_repo = DvcRepo(".")
+        local_remote = dvc_repo.cache.local
+        
+        # Find the directory MD5 from the .dvc file
+        import yaml
+        with open("large_dataset.dvc", "r") as f:
+            dvc_data = yaml.safe_load(f)
+        
+        dir_md5 = dvc_data["outs"][0]["md5"]
+        print(f"Directory MD5: {dir_md5}")
+        
+        # Check if cache thinks it has changed
+        cache_changed = local_remote.changed_cache(dir_md5)
+        print(f"Does cache think it changed? {cache_changed}")
+        
+        # Check individual components
+        dir_cache_file = local_remote.get(dir_md5)
+        file_changed = local_remote.changed_cache_file(dir_md5)
+        print(f"Directory cache file changed? {file_changed}")
+        
+        cache_meta_changed = local_remote._cache_metadata_changed()
+        print(f"Cache metadata changed? {cache_meta_changed}")
+        
+        # Run status again to see if it recomputes
+        print("\n--- Third status run ---")
+        main(["status"])
+        
+    finally:
+        os.chdir(original_cwd)
+        # Commenting out cleanup for debugging
+        # shutil.rmtree(test_dir)
+
+
+def test_minimal_reproduction():
+    """Minimal test to show the core issue."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix="dvc_min_test_")
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(test_dir)
+        
+        # Setup
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        main(["init"])
+        
+        # Create directory with files
+        os.makedirs("test_dir")
+        for i in range(5):
+            with open(os.path.join("test_dir", f"file_{i}.txt"), "w") as f:
+                f.write("content")
+                
+        main(["add", "test_dir"])
+        
+        # Load DVC repo
+        dvc_repo = DvcRepo(".")
+        local_remote = dvc_repo.cache.local
+        
+        # Get the directory MD5
+        import yaml
+        with open("test_dir.dvc", "r") as f:
+            dvc_data = yaml.safe_load(f)
+        dir_md5 = dvc_data["outs"][0]["md5"]
+        
+        print(f"Testing directory MD5: {dir_md5}")
+        
+        # Check cache metadata changed
+        meta_changed = local_remote._cache_metadata_changed()
+        print(f"Cache metadata changed initially: {meta_changed}")
+        
+        # Add a file to cache to simulate change
+        cache_dir = local_remote.cache_dir
+        test_file = os.path.join(cache_dir, "temp_test_file")
+        with open(test_file, "w") as f:
+            f.write("test")
+            
+        # Check again
+        meta_changed_after = local_remote._cache_metadata_changed()
+        print(f"Cache metadata changed after cache touch: {meta_changed_after}")
+        
+        # This demonstrates the issue - touching the cache directory
+        # makes _cache_metadata_changed() return True, which causes
+        # unnecessary directory cache reloading
+        
+        os.remove(test_file)
+        
+    finally:
+        os.chdir(original_cwd)

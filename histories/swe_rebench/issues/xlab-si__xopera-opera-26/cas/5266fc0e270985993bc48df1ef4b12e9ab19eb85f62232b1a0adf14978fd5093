@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+
+# Add the source to the path
+sys.path.insert(0, '/workspace/xlab-si__xopera-opera__0.5/src')
+
+def test_empty_csar_path():
+    """Test path resolution with empty csar_path (main file)"""
+    
+    # Create a temporary directory structure
+    test_dir = Path(tempfile.mkdtemp(prefix="empty_csar_path_"))
+    print(f"Testing in directory: {test_dir}")
+    
+    try:
+        # Create script file in the same directory
+        (test_dir / "script.sh").write_text("#!/bin/bash\necho 'Hello'")
+        
+        # Create main TOSCA file that references the script
+        (test_dir / "service.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  Test.Node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: script.sh
+""")
+
+        print("Created test structure:")
+        print(f"  {test_dir}/service.yaml")
+        print(f"  {test_dir}/script.sh")
+        
+        from opera.parser import tosca
+        from opera.error import ParseError
+        from opera.parser.tosca.path import Path as TOSCAPath
+        from opera.parser.tosca.v_1_3.service_template import ServiceTemplate
+        
+        print("\nTesting with detailed tracing...")
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        try:
+            # Let's trace both prefix_path and resolve_path
+            original_prefix_path = TOSCAPath.prefix_path
+            original_resolve_path = TOSCAPath.resolve_path
+            
+            path_operations = []
+            
+            def traced_prefix_path(self, parent_path):
+                old_data = str(self.data)
+                result = original_prefix_path(self, parent_path)
+                new_data = str(self.data)
+                path_operations.append(('prefix', old_data, str(parent_path), new_data))
+                print(f"PREFIX_PATH: '{old_data}' + '{parent_path}' -> '{new_data}'")
+                return result
+                
+            def traced_resolve_path(self, base_path):
+                old_data = str(self.data)
+                path_operations.append(('resolve', old_data, str(base_path)))
+                print(f"RESOLVE_PATH: '{old_data}' against base '{base_path}'")
+                abs_path = base_path / self.data
+                print(f"  Would check: {abs_path} (exists: {abs_path.exists()})")
+                return original_resolve_path(self, base_path)
+            
+            TOSCAPath.prefix_path = traced_prefix_path
+            TOSCAPath.resolve_path = traced_resolve_path
+            
+            # Also trace the ServiceTemplate.parse to see csar_path
+            original_parse = ServiceTemplate.parse
+            def traced_service_parse(cls, yaml_node, base_path, csar_path):
+                print(f"SERVICE_TEMPLATE_PARSE: base_path='{base_path}', csar_path='{csar_path}'")
+                return original_parse(cls, yaml_node, base_path, csar_path)
+            ServiceTemplate.parse = classmethod(traced_service_parse)
+            
+            try:
+                # Parse the service
+                print("\n=== Starting parse ===")
+                ast = tosca.load(Path('.'), PurePath('service.yaml'))
+                print("✓ Parsing successful")
+                print(f"\nPath operations recorded: {path_operations}")
+                
+            finally:
+                # Restore original methods
+                TOSCAPath.prefix_path = original_prefix_path
+                TOSCAPath.resolve_path = original_resolve_path
+                ServiceTemplate.parse = original_parse
+                
+        except Exception as e:
+            print(f"✗ Error: {e}")
+            import traceback
+            traceback.print_exc()
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        # Clean up
+        shutil.rmtree(test_dir)
+
+if __name__ == "__main__":
+    test_empty_csar_path()

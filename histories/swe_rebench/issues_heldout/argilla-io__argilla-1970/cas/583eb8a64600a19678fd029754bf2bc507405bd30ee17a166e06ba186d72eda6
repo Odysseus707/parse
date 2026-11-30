@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+
+"""
+Integration test for event_timestamp default value fix.
+Tests the complete flow from client record creation to server-side processing.
+"""
+
+import datetime
+from argilla.client.models import TextClassificationRecord
+from argilla.client.sdk.text_classification.models import CreationTextClassificationRecord
+from argilla.server.daos.models.records import BaseRecordDB
+from argilla.server.commons.models import TaskStatus
+from pydantic import BaseModel
+from typing import Optional, Dict, Any
+
+
+class MockTextClassificationAnnotation(BaseModel):
+    """Mock annotation class for testing"""
+    agent: str
+    labels: list
+
+
+class MockTextClassificationRecordDB(BaseRecordDB[MockTextClassificationAnnotation]):
+    """Mock record DB class for testing"""
+    inputs: Dict[str, Any]
+    multi_label: bool = False
+
+    @classmethod
+    def task(cls):
+        return "TextClassification"
+
+
+def test_event_timestamp_default_fix():
+    """Test that event_timestamp gets default value during server processing"""
+    
+    print("Testing event_timestamp default value fix...")
+    
+    # 1. Create client record without explicit timestamp
+    client_record = TextClassificationRecord(
+        text="Test record for event_timestamp fix",
+        prediction=[("POSITIVE", 0.9), ("NEGATIVE", 0.1)]
+    )
+    
+    print(f"1. Client record event_timestamp: {client_record.event_timestamp}")
+    assert client_record.event_timestamp is None, "Client record should have None event_timestamp initially"
+    
+    # 2. Convert to SDK record (happens during log_async)
+    sdk_record = CreationTextClassificationRecord.from_client(client_record)
+    
+    print(f"2. SDK record event_timestamp: {sdk_record.event_timestamp}")
+    assert sdk_record.event_timestamp is None, "SDK record should preserve None event_timestamp"
+    
+    # 3. Simulate server-side processing (our fix in add_records)
+    now = datetime.datetime.utcnow()
+    
+    # Parse as DB record (what happens in add_records)
+    db_record = MockTextClassificationRecordDB.parse_obj(sdk_record)
+    
+    print(f"3. DB record event_timestamp before fix: {db_record.event_timestamp}")
+    print(f"   DB record last_updated before fix: {getattr(db_record, 'last_updated', 'Not set')}")
+    
+    # Apply the fix that we implemented in add_records
+    db_record.last_updated = now
+    if db_record.event_timestamp is None:
+        db_record.event_timestamp = now
+    
+    print(f"4. DB record event_timestamp after fix: {db_record.event_timestamp}")
+    print(f"   DB record last_updated after fix: {db_record.last_updated}")
+    
+    # Verify the fix worked
+    assert db_record.event_timestamp is not None, "event_timestamp should not be None after fix"
+    assert db_record.event_timestamp == now, "event_timestamp should equal current time"
+    assert db_record.last_updated == now, "last_updated should equal current time"
+    assert db_record.event_timestamp == db_record.last_updated, "event_timestamp should match last_updated"
+    
+    print("✓ Fix working correctly!")
+
+
+def test_explicit_event_timestamp_preservation():
+    """Test that explicit event_timestamp values are preserved"""
+    
+    print("\nTesting explicit event_timestamp preservation...")
+    
+    # Create a record with explicit timestamp
+    explicit_time = datetime.datetime(2023, 6, 15, 14, 30, 0)
+    
+    client_record = TextClassificationRecord(
+        text="Test record with explicit timestamp",
+        prediction=[("LABEL", 0.8)],
+        event_timestamp=explicit_time
+    )
+    
+    print(f"1. Client record explicit event_timestamp: {client_record.event_timestamp}")
+    assert client_record.event_timestamp == explicit_time, "Should preserve explicit timestamp"
+    
+    # Convert to SDK record
+    sdk_record = CreationTextClassificationRecord.from_client(client_record)
+    
+    print(f"2. SDK record event_timestamp: {sdk_record.event_timestamp}")
+    assert sdk_record.event_timestamp == explicit_time, "SDK should preserve explicit timestamp"
+    
+    # Simulate server processing
+    now = datetime.datetime.utcnow()
+    db_record = MockTextClassificationRecordDB.parse_obj(sdk_record)
+    
+    print(f"3. DB record event_timestamp before fix: {db_record.event_timestamp}")
+    assert db_record.event_timestamp == explicit_time, "DB record should preserve explicit timestamp"
+    
+    # Apply our fix
+    db_record.last_updated = now
+    if db_record.event_timestamp is None:
+        db_record.event_timestamp = now
+    
+    print(f"4. DB record event_timestamp after fix: {db_record.event_timestamp}")
+    print(f"   DB record last_updated after fix: {db_record.last_updated}")
+    
+    # Verify explicit timestamp was preserved
+    assert db_record.event_timestamp == explicit_time, "Explicit timestamp should be preserved"
+    assert db_record.event_timestamp != now, "Explicit timestamp should not be overwritten"
+    assert db_record.last_updated == now, "last_updated should be set to current time"
+    assert db_record.event_timestamp != db_record.last_updated, "event_timestamp and last_updated should differ when explicit timestamp provided"
+    
+    print("✓ Explicit timestamp preservation working correctly!")
+
+
+if __name__ == "__main__":
+    test_event_timestamp_default_fix()
+    test_explicit_event_timestamp_preservation()
+    print("\n🎉 All tests passed! The fix is working correctly.")

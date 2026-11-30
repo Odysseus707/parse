@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""
+Test that focuses only on the parsing phase to verify the fix for the reported issue.
+"""
+
+import tempfile
+import pathlib
+import os
+from opera.parser import tosca
+from pathlib import Path, PurePath
+
+
+def test_parsing_with_full_paths():
+    """Test that parsing works correctly with full paths to templates."""
+    
+    print("=== Testing Parsing with Full Paths (Issue Fix Verification) ===")
+    
+    # Create test CSAR with nested structure like nginx example
+    temp_dir = tempfile.mkdtemp()
+    print(f"Created test CSAR: {temp_dir}")
+    
+    try:
+        # Create main service template (like nginx example)
+        main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - library/component/main.yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: component.type
+"""
+        
+        # Create library/component directories
+        component_dir = pathlib.Path(temp_dir) / "library" / "component"
+        component_dir.mkdir(parents=True)
+        
+        # Create component module with artifact
+        component_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  component.type:
+    derived_from: tosca.nodes.Root
+    artifacts:
+      config:
+        type: tosca.artifacts.File
+        file: helper.sh  # File in same directory as this module
+
+"""
+        
+        # Create helper script in component directory
+        helper_script = """#!/bin/bash
+echo "Helper script"
+"""
+        
+        # Write all files
+        main_file = pathlib.Path(temp_dir) / "service.yaml"
+        main_file.write_text(main_template.strip())
+        
+        component_file = component_dir / "main.yaml"
+        component_file.write_text(component_template.strip())
+        
+        helper_file = component_dir / "helper.sh"
+        helper_file.write_text(helper_script.strip())
+        
+        # Verify all files exist
+        print("File structure:")
+        print(f"  {main_file}: {main_file.exists()}")
+        print(f"  {component_file}: {component_file.exists()}")
+        print(f"  {helper_file}: {helper_file.exists()}")
+        
+        # Change to different directory to simulate real usage
+        original_cwd = os.getcwd()
+        work_dir = tempfile.mkdtemp()
+        os.chdir(work_dir)
+        print(f"\nWorking from different directory: {work_dir}")
+        print(f"Template is at: {main_file}")
+        
+        try:
+            # Test OLD behavior (what would happen before fix)
+            print("\n--- Testing OLD behavior (before fix) ---")
+            try:
+                ast = tosca.load(Path.cwd(), PurePath(str(main_file)))  # WRONG base_path
+                print("OLD: Parsing succeeded (this was the bug!)")
+            except Exception as e:
+                if "does not exist" in str(e):
+                    print(f"OLD: Expected parsing error: {e}")
+                else:
+                    print(f"OLD: Unexpected error: {e}")
+            
+            # Test NEW behavior (with fix)
+            print("\n--- Testing NEW behavior (after fix) ---")
+            
+            # This is the logic now used in CLI commands
+            template_path = Path(str(main_file))
+            if template_path.is_absolute():
+                base_path = template_path.parent
+            else:
+                base_path = (Path.cwd() / template_path).parent
+                
+            print(f"Template path: {template_path}")
+            print(f"Base path: {base_path}")
+            print(f"Template name: {PurePath(template_path.name)}")
+            
+            try:
+                ast = tosca.load(base_path, PurePath(template_path.name))
+                print("NEW: Parsing succeeded - Issue is FIXED! ✓")
+                
+                # Verify the AST contains expected elements
+                if hasattr(ast, 'node_types') and 'component.type' in ast.node_types:
+                    print("  ✓ Component type found in parsed AST")
+                if hasattr(ast, 'artifact_types'):
+                    print("  ✓ Artifact types found in parsed AST")
+                    
+            except Exception as e:
+                print(f"NEW: Unexpected parsing error: {e}")
+                import traceback
+                traceback.print_exc()
+                
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        import shutil
+        shutil.rmtree(temp_dir)
+        shutil.rmtree(work_dir)
+        print(f"\nCleaned up test directories")
+
+
+def test_exact_error_message():
+    """Test that we get the exact error mentioned in the issue when paths are wrong."""
+    
+    print("\n=== Testing Exact Error Message ===")
+    
+    # Create test CSAR
+    temp_dir = tempfile.mkdtemp()
+    print(f"Created test CSAR: {temp_dir}")
+    
+    try:
+        # Create main service template with missing file reference
+        main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test.type:
+    derived_from: tosca.nodes.Root
+    artifacts:
+      missing_file:
+        type: tosca.artifacts.File
+        file: nonexistent.sh  # This file does NOT exist
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test.type
+"""
+        
+        # Write main file only (no referenced file)
+        main_file = pathlib.Path(temp_dir) / "service.yaml"
+        main_file.write_text(main_template.strip())
+        
+        # Change to different directory
+        original_cwd = os.getcwd()
+        work_dir = tempfile.mkdtemp()
+        os.chdir(work_dir)
+        
+        try:
+            # Test with WRONG base path (simulating old buggy behavior)
+            print("Testing with wrong base path (simulating old bug):")
+            try:
+                ast = tosca.load(Path.cwd(), PurePath(str(main_file)))
+                print("Unexpected success")
+            except Exception as e:
+                error_msg = str(e)
+                print(f"Error: {error_msg}")
+                if "does not exist" in error_msg and "Path" in error_msg:
+                    print("✓ Got the exact error pattern mentioned in issue")
+                else:
+                    print("✗ Different error pattern")
+                    
+            # Test with CORRECT base path (with fix)
+            print("\nTesting with correct base path (with fix):")
+            template_path = Path(str(main_file))
+            if template_path.is_absolute():
+                base_path = template_path.parent
+            else:
+                base_path = (Path.cwd() / template_path).parent
+                
+            try:
+                ast = tosca.load(base_path, PurePath(template_path.name))
+                print("Unexpected success")
+            except Exception as e:
+                error_msg = str(e)
+                print(f"Error: {error_msg}")
+                if "does not exist" in error_msg and "Path" in error_msg:
+                    print("✓ Still gets proper error when file truly missing")
+                    # But now the path should be correct
+                    correct_path = str(base_path / "nonexistent.sh")
+                    if correct_path in error_msg:
+                        print("✓ Error shows correct path")
+                    else:
+                        print("✗ Error shows incorrect path")
+                else:
+                    print("✗ Different error pattern")
+                    
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        import shutil
+        shutil.rmtree(temp_dir)
+        shutil.rmtree(work_dir)
+        print(f"\nCleaned up test directories")
+
+
+if __name__ == "__main__":
+    test_parsing_with_full_paths()
+    test_exact_error_message()

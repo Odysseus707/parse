@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with 304 responses being wrongly documented as having payloads
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+from flask_smorest.exceptions import NotModified
+
+
+def test_304_documentation_issue():
+    """Test that demonstrates the 304 documentation issue"""
+    print("=== Testing 304 Response Documentation Issue ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        "API_TITLE": "Test API",
+        "API_VERSION": "v1",
+        "OPENAPI_VERSION": "3.0.2",
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint
+    blp = Blueprint("test", "test", url_prefix="/test")
+    
+    @blp.route("/resource")
+    def get_resource():
+        """A simple endpoint that could return 304"""
+        # In real usage, this would check ETags and potentially raise NotModified
+        return {"message": "Hello World"}
+    
+    api.register_blueprint(blp)
+    
+    # Get the OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check the responses section for 304
+        responses = spec_dict.get("components", {}).get("responses", {})
+        
+        print(f"Available response definitions: {list(responses.keys())}")
+        
+        # Look for NOT_MODIFIED response
+        not_modified_response = responses.get("NOT_MODIFIED", {})
+        print(f"\n304 NOT_MODIFIED response documentation:")
+        print(json.dumps(not_modified_response, indent=2))
+        
+        # Check if it has a schema (which it shouldn't according to HTTP spec)
+        has_schema = "schema" in not_modified_response or "content" in not_modified_response
+        print(f"\nDoes 304 response have schema/content? {has_schema}")
+        
+        if has_schema:
+            print("❌ ISSUE CONFIRMED: 304 response is documented as having a payload!")
+            print("   According to HTTP standards, 304 responses must not have message bodies.")
+        else:
+            print("✅ 304 response correctly documented without payload")
+            
+        # Also check other problematic status codes
+        problematic_codes = ["NO_CONTENT", "CONTINUE", "SWITCHING_PROTOCOLS"]
+        for code in problematic_codes:
+            if code in responses:
+                response_def = responses[code]
+                has_content = "schema" in response_def or "content" in response_def
+                print(f"{code}: has content = {has_content}")
+
+
+def test_all_problematic_status_codes():
+    """Test all status codes that should not have response bodies"""
+    print("\n=== Testing All Status Codes That Should Not Have Bodies ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        "API_TITLE": "Test API",
+        "API_VERSION": "v1", 
+        "OPENAPI_VERSION": "3.0.2",
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Force registration of all responses
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        responses = spec_dict.get("components", {}).get("responses", {})
+        
+        # Status codes that must not have response bodies according to HTTP specs
+        # RFC 7230 Section 3.3: 1xx (Informational), 204, 304
+        no_body_codes = [
+            "CONTINUE",           # 100
+            "SWITCHING_PROTOCOLS", # 101
+            "PROCESSING",         # 102
+            "NO_CONTENT",         # 204  
+            "NOT_MODIFIED",       # 304
+        ]
+        
+        print("Status codes that should NOT have response bodies:")
+        issues_found = []
+        
+        for code_name in no_body_codes:
+            if code_name in responses:
+                response_def = responses[code_name]
+                # Check if response has content/schema
+                has_content = "content" in response_def or "schema" in response_def
+                print(f"  {code_name}: has_content={has_content}")
+                if has_content:
+                    issues_found.append(code_name)
+                    
+        if issues_found:
+            print(f"\n❌ ISSUES FOUND: These codes are documented with payloads but shouldn't be:")
+            for code in issues_found:
+                print(f"  - {code}")
+        else:
+            print("✅ All status codes correctly documented")
+
+
+if __name__ == "__main__":
+    test_304_documentation_issue()
+    test_all_problematic_status_codes()

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+Test specific exception handling for the smart retry approach.
+"""
+
+import tempfile
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+
+
+def test_current_behavior_with_exceptions():
+    """Test current behavior to understand exception types."""
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        base_path = tmp_path / "store"
+        base_path.mkdir()
+        
+        backend = PosixFS(base_path)
+        backend.open()
+        
+        try:
+            # Test 1: Try to store to non-existent deep directory
+            nested_path = "a/b/c/nonexistent_file"
+            print(f"Test 1: Attempting to store to: {nested_path}")
+            
+            try:
+                backend.store(nested_path, b"test data")
+                print("SUCCESS: File was stored")
+            except Exception as e:
+                print(f"FAILED: {type(e).__name__}: {e}")
+            
+            # Test 2: Try with precreate_dirs=False behavior (current approach)
+            print("\nTest 2: Manual mkdir + store")
+            backend.precreate_dirs = False
+            
+            nested_path2 = "x/y/z/manual_test"
+            try:
+                # This is what current code does - creates directory first
+                dir_path = base_path / "x" / "y" / "z"
+                dir_path.mkdir(parents=True, exist_ok=True)
+                backend.store(nested_path2, b"manual test data")
+                print("SUCCESS: Manual mkdir + store worked")
+            except Exception as e:
+                print(f"FAILED: {type(e).__name__}: {e}")
+            
+        finally:
+            backend.close()
+
+
+def test_sftp_like_behavior():
+    """Simulate what SFTP would do with network latency."""
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        base_path = tmp_path / "sftp_simulation"
+        base_path.mkdir()
+        
+        print("\n=== SFTP Simulation ===")
+        
+        # Simulate current approach: mkdir before every store
+        start_time = time.time()
+        for i in range(10):
+            key = f"ns/{i:032x}"
+            # This simulates the network round-trips for mkdir
+            dir_path = base_path / key[0:2] / key[2:4] / key[4:6]
+            dir_path.mkdir(parents=True, exist_ok=True)  # Network operation
+            file_path = dir_path / key
+            file_path.write_bytes(b"data")  # Network operation
+        mkdir_first_time = time.time() - start_time
+        print(f"Mkdir-first approach: {mkdir_first_time:.4f}s")
+        
+        # Simulate smarter approach: try first, create if needed
+        base_path2 = tmp_path / "smart_approach" 
+        base_path2.mkdir()
+        
+        start_time = time.time()
+        for i in range(10):
+            key = f"ns/{i+100:032x}"  # Different keys
+            file_path = base_path2 / key[0:2] / key[2:4] / key[4:6] / key
+            
+            # Try first (common case after initial setup)
+            try:
+                file_path.parent.mkdir(parents=True, exist_ok=True)  # Only if needed
+                file_path.write_bytes(b"data")
+            except FileNotFoundError:
+                # This shouldn't happen with exist_ok=True, but shows the pattern
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                file_path.write_bytes(b"data")
+        smart_time = time.time() - start_time
+        print(f"Smart approach: {smart_time:.4f}s")
+
+
+if __name__ == "__main__":
+    import time
+    test_current_behavior_with_exceptions()
+    test_sftp_like_behavior()

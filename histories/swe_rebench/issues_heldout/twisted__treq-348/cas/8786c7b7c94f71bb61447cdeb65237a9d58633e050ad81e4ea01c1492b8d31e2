@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+More precise test to demonstrate the transport closing issue.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet import defer
+from twisted.internet.testing import StringTransport
+
+
+def test_current_behavior():
+    """Test current behavior - transport should NOT be closed (this is the bug)."""
+    print("Testing CURRENT behavior (buggy):")
+    
+    from treq.content import _BodyCollector
+    
+    # Create a finished deferred
+    finished = defer.Deferred()
+    
+    # Create collector that throws exception
+    def throwing_collector(data):
+        if b'error' in data:
+            raise RuntimeError("Collector error!")
+        print(f"Collected: {data}")
+    
+    # Create the BodyCollector
+    collector_protocol = _BodyCollector(finished, throwing_collector)
+    
+    # Create a transport and connect it
+    transport = StringTransport()
+    collector_protocol.makeConnection(transport)
+    
+    print(f"Transport connected before: {transport.connected}")
+    print(f"Transport disconnecting before: {transport.disconnecting}")
+    
+    # Send normal data
+    try:
+        collector_protocol.dataReceived(b'normal data')
+        print("Normal data processed OK")
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+    
+    # Send data that causes collector to throw
+    exception_caught = False
+    try:
+        collector_protocol.dataReceived(b'error data')
+        print("ERROR: Should have thrown exception!")
+    except RuntimeError as e:
+        print(f"Expected exception caught: {e}")
+        exception_caught = True
+    
+    print(f"Transport connected after: {transport.connected}")
+    print(f"Transport disconnecting after: {transport.disconnecting}")
+    
+    if exception_caught:
+        if transport.disconnecting:
+            print("BUG: Transport was closed (this would be correct behavior)")
+        else:
+            print("CONFIRMED BUG: Transport was NOT closed when it should be")
+    
+    return exception_caught and not transport.disconnecting
+
+
+def test_expected_behavior():
+    """Show what the expected behavior should be."""
+    print("\nExpected behavior:")
+    print("- When collector throws exception in dataReceived()")
+    print("- The transport should be closed via transport.loseConnection()")
+    print("- The error should still propagate to the finished deferred")
+
+
+if __name__ == "__main__":
+    bug_confirmed = test_current_behavior()
+    test_expected_behavior()
+    
+    if bug_confirmed:
+        print("\n✓ Bug successfully reproduced!")
+        print("The transport is NOT closed when collector throws exception.")
+    else:
+        print("\n? Bug not reproduced - behavior may have changed")

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Specific test for the explode_archive + parameters fix
+"""
+
+import unittest
+from unittest.mock import Mock, patch
+from artifactory import _ArtifactoryAccessor, encode_matrix_parameters
+import urllib.parse
+
+
+class TestExplodeArchiveFix(unittest.TestCase):
+    
+    def setUp(self):
+        self.accessor = _ArtifactoryAccessor()
+        self.base_path = Mock()
+        self.base_path.__str__ = Mock(return_value="http://example.com/artifactory/repo/test.tar")
+        self.base_path.session = Mock()
+        self.base_path.verify = True
+        self.base_path.cert = None
+        self.base_path.timeout = None
+        self.fobj = Mock()  # Mock file object
+        
+    def test_deploy_with_explode_archive_true_uses_query_params(self):
+        """Test that explode_archive=True uses query parameters"""
+        captured_urls = []
+        
+        def mock_rest_put_stream(url, *args, **kwargs):
+            captured_urls.append(url)
+            return '{"success": true}', 201
+            
+        with patch.object(self.accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+            self.accessor.deploy(
+                self.base_path,
+                self.fobj,
+                parameters={"deb.architecture": "amd64"},
+                explode_archive=True
+            )
+            
+        # Verify URL uses query parameters
+        self.assertEqual(len(captured_urls), 1)
+        url = captured_urls[0]
+        self.assertIn("?", url)
+        self.assertNotIn(";", url.split("?")[0])  # No semicolons in path part
+        
+        parsed = urllib.parse.urlparse(url)
+        self.assertEqual(parsed.path, "/artifactory/repo/test.tar")
+        self.assertEqual(parsed.query, "deb.architecture=amd64")
+        
+    def test_deploy_with_explode_archive_false_uses_matrix_params(self):
+        """Test that explode_archive=False uses matrix parameters (backward compatibility)"""
+        captured_urls = []
+        
+        def mock_rest_put_stream(url, *args, **kwargs):
+            captured_urls.append(url)
+            return '{"success": true}', 201
+            
+        with patch.object(self.accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+            self.accessor.deploy(
+                self.base_path,
+                self.fobj,
+                parameters={"deb.architecture": "amd64"},
+                explode_archive=False
+            )
+            
+        # Verify URL uses matrix parameters
+        self.assertEqual(len(captured_urls), 1)
+        url = captured_urls[0]
+        self.assertIn(";deb.architecture=amd64", url)
+        self.assertNotIn("?", url)
+        
+        parsed = urllib.parse.urlparse(url)
+        self.assertEqual(parsed.path, "/artifactory/repo/test.tar")
+        self.assertEqual(parsed.params, "deb.architecture=amd64")
+        
+    def test_deploy_without_parameters_works_normally(self):
+        """Test that deployments without parameters work normally"""
+        captured_urls = []
+        
+        def mock_rest_put_stream(url, *args, **kwargs):
+            captured_urls.append(url)
+            return '{"success": true}', 201
+            
+        with patch.object(self.accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+            self.accessor.deploy(
+                self.base_path,
+                self.fobj,
+                parameters={},  # No parameters
+                explode_archive=True
+            )
+            
+        # Verify URL is unchanged
+        self.assertEqual(len(captured_urls), 1)
+        url = captured_urls[0]
+        self.assertEqual(url, "http://example.com/artifactory/repo/test.tar")
+        
+    def test_multiple_parameters_handling(self):
+        """Test handling of multiple parameters"""
+        parameters = {
+            "deb.architecture": "amd64",
+            "deb.component": "main",
+            "custom.property": "value"
+        }
+        
+        # Test explode_archive=True (query parameters)
+        captured_urls = []
+        def mock_rest_put_stream_1(url, *args, **kwargs):
+            captured_urls.append(url)
+            return '{"success": true}', 201
+            
+        with patch.object(self.accessor, 'rest_put_stream', side_effect=mock_rest_put_stream_1):
+            self.accessor.deploy(
+                self.base_path,
+                self.fobj,
+                parameters=parameters,
+                explode_archive=True
+            )
+            
+        self.assertEqual(len(captured_urls), 1)
+        url = captured_urls[0]
+        parsed = urllib.parse.urlparse(url)
+        query_params = urllib.parse.parse_qs(parsed.query)
+        
+        # Check that all parameters are present
+        self.assertEqual(query_params["deb.architecture"], ["amd64"])
+        self.assertEqual(query_params["deb.component"], ["main"])
+        self.assertEqual(query_params["custom.property"], ["value"])
+        
+        # Test explode_archive=False (matrix parameters)
+        captured_urls = []
+        def mock_rest_put_stream_2(url, *args, **kwargs):
+            captured_urls.append(url)
+            return '{"success": true}', 201
+            
+        with patch.object(self.accessor, 'rest_put_stream', side_effect=mock_rest_put_stream_2):
+            self.accessor.deploy(
+                self.base_path,
+                self.fobj,
+                parameters=parameters,
+                explode_archive=False
+            )
+            
+        self.assertEqual(len(captured_urls), 1)
+        url = captured_urls[0]
+        # For matrix parameters, check that they're properly encoded
+        expected_matrix = encode_matrix_parameters(parameters)
+        self.assertIn(expected_matrix, url)
+
+
+if __name__ == '__main__':
+    unittest.main()

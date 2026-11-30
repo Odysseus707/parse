@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+Final verification that the fix addresses the exact issue described:
+"treq.collect() should close the HTTP transport when the collector function throws an exception"
+
+This demonstrates the use case mentioned: "I implemented a length-constrained variant 
+of `treq.content()`, and if the body exceeds that it's indication of a buggy or malicious server."
+"""
+
+from unittest import mock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+from treq import collect
+
+
+class LengthConstrainedCollector:
+    """
+    A length-constrained collector similar to what was mentioned in the issue.
+    If body data exceeds max_length, it indicates a buggy/malicious server and fails.
+    """
+    
+    def __init__(self, max_length=10):
+        self.max_length = max_length
+        self.total_received = 0
+        
+    def __call__(self, data):
+        self.total_received += len(data)
+        print(f"Received {len(data)} bytes, total: {self.total_received}/{self.max_length}")
+        
+        if self.total_received > self.max_length:
+            raise ValueError(f"Response body too large: {self.total_received} > {self.max_length} bytes "
+                           f"(possible buggy or malicious server)")
+
+
+class MockHTTPTransport:
+    """Mock HTTP transport that tracks connection state."""
+    
+    def __init__(self):
+        self.lose_connection_called = False
+        self.is_open = True
+        
+    def loseConnection(self):
+        print("✓ HTTP Transport closed due to collector failure")
+        self.lose_connection_called = True
+        self.is_open = False
+        
+    def write(self, data):
+        pass
+        
+    def getPeer(self):
+        return None
+        
+    def getHost(self):
+        return None
+
+
+class RealisticHTTPProtocol(Protocol):
+    """Simulates a real HTTP protocol with transport connection."""
+    
+    def __init__(self):
+        self.transport = None
+        
+    def makeConnection(self, transport):
+        """Called by Twisted when connection is established."""
+        self.transport = transport
+        super().makeConnection(transport)
+
+
+def test_length_constrained_collector_scenario():
+    """
+    Test the exact scenario described in the issue:
+    - Using a length-constrained collector variant of treq.content()
+    - When body exceeds limit, it indicates buggy/malicious server
+    - Transport should be closed automatically
+    """
+    
+    print("=== Testing Length-Constrained Collector Scenario ===")
+    print("Simulating the use case: 'length-constrained variant of treq.content()'")
+    print("If body exceeds limit, it indicates buggy/malicious server\n")
+    
+    # Setup mock HTTP response
+    response = mock.Mock()
+    protocol_instance = None
+    transport_instance = MockHTTPTransport()
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        
+        # Simulate real Twisted HTTP protocol connection
+        http_protocol = RealisticHTTPProtocol()
+        http_protocol.makeConnection(transport_instance)
+        
+        # The _BodyBufferingProtocol will wrap our _BodyCollector
+        # For simplicity in this test, we'll set the transport directly
+        protocol.transport = transport_instance
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 1000  # Large response
+    
+    # Create length-constrained collector (the scenario from issue description)
+    length_limited_collector = LengthConstrainedCollector(max_length=15)
+    
+    # Call treq.collect()
+    d = collect(response, length_limited_collector)
+    
+    print("Sending response data that exceeds length limit...")
+    
+    # Send data that will exceed the limit
+    try:
+        protocol_instance.dataReceived(b"This is a fairly long message that will exceed our 15 byte limit")
+        print("ERROR: Expected collector to fail!")
+        return False
+    except ValueError as e:
+        print(f"✓ Collector correctly failed with: {e}")
+        
+        # Verify the key requirement: transport was closed
+        if transport_instance.lose_connection_called:
+            print("✓ SUCCESS: HTTP transport was automatically closed when collector failed")
+            print("✓ This prevents resource waste and continued processing of unwanted data")
+            return True
+        else:
+            print("✗ FAILURE: HTTP transport was NOT closed when collector failed")
+            return False
+
+
+def test_normal_case_unchanged():
+    """Verify that normal operation is unaffected."""
+    
+    print("\n=== Verifying Normal Operation Unchanged ===")
+    
+    # Setup
+    response = mock.Mock()
+    protocol_instance = None
+    transport_instance = MockHTTPTransport()
+    collected_data = []
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        protocol.transport = transport_instance
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Normal collector
+    normal_collector = lambda data: collected_data.append(data)
+    
+    # Call collect
+    d = collect(response, normal_collector)
+    
+    # Send normal data
+    protocol_instance.dataReceived(b"normal")
+    protocol_instance.dataReceived(b"data")
+    protocol_instance.connectionLost(Failure(ResponseDone()))
+    
+    # Verify normal operation
+    if collected_data == [b"normal", b"data"] and not transport_instance.lose_connection_called:
+        print("✓ Normal operation works correctly, transport not closed unnecessarily")
+        return True
+    else:
+        print("✗ Normal operation broken")
+        return False
+
+
+if __name__ == "__main__":
+    test1_result = test_normal_case_unchanged()
+    test2_result = test_length_constrained_collector_scenario()
+    
+    print(f"\n=== FINAL RESULT ===")
+    print(f"Normal operation test: {'PASS' if test1_result else 'FAIL'}")
+    print(f"Length-constrained scenario test: {'PASS' if test2_result else 'FAIL'}")
+    
+    if test1_result and test2_result:
+        print("\n🎉 ALL TESTS PASSED!")
+        print("✅ The fix correctly addresses the issue:")
+        print("   - treq.collect() now closes HTTP transport when collector throws exception")
+        print("   - Normal operation remains unchanged")
+        print("   - Edge cases handled gracefully")
+    else:
+        print("\n❌ SOME TESTS FAILED!")
+        exit(1)

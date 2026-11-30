@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+
+import sqlparse
+from sqlparse import sql, tokens as T
+from sqlparse.filters.others import StripWhitespaceFilter
+
+# Parse the problematic SQL first
+sql_text = "SELECT extract(HOUR from from_unixtime(hour_ts) AT TIME ZONE 'America/Los_Angeles') from table"
+parsed_statements = sqlparse.parse(sql_text)
+original_stmt = parsed_statements[0]
+
+print("=== ORIGINAL TOKENS ===")
+original_tokens = list(original_stmt.flatten())
+for i, token in enumerate(original_tokens):
+    print(f'{i}: {repr(token)} - {getattr(token, "ttype", "NO_TTYPE")} - "{token.value}"')
+
+# Find the parenthesis group containing our EXTRACT function
+print("\n=== FINDING PARENTHESIS GROUPS ===")
+def find_parenthesis_groups(stmt, depth=0):
+    indent = "  " * depth
+    if isinstance(stmt, sql.Parenthesis):
+        print(f"{indent}Found Parenthesis group:")
+        for i, token in enumerate(stmt.tokens):
+            print(f"{indent}  [{i}]: {repr(token)} - {getattr(token, 'ttype', 'NO_TTYPE')} - '{token.value}'")
+        return [stmt]
+    
+    groups = []
+    if hasattr(stmt, 'get_sublists'):
+        for sub in stmt.get_sublists():
+            groups.extend(find_parenthesis_groups(sub, depth + 1))
+    return groups
+
+paren_groups = find_parenthesis_groups(original_stmt)
+print(f"Found {len(paren_groups)} parenthesis groups")
+
+print("\n=== APPLYING STRIP WHITESPACE FILTER STEP BY STEP ===")
+
+# Let's manually apply the strip filter and see what happens
+strip_filter = StripWhitespaceFilter()
+
+# Process recursively first
+print("Processing sublists...")
+for sgroup in original_stmt.get_sublists():
+    strip_filter.process(sgroup, 1)
+
+print("Tokens after recursive processing:")
+tokens_after_recursive = list(original_stmt.flatten())
+for i, token in enumerate(tokens_after_recursive):
+    print(f'{i}: {repr(token)} - {getattr(token, "ttype", "NO_TTYPE")} - "{token.value}"')
+
+# Now apply to the main statement
+print("\nApplying _stripws to main statement...")
+# We need to see what type of statement this is to know which _stripws_* method gets called
+func_name = '_stripws_{cls}'.format(cls=type(original_stmt).__name__)
+print(f"Function name that would be called: {func_name}")
+
+# Call the default stripws method
+strip_filter._stripws_default(original_stmt)
+
+print("Tokens after _stripws_default:")
+tokens_after_stripws = list(original_stmt.flatten())
+for i, token in enumerate(tokens_after_stripws):
+    print(f'{i}: {repr(token)} - {getattr(token, "ttype", "NO_TTYPE")} - "{token.value}"')
+
+# Let's also manually trace through _stripws_default logic
+print("\n=== MANUALLY TRACING _stripws_default LOGIC ===")
+last_was_ws = False
+is_first_char = True
+print("Tracing through tokens:")
+for i, token in enumerate(original_stmt.tokens):
+    print(f"Token {i}: {repr(token)} - is_whitespace: {token.is_whitespace}")
+    if token.is_whitespace:
+        should_be_empty = last_was_ws or is_first_char
+        print(f"  last_was_ws={last_was_ws}, is_first_char={is_first_char}")
+        print(f"  should_be_empty={should_be_empty}")
+        if should_be_empty:
+            print(f"  -> Setting value to ''")
+        else:
+            print(f"  -> Keeping value ' '")
+    last_was_ws = token.is_whitespace
+    is_first_char = False

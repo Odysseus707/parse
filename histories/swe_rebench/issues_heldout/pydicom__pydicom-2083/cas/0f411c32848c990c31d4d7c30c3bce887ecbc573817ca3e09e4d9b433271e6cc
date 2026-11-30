@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for LUT Descriptor fix.
+"""
+
+from pydicom.dataset import Dataset
+from pydicom.dataelem import DataElement
+from pydicom.filewriter import write_dataset, correct_ambiguous_vr
+from pydicom.filebase import DicomBytesIO
+from pydicom.valuerep import VR
+
+def test_lut_descriptor_edge_cases():
+    """Test various edge cases for LUT Descriptor."""
+    
+    test_cases = [
+        # (PixelRepresentation, values, description)
+        (1, [32768, 0, 16], "Original issue case"),
+        (1, [65535, -100, 12], "Large first value, negative second"),
+        (1, [1024, 32767, 10], "Max SS second value"), 
+        (1, [2048, -32768, 14], "Min SS second value"),
+        (0, [32768, 0, 16], "US case with large first value"),
+        (0, [65535, 100, 12], "Max US values"),
+        (1, [256, 50, 8], "Normal small values"),
+    ]
+    
+    results = []
+    
+    for pixel_rep, values, description in test_cases:
+        print(f"\nTesting: {description}")
+        print(f"  PixelRepresentation: {pixel_rep}")
+        print(f"  Values: {values}")
+        
+        try:
+            # Create dataset
+            ds = Dataset()
+            ds.PixelRepresentation = pixel_rep
+            
+            # Create LUT Descriptor with ambiguous VR
+            lut_descriptor_elem = DataElement(0x00283002, 'US or SS', values)
+            ds[0x00283002] = lut_descriptor_elem
+            
+            # Apply VR correction
+            correct_ambiguous_vr(ds, is_little_endian=True)
+            
+            print(f"  Resolved VR: {ds[0x00283002].VR}")
+            
+            # Try to write
+            fp = DicomBytesIO()
+            fp.is_little_endian = True
+            fp.is_implicit_VR = False
+            
+            write_dataset(fp, ds)
+            print(f"  Result: SUCCESS")
+            results.append((description, True, None))
+            
+        except Exception as e:
+            print(f"  Result: FAILED - {type(e).__name__}: {e}")
+            results.append((description, False, str(e)))
+    
+    return results
+
+def test_non_lut_elements_unchanged():
+    """Ensure non-LUT Descriptor elements still work normally."""
+    
+    print("\n" + "="*50)
+    print("Testing that non-LUT Descriptor elements are unaffected...")
+    
+    try:
+        # Test regular SS element
+        ds = Dataset()
+        ds.PixelRepresentation = 1
+        # Add a regular SS element (not LUT Descriptor)
+        elem = DataElement(0x00280106, VR.SS, [100, 200])  # SmallestImagePixelValue
+        ds[0x00280106] = elem
+        
+        fp = DicomBytesIO()
+        fp.is_little_endian = True
+        fp.is_implicit_VR = False
+        
+        write_dataset(fp, ds)
+        print("Regular SS element: SUCCESS")
+        return True
+        
+    except Exception as e:
+        print(f"Regular SS element: FAILED - {e}")
+        return False
+
+def test_lut_descriptor_vm_not_3():
+    """Test LUT Descriptor with VM != 3 should use normal path."""
+    
+    print("\n" + "="*50)
+    print("Testing LUT Descriptor with VM != 3...")
+    
+    try:
+        # Create dataset with only 2 values (VM=2)
+        ds = Dataset()
+        ds.PixelRepresentation = 1
+        lut_descriptor_elem = DataElement(0x00283002, VR.SS, [256, 0])  # Only 2 values
+        ds[0x00283002] = lut_descriptor_elem
+        
+        fp = DicomBytesIO()
+        fp.is_little_endian = True
+        fp.is_implicit_VR = False
+        
+        write_dataset(fp, ds)
+        print("LUT Descriptor VM=2: SUCCESS")
+        return True
+        
+    except Exception as e:
+        print(f"LUT Descriptor VM=2: FAILED - {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Comprehensive LUT Descriptor testing...")
+    print("="*60)
+    
+    # Test edge cases
+    results = test_lut_descriptor_edge_cases()
+    
+    # Test that other elements are unaffected
+    other_elements_ok = test_non_lut_elements_unchanged()
+    
+    # Test VM != 3 case
+    vm_not_3_ok = test_lut_descriptor_vm_not_3()
+    
+    # Summary
+    print("\n" + "="*60)
+    print("SUMMARY:")
+    print("="*60)
+    
+    passed = 0
+    total = len(results)
+    
+    for description, success, error in results:
+        status = "PASS" if success else "FAIL"
+        print(f"{status:4} - {description}")
+        if success:
+            passed += 1
+        else:
+            print(f"       Error: {error}")
+    
+    other_status = "PASS" if other_elements_ok else "FAIL"
+    print(f"{other_status:4} - Non-LUT Descriptor elements unaffected")
+    
+    vm_status = "PASS" if vm_not_3_ok else "FAIL"
+    print(f"{vm_status:4} - LUT Descriptor with VM != 3")
+    
+    if other_elements_ok:
+        passed += 1
+    total += 1
+    
+    if vm_not_3_ok:
+        passed += 1
+    total += 1
+    
+    print(f"\nOverall: {passed}/{total} tests passed")
+    
+    if passed == total:
+        print("All tests PASSED! ✓")
+    else:
+        print("Some tests FAILED! ✗")

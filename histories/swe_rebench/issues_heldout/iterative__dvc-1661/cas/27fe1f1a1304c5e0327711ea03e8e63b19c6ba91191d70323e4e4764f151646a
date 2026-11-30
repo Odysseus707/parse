@@ -1,0 +1,67 @@
+#!/usr/bin/env python
+
+"""
+Clean test to isolate when recomputation happens.
+"""
+
+import os
+import tempfile
+from dvc.main import main
+from dvc.repo import Repo
+
+def clean_test():
+    """Clean test of the recomputation issue."""
+    # Create temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_clean_")
+    print(f"Creating test project in: {test_dir}")
+    
+    # Initialize git repo first
+    os.chdir(test_dir)
+    os.system("git init >/dev/null 2>&1")
+    os.system("git config user.name 'Test User'")
+    os.system("git config user.email 'test@example.com'")
+    
+    # Initialize DVC repo
+    main(["init"])
+    
+    # Create a large directory with > 100 files
+    large_dir = os.path.join(test_dir, "large_data")
+    os.makedirs(large_dir)
+    
+    # Create 120 files to trigger large directory logic
+    for i in range(120):
+        file_path = os.path.join(large_dir, f"file_{i:03d}.txt")
+        with open(file_path, "w") as f:
+            f.write(f"This is file number {i}\n" * 10)  # Some content
+    
+    print(f"Created directory with {len(os.listdir(large_dir))} files")
+    
+    # Add the directory to DVC
+    print("\n=== Adding directory to DVC (first computation) ===")
+    main(["add", "large_data"])
+    
+    # Commit changes
+    os.system("git add . >/dev/null 2>&1")
+    os.system("git commit -m 'Initial commit' >/dev/null 2>&1")
+    
+    # Create NEW repo instance to simulate fresh start
+    print("\n=== Creating fresh repo instance ===")
+    repo = Repo()
+    
+    with repo.state:
+        # Get the output
+        stages = repo.collect("large_data.dvc")
+        out = stages[0].outs[0]
+        
+        print(f"Stored checksum: {out.checksum}")
+        
+        # This should NOT trigger recomputation but apparently does
+        print("\n=== Getting current checksum (should use cache) ===")
+        current_save_info = out.remote.save_info(out.path_info)
+        current_checksum = current_save_info[out.remote.PARAM_CHECKSUM]
+        print(f"Current checksum: {current_checksum}")
+        
+        print(f"\nChecksums equal: {out.checksum == current_checksum}")
+
+if __name__ == "__main__":
+    clean_test()

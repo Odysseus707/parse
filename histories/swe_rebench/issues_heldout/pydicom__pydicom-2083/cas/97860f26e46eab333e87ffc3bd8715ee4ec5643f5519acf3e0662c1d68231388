@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for LUT Descriptor validation issue.
+
+Issue: Incorrect validation applied to LUT Descriptor (0028, 3002) in filewriter.py
+The VR specified on the field (either US or SS) applies only to the second value 
+in the array - not values 1 or 3.
+"""
+
+from pydicom.dataset import Dataset
+from pydicom.dataelem import DataElement
+from pydicom.filebase import DicomBytesIO
+import pydicom.valuerep as VR
+
+
+def test_lut_descriptor_validation():
+    """Test case that reproduces the reported issue."""
+    
+    print("Creating dataset with LUT Descriptor [32768, 0, 16] and VR=SS...")
+    
+    # Create a dataset with the problematic LUT Descriptor values
+    ds = Dataset()
+    ds.PixelRepresentation = 1  # This makes LUT Descriptor use SS (signed short) 
+    
+    # This should work: [32768, 0, 16] where:
+    # - 32768 (first value) - should NOT be validated as SS (it's outside SS range but that's OK)
+    # - 0 (second value) - SHOULD be validated as SS (this is the one that matters)  
+    # - 16 (third value) - should NOT be validated as SS (it's within range anyway)
+    ds.LUTDescriptor = [32768, 0, 16]  
+    
+    print(f"LUT Descriptor values: {ds.LUTDescriptor}")
+    print(f"LUT Descriptor VR: {ds[0x00283002].VR}")
+    
+    # Try to save/write the dataset - this should trigger the error
+    try:
+        print("\nAttempting to write dataset...")
+        fp = DicomBytesIO()
+        ds.save_as(fp, write_like_original=False)
+        print("SUCCESS: Dataset written without error!")
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        return False
+    
+    return True
+
+
+def test_edge_cases():
+    """Test additional edge cases to understand the scope of the issue."""
+    
+    print("\n" + "="*50)
+    print("Testing edge cases...")
+    
+    # Test case 1: Valid case with all values within SS range
+    print("\nTest 1: All values within SS range [32767, 0, 16]")
+    ds1 = Dataset()
+    ds1.PixelRepresentation = 1  # SS
+    ds1.LUTDescriptor = [32767, 0, 16]  # All valid for SS
+    
+    try:
+        fp = DicomBytesIO()
+        ds1.save_as(fp, write_like_original=False)
+        print("SUCCESS: Valid case worked")
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {e}")
+        
+    # Test case 2: First value outside SS range but second value valid (should work per DICOM spec)
+    print("\nTest 2: First value outside SS range [32768, 0, 16] (this is the reported bug)")
+    ds2 = Dataset() 
+    ds2.PixelRepresentation = 1  # SS
+    ds2.LUTDescriptor = [32768, 0, 16]  # First value > 32767, but should be allowed
+    
+    try:
+        fp = DicomBytesIO()
+        ds2.save_as(fp, write_like_original=False)
+        print("SUCCESS: First value outside SS range was allowed (correct behavior)")
+    except Exception as e:
+        print(f"ISSUE CONFIRMED: {e}")
+        
+    # Test case 3: Second value outside SS range (should fail)
+    print("\nTest 3: Second value outside SS range [100, 32768, 16] (should fail)")
+    ds3 = Dataset()
+    ds3.PixelRepresentation = 1  # SS  
+    ds3.LUTDescriptor = [100, 32768, 16]  # Second value > 32767, should fail
+    
+    try:
+        fp = DicomBytesIO()
+        ds3.save_as(fp, write_like_original=False)
+        print("UNEXPECTED: Second value outside SS range was allowed")
+    except Exception as e:
+        print(f"CORRECTLY FAILED: {e}")
+
+
+if __name__ == "__main__":
+    print("Reproducing LUT Descriptor validation issue...")
+    print("="*50)
+    
+    success = test_lut_descriptor_validation()
+    test_edge_cases()
+    
+    if not success:
+        print("\nISSUE REPRODUCED: The bug exists as described.")
+        exit(1)
+    else:
+        print("\nISSUE NOT REPRODUCED: The bug may already be fixed or conditions differ.")
+        exit(0)

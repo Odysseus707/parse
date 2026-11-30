@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to see what actually gets written to PNG file.
+"""
+
+from PIL import Image
+from itertools import cycle
+import numpy as np
+
+def debug_actual_png():
+    print("Debugging actual PNG palette writing...")
+    
+    # Create custom palette  
+    palette = [0, 0, 0, 209, 254, 76, 217, 3, 3, 10, 66, 192]
+    color_iter = cycle(palette)
+    expanded_palette_format = []
+    while True:
+        expanded_palette_format.append(next(color_iter))
+        if len(expanded_palette_format) == 768:
+            break
+
+    palette_image = Image.new('P', (16, 16))
+    palette_image.putpalette(expanded_palette_format)
+
+    # Create test image
+    im_to_palette = np.array(
+        [
+            [[0, 0, 0],[209, 254, 76], [217, 3, 3], [10, 66, 192]],
+        ],
+        np.uint8
+    )
+    source_im = Image.fromarray(im_to_palette)
+    
+    # Quantize with custom palette
+    quantized_im = source_im.quantize(palette=palette_image, dither=0)
+    
+    # Patch the _save function temporarily to see what it's doing
+    import PIL.PngImagePlugin as png_plugin
+    
+    original_save = png_plugin._save
+    
+    def debug_save(im, fp, filename, chunk=png_plugin.putchunk, save_all=False):
+        print(f"\nIn patched _save function:")
+        print(f"im.mode: {im.mode}")
+        print(f"im.palette exists: {im.palette is not None}")
+        if im.palette:
+            pdata = im.palette.getdata()
+            print(f"im.palette mode: {pdata[0]}")
+            print(f"im.palette data length: {len(pdata[1])}")
+            
+        # Copy the color calculation logic
+        if im.mode == "P":
+            if "bits" in im.encoderinfo:
+                colors = min(1 << im.encoderinfo["bits"], 256)
+            else:
+                if im.palette:
+                    palette_data_len = len(im.palette.getdata()[1])
+                    print(f"Palette data length: {palette_data_len}")
+                    colors = max(min(palette_data_len // 3, 256), 1)
+                    print(f"Calculated colors: {colors}")
+                else:
+                    colors = 256
+            
+            palette_byte_number = colors * 3
+            print(f"Palette byte number: {palette_byte_number}")
+            
+            palette_bytes = im.im.getpalette("RGB")[:palette_byte_number]
+            print(f"Palette bytes to write (first 12): {list(palette_bytes[:12])}")
+            
+        # Call original function
+        return original_save(im, fp, filename, chunk, save_all)
+    
+    # Monkey patch
+    png_plugin._save = debug_save
+    
+    try:
+        # Save as PNG
+        quantized_im.save("debug_test.png")
+        
+        # Load and check
+        loaded = Image.open("debug_test.png")
+        print(f"\nLoaded PNG palette (first 12): {loaded.getpalette()[:12]}")
+        
+    finally:
+        # Restore
+        png_plugin._save = original_save
+        import os
+        try:
+            os.remove("debug_test.png")
+        except:
+            pass
+
+if __name__ == "__main__":
+    debug_actual_png()

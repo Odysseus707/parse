@@ -1,0 +1,137 @@
+#!/usr/bin/env python
+
+"""
+Test script to verify that the fix works for inode changes.
+"""
+
+import os
+import tempfile
+import shutil
+import sqlite3
+from unittest.mock import patch
+import dvc.logger as logger
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.utils.fs import get_inode
+
+def test_fix_with_simulated_inode_change():
+    """Test that demonstrates the fix working with inode changes."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_fix_test_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Change to test directory
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        # Initialize git repo (required for DVC)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        
+        # Initialize DVC repo
+        print("1. Initializing DVC...")
+        main(['init'])
+        
+        # Create a large directory with many files to trigger the MD5 computation message
+        data_dir = "project/data/images"
+        os.makedirs(data_dir, exist_ok=True)
+        
+        print("2. Creating test files (120 files to exceed LARGE_DIR_SIZE=100)...")
+        # Create 120 files to trigger the "Computing md5 for a large directory" message
+        for i in range(120):
+            with open(os.path.join(data_dir, f"image_{i:03d}.jpg"), "w") as f:
+                f.write(f"Fake image data for file {i}\n" * 20)
+        
+        print("3. Adding directory to DVC (first computation)...")
+        # Add the directory to DVC - this triggers MD5 computation and stores paths
+        main(['add', data_dir])
+        
+        # Commit the changes
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add test data' >/dev/null 2>&1")
+        
+        print("\n4. Examining state database after first add...")
+        # Check what's in the state database
+        state_db_path = os.path.join('.dvc', 'state')
+        if os.path.exists(state_db_path):
+            conn = sqlite3.connect(state_db_path)
+            cursor = conn.cursor()
+            
+            # Check schema
+            cursor.execute("PRAGMA table_info(state)")
+            columns = cursor.fetchall()
+            print(f"   State table columns: {[col[1] for col in columns]}")
+            
+            # Count entries and check if paths are stored
+            cursor.execute("SELECT COUNT(*) FROM state")
+            count_total = cursor.fetchone()[0]
+            
+            cursor.execute("SELECT COUNT(*) FROM state WHERE path != ''")
+            count_with_path = cursor.fetchone()[0]
+            
+            print(f"   Total entries: {count_total}")
+            print(f"   Entries with path: {count_with_path}")
+            
+            conn.close()
+        
+        print("\n5. Running status for the first time...")
+        # First status run - should not recompute since MD5s are cached
+        main(['status'])
+        
+        print("\n6. Simulating inode change by manually updating inodes in database...")
+        # This simulates what happens on inode change: same files, different inodes
+        # But paths, mtime, and size remain the same
+        if os.path.exists(state_db_path):
+            conn = sqlite3.connect(state_db_path)
+            cursor = conn.cursor()
+            
+            # Get all records and artificially change their inodes
+            # This simulates what happens when inodes change after reboot
+            cursor.execute("SELECT inode, path, mtime, size, md5 FROM state WHERE path != ''")
+            records = cursor.fetchall()
+            
+            print(f"   Simulating inode changes for {len(records)} records...")
+            
+            # Update each record with a new fake inode but keep path/mtime/size/md5
+            for inode, path, mtime, size, md5 in records:
+                if path and path != '':
+                    # Generate a new fake inode (simulating post-reboot inode change)
+                    new_inode = inode + 1000000
+                    
+                    # Update the record with new inode but same other data
+                    cursor.execute(
+                        "UPDATE state SET inode = ? WHERE inode = ?",
+                        (new_inode, inode)
+                    )
+            
+            conn.commit()
+            conn.close()
+            print("   Inode simulation completed - old inodes replaced with new ones")
+        
+        print("\n7. Running status again with changed inodes...")
+        print("   With the fix, this should NOT recompute MD5s!")
+        print("   It should find cached entries by path+mtime+size fallback.")
+        # Run status again - with the fix, this should NOT recompute MD5s
+        main(['status'])
+        
+        print("\n" + "="*60)
+        print("FIX VERIFICATION COMPLETE")
+        print("="*60)
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        print(f"\nCleaned up test directory: {test_dir}")
+
+if __name__ == "__main__":
+    # Enable info logging to see the MD5 computation messages
+    logger.set_level("info")
+    test_fix_with_simulated_inode_change()

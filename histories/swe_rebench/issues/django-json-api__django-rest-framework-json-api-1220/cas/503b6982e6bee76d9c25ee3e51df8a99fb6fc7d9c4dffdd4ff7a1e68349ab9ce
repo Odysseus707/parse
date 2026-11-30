@@ -1,0 +1,146 @@
+#!/usr/bin/env python
+"""
+Final verification that the exact issue from the bug report is fixed.
+"""
+
+import os
+import sys
+import django
+from django.conf import settings
+from django.test import RequestFactory
+from django.http import QueryDict
+
+# Setup Django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+django.setup()
+
+# Import required modules  
+from rest_framework.exceptions import ParseError
+from rest_framework_json_api import serializers
+from rest_framework_json_api.views import ModelViewSet
+from tests.models import BasicModel
+
+
+class TestSerializer(serializers.ModelSerializer):
+    """A test serializer without included_serializers - matches bug report scenario"""
+    
+    class Meta:
+        model = BasicModel
+        fields = ('text',)
+
+
+class TestViewSet(ModelViewSet):
+    serializer_class = TestSerializer
+    queryset = BasicModel.objects.all()
+
+
+def simulate_original_bug_scenario():
+    """
+    Simulate the exact scenario from the original bug report:
+    - Browseable API access
+    - Invalid include parameter ('foo')
+    - Should NOT cause unhandled exception
+    """
+    print("=== Simulating Original Bug Scenario ===")
+    print("Browseable API request with invalid include parameter 'foo'")
+    
+    factory = RequestFactory()
+    
+    # Simulate browseable API request (HTML Accept header like real browser)
+    request = factory.get('/some-endpoint/', HTTP_ACCEPT='text/html')
+    # Add the problematic include parameter from the bug report
+    request.query_params = QueryDict('include=foo')
+    
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    view.format_kwarg = None
+    
+    print("Attempting serializer initialization (this used to crash)...")
+    
+    try:
+        # This is exactly what caused the stack trace in the bug report:
+        # File ".../rest_framework/renderers.py", line 554, in get_raw_data_form
+        #     serializer = view.get_serializer()
+        serializer = view.get_serializer()
+        
+        print("✅ SUCCESS: No unhandled exception!")
+        print("✅ Browseable API can now render forms properly")
+        print("✅ The original bug has been FIXED")
+        return True
+        
+    except ParseError as e:
+        print(f"❌ FAILURE: ParseError still thrown: {e}")
+        print("❌ This would still cause the unhandled exception in browseable API")
+        return False
+    except Exception as e:
+        print(f"❌ FAILURE: Unexpected exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def verify_programmatic_behavior_preserved():
+    """
+    Verify that programmatic API clients still get proper error responses.
+    """
+    print("\n=== Verifying Programmatic Behavior Preserved ===")
+    print("Programmatic API request with invalid include parameter 'foo'")
+    
+    factory = RequestFactory()
+    
+    # Simulate programmatic API request (no HTML Accept header)
+    request = factory.get('/some-endpoint/')
+    request.query_params = QueryDict('include=foo')
+    
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    view.format_kwarg = None
+    
+    print("Attempting serializer initialization (should raise ParseError)...")
+    
+    try:
+        serializer = TestSerializer(context={'request': request, 'view': view})
+        print("❌ FAILURE: ParseError should have been raised for API request")
+        return False
+        
+    except ParseError as e:
+        print(f"✅ SUCCESS: ParseError correctly raised: {e}")
+        print("✅ Programmatic clients still get proper error handling")
+        return True
+    except Exception as e:
+        print(f"❌ FAILURE: Unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+
+def main():
+    print("FINAL VERIFICATION: Testing the fix for the original bug report")
+    print("=" * 70)
+    print("Issue: Validation of include parameter causes unhandled exception")
+    print("       in browseable API but works correctly for programmatic clients")
+    print("=" * 70)
+    
+    test1 = simulate_original_bug_scenario()
+    test2 = verify_programmatic_behavior_preserved()
+    
+    print("\n" + "=" * 70)
+    print("FINAL RESULTS:")
+    print(f"Browseable API fix: {'✅ PASS' if test1 else '❌ FAIL'}")
+    print(f"Programmatic API preserved: {'✅ PASS' if test2 else '❌ FAIL'}")
+    
+    if test1 and test2:
+        print("\n🎉 ALL TESTS PASSED!")
+        print("🎉 The bug has been successfully fixed!")
+        print("🎉 Backward compatibility is maintained!")
+        return 0
+    else:
+        print("\n💥 SOME TESTS FAILED!")
+        print("💥 The fix needs more work!")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

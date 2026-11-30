@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Debug script to understand the axis handling issue."""
+
+import numpy_groupies as npg
+import numpy as np
+from numpy_groupies.utils_numpy import input_validation
+
+print("=== Debugging the axis handling ===")
+
+# Create test data
+x = np.array([
+    [ 1.,  2.],     # Row 0 -> group 1
+    [ 4.,  4.],     # Row 1 -> group 2  
+    [ 5.,  2.],     # Row 2 -> group 2
+    [np.nan,  3.],  # Row 3 -> group 0
+    [ 8.,  7.]]     # Row 4 -> group 1
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+func = 'nanmax'
+fill_value = np.nan
+axis = 0
+
+print("Original data:")
+print("x.shape:", x.shape)
+print("x:")
+print(x)
+print("group_idx:", group_idx)
+print()
+
+# Let's manually trace what happens in input_validation
+print("=== Manual tracing of input_validation ===")
+iv_result = input_validation(group_idx, x, size=None, order='C', axis=axis, func=func)
+group_idx_processed, a_processed, flat_size, ndim_idx, size_out, unravel_shape = iv_result
+
+print("After input_validation:")
+print("group_idx_processed:", group_idx_processed)
+print("a_processed:", a_processed)
+print("flat_size:", flat_size)
+print("ndim_idx:", ndim_idx)
+print("size_out:", size_out)
+print("unravel_shape:", unravel_shape)
+print()
+
+# Let's see what the raveling does
+print("=== Understanding the raveling process ===")
+print("Original group_idx:", group_idx)
+print("Original x:", x)
+print("x.ravel():", x.ravel())
+
+# Let's manually do what _ravel_group_idx should do
+from numpy_groupies.utils_numpy import _ravel_group_idx
+
+size_calc = int(np.max(group_idx)) + 1
+print("size_calc (max group_idx + 1):", size_calc)
+
+group_idx_raveled, size_raveled = _ravel_group_idx(group_idx, x, axis, None, 'C')
+print("group_idx after _ravel_group_idx:", group_idx_raveled)
+print("size after _ravel_group_idx:", size_raveled)
+print()
+
+# Let's check what happens with manual ravel_multi_index
+print("=== Manual ravel_multi_index check ===")
+# For axis=0, we want to broadcast group_idx along axis 0
+ndim_a = x.ndim  # 2
+group_idx_in = group_idx  # [1, 2, 2, 0, 1]
+
+# Build the multidimensional indices
+multi_idx = []
+sizes = []
+for ii, s in enumerate(x.shape):
+    if ii == axis:  # axis 0
+        ii_idx = group_idx_in  # [1, 2, 2, 0, 1]
+        ii_shape = [1] * ndim_a
+        ii_shape[ii] = s  # [5, 1]
+        multi_idx.append(ii_idx.reshape(ii_shape))
+        sizes.append(size_calc)  # 3
+    else:  # axis 1  
+        ii_idx = np.arange(s)  # [0, 1]
+        ii_shape = [1] * ndim_a
+        ii_shape[ii] = s  # [1, 2]
+        multi_idx.append(ii_idx.reshape(ii_shape))
+        sizes.append(s)  # 2
+
+print("Multi-dimensional indices:")
+for i, idx in enumerate(multi_idx):
+    print(f"  Axis {i}: shape {idx.shape}")
+    print(f"    {idx}")
+
+print("Sizes for ravel_multi_index:", sizes)
+
+manual_raveled = np.ravel_multi_index(multi_idx, sizes, order='C')
+print("Manual raveled result:")
+print(manual_raveled)
+print("Shape:", manual_raveled.shape)
+print()
+
+# Now let's see what the flattened data looks like
+print("=== Flattened data ===")
+print("x.ravel():", x.ravel())
+print("Length:", len(x.ravel()))
+
+# Let's manually do the aggregation to see what should happen
+print("=== Manual aggregation understanding ===")
+# The raveled group indices map positions in the flattened array to groups
+# Position 0 in flattened array (x[0,0]=1) -> group 2
+# Position 1 in flattened array (x[0,1]=2) -> group 3  
+# Position 2 in flattened array (x[1,0]=4) -> group 4
+# Position 3 in flattened array (x[1,1]=4) -> group 5
+# Position 4 in flattened array (x[2,0]=5) -> group 4
+# Position 5 in flattened array (x[2,1]=2) -> group 5
+# Position 6 in flattened array (x[3,0]=nan) -> group 0
+# Position 7 in flattened array (x[3,1]=3) -> group 1
+# Position 8 in flattened array (x[4,0]=8) -> group 2
+# Position 9 in flattened array (x[4,1]=7) -> group 3
+
+# But this seems wrong. Let me recheck the ravel_multi_index calculation.
+
+# Actually, let me check what the expected grouping should be:
+print("=== Expected grouping ===")
+print("Row 0 [1., 2.] -> group 1")  
+print("Row 1 [4., 4.] -> group 2")
+print("Row 2 [5., 2.] -> group 2") 
+print("Row 3 [nan, 3.] -> group 0")
+print("Row 4 [8., 7.] -> group 1")
+print()
+print("So we should get 3 groups:")
+print("Group 0: [nan, 3.] -> nanmax -> [nan, 3]")  
+print("Group 1: [1., 2.] and [8., 7.] -> nanmax -> [nanmax(1,8), nanmax(2,7)] = [8, 7]")
+print("Group 2: [4., 4.] and [5., 2.] -> nanmax -> [nanmax(4,5), nanmax(4,2)] = [5, 4]")
+print()
+print("Expected output shape: (3, 2) - 3 groups, 2 columns")
+print("Expected output:")
+expected = np.array([[np.nan,  3.],
+                     [ 8.,  7.],
+                     [ 5.,  4.]])
+print(expected)

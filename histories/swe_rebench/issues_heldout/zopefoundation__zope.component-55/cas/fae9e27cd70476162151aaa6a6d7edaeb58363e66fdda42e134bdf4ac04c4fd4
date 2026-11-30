@@ -1,0 +1,164 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility factory permission issue.
+
+This script demonstrates that utilities registered with a factory and permission
+attribute do not properly wrap the factory with protectedFactory, unlike
+adapters and subscribers.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+from zope.configuration.config import ConfigurationContext
+
+class ITestUtility(Interface):
+    """A test utility interface."""
+    
+    def do_something():
+        """Do something."""
+
+@implementer(ITestUtility)
+class TestUtilityFactory(object):
+    """A factory that creates test utilities."""
+    
+    def __init__(self):
+        self.value = "test"
+        
+    def do_something(self):
+        return self.value
+
+def test_utility_with_factory_and_permission():
+    """Test that utility registration respects factory permissions."""
+    print("Testing utility registration with factory and permission...")
+    
+    # Create a mock configuration context
+    class MockContext(object):
+        def __init__(self):
+            self.actions = []
+            
+        def action(self, discriminator, callable, args, kw=None):
+            self.actions.append({
+                'discriminator': discriminator,
+                'callable': callable,
+                'args': args,
+                'kw': kw or {}
+            })
+    
+    ctx = MockContext()
+    
+    # Register utility with factory and permission
+    utility(ctx, provides=ITestUtility, factory=TestUtilityFactory, permission='test.permission')
+    
+    print(f"Number of actions: {len(ctx.actions)}")
+    
+    # Check the registerUtility action
+    register_action = None
+    for action in ctx.actions:
+        if action['args'] and len(action['args']) > 0 and action['args'][0] == 'registerUtility':
+            register_action = action
+            break
+    
+    if register_action:
+        print(f"Register action found: {register_action}")
+        factory_arg = register_action['kw'].get('factory')
+        print(f"Factory argument: {factory_arg}")
+        
+        # Check if the factory was wrapped with protectedFactory
+        if hasattr(factory_arg, 'factory'):
+            print("✓ Factory was wrapped (has .factory attribute)")
+            if factory_arg.factory is TestUtilityFactory:
+                print("✓ Wrapped factory points to original factory")
+            else:
+                print("✗ Wrapped factory doesn't point to original")
+        else:
+            print("✗ Factory was NOT wrapped with protectedFactory")
+            print("  This is the BUG - the factory should be wrapped!")
+            return False
+    else:
+        print("✗ No registerUtility action found")
+        return False
+        
+    return True
+
+def test_adapter_with_factory_and_permission():
+    """Test that adapter registration correctly wraps factory with permissions."""
+    print("\nTesting adapter registration with factory and permission for comparison...")
+    
+    from zope.component.zcml import adapter
+    from zope.interface import Interface
+    
+    class ITarget(Interface):
+        pass
+    
+    class ISource(Interface):
+        pass
+    
+    class AdapterFactory(object):
+        def __init__(self, context):
+            pass
+    
+    class MockContext(object):
+        def __init__(self):
+            self.actions = []
+            
+        def action(self, discriminator, callable, args, kw=None):
+            self.actions.append({
+                'discriminator': discriminator,
+                'callable': callable,
+                'args': args,
+                'kw': kw or {}
+            })
+    
+    ctx = MockContext()
+    
+    # Register adapter with factory and permission
+    adapter(ctx, factory=[AdapterFactory], provides=ITarget, for_=[ISource], permission='test.permission')
+    
+    print(f"Number of actions: {len(ctx.actions)}")
+    
+    # Check the registerAdapter action
+    register_action = None
+    for action in ctx.actions:
+        if action['args'] and len(action['args']) > 0 and action['args'][0] == 'registerAdapter':
+            register_action = action
+            break
+    
+    if register_action:
+        print(f"Register action found")
+        factory_arg = register_action['args'][1]
+        print(f"Factory argument type: {type(factory_arg)}")
+        
+        # Check if the factory was wrapped with protectedFactory
+        # It should be wrapped by securityAdapterFactory which wraps protectedFactory
+        if hasattr(factory_arg, 'factory') or str(type(factory_arg)).find('AdapterFactory') != -1:
+            print("✓ Factory was wrapped properly")
+            return True
+        else:
+            print("✗ Factory was NOT wrapped")
+            return False
+    else:
+        print("✗ No registerAdapter action found")
+        return False
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("REPRODUCING UTILITY FACTORY PERMISSION ISSUE")
+    print("=" * 60)
+    
+    utility_ok = test_utility_with_factory_and_permission()
+    adapter_ok = test_adapter_with_factory_and_permission()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Utility with factory+permission: {'PASS' if utility_ok else 'FAIL (BUG)'}")
+    print(f"Adapter with factory+permission:  {'PASS' if adapter_ok else 'FAIL'}")
+    print("=" * 60)
+    
+    if not utility_ok:
+        print("\nThe issue is confirmed: utilities with factory and permission")
+        print("do not wrap the factory with protectedFactory.")
+        exit(1)
+    else:
+        print("\nNo issue detected.")
+        exit(0)

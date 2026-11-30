@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Trace the actual computation to see what's happening.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def trace_computation():
+    """Trace the actual computation"""
+    print("Tracing computation...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382, 1822, 7970], dtype=float)
+
+    # Multiple receiver locations
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # (2, 3) shape
+    
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Conductivity model
+    thicknesses = np.array([40.0, 40.0])
+    conductivity_model = np.array([1e-3, 1e-3, 1e-3])
+
+    # Define a mapping for conductivities
+    n_layer = len(conductivity_model)
+    conductivity_map = maps.IdentityMap(nP=n_layer)
+
+    # Define the 1D simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=conductivity_map
+    )
+
+    # Set the model first
+    simulation.model = conductivity_model
+    
+    # Manually call the coefficient computation to trace it
+    print("Calling _compute_coefficients...")
+    simulation._compute_coefficients()
+    
+    print(f"After coefficient computation:")
+    print(f"  _C0s.shape: {simulation._C0s.shape}")
+    print(f"  _C1s.shape: {simulation._C1s.shape}")
+    print(f"  _W.shape: {simulation._W.shape}")
+    print(f"  _lambs.shape: {simulation._lambs.shape}")
+    print(f"  survey.nD: {survey.nD}")
+    
+    # Now let's manually trace what happens in fields
+    print("\nManually tracing fields computation...")
+    
+    C0s = simulation._C0s
+    C1s = simulation._C1s
+    W = simulation._W
+
+    frequencies_array = np.array(survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+
+    from geoana.kernels.tranverse_electric_reflections import rTE_forward
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    print(f"  rTE.shape: {rTE.shape}")
+    
+    rTE = rTE[i_freq]
+    print(f"  rTE[i_freq].shape: {rTE.shape}")
+    
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    print(f"  rTE after take_along_axis.shape: {rTE.shape}")
+    
+    term1 = (C0s * rTE) @ simulation._fhtfilt.j0
+    term2 = (C1s * rTE) @ simulation._fhtfilt.j1
+    intermediate = term1 + term2
+    print(f"  term1.shape: {term1.shape}")
+    print(f"  term2.shape: {term2.shape}")
+    print(f"  intermediate.shape: {intermediate.shape}")
+    
+    print(f"  W.shape: {W.shape}")
+    print(f"  Trying W @ intermediate...")
+    
+    try:
+        v = W @ intermediate
+        print(f"  Success! v.shape: {v.shape}")
+        return True
+    except Exception as e:
+        print(f"  Failed: {e}")
+        return False
+
+if __name__ == "__main__":
+    trace_computation()

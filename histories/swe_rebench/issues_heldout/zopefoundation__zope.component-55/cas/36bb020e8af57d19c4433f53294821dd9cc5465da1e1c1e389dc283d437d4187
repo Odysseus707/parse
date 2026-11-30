@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the utility factory permission issue.
+
+This script demonstrates that utilities registered with factory and permission
+do not get wrapped with protectedFactory, unlike adapters and subscribers.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+from zope.configuration.xmlconfig import ZopeXMLConfigurationFile
+
+
+# Mock configuration context for testing
+class MockConfigContext:
+    def __init__(self):
+        self._actions = []
+    
+    def action(self, discriminator, callable, args=(), kw=None):
+        self._actions.append((discriminator, {
+            'callable': callable,
+            'args': args,
+            'kw': kw or {}
+        }))
+
+
+def test_utility_factory_without_permission():
+    """Test utility registration with factory but no permission - should work normally"""
+    print("=== Testing utility with factory, no permission ===")
+    
+    @implementer(Interface)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    utility(context, factory=TestFactory, provides=Interface)
+    
+    print(f"Actions count: {len(context._actions)}")
+    if context._actions:
+        action = context._actions[0][1]
+        print(f"Factory in action args: {action['args'][1]}")  
+        print(f"Factory in action kw: {action['kw'].get('factory')}")
+        print("SUCCESS: Utility registered without permission")
+
+
+def test_utility_factory_with_permission_current_behavior():
+    """Test utility registration with factory and permission - currently broken"""
+    print("\n=== Testing utility with factory and permission (CURRENT BEHAVIOR) ===")
+    
+    @implementer(Interface)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    
+    try:
+        utility(context, factory=TestFactory, provides=Interface, permission='testing')
+        
+        print(f"Actions count: {len(context._actions)}")
+        if context._actions:
+            action = context._actions[0][1]
+            component_arg = action['args'][1]  # component argument
+            factory_kw = action['kw'].get('factory')  # factory keyword arg
+            
+            print(f"Component argument: {component_arg}")
+            print(f"Factory in kw: {factory_kw}")
+            
+            # Check if the factory was wrapped with protectedFactory
+            if factory_kw is not None:
+                print("Factory was passed in kw - checking if it's wrapped...")
+                # This is where we'd expect to see protectedFactory wrapping
+                # but currently it won't be wrapped
+                if hasattr(factory_kw, 'factory'):
+                    print("SUCCESS: Factory is wrapped (has .factory attribute)")
+                else:
+                    print("ISSUE: Factory should be wrapped with protectedFactory but isn't!")
+            else:
+                print("No factory in kw - unexpected!")
+                
+    except Exception as e:
+        print(f"ERROR: {e}")
+
+
+def test_adapter_factory_with_permission_working():
+    """Test adapter registration with factory and permission - should work correctly"""
+    print("\n=== Testing adapter with factory and permission (WORKING) ===")
+    
+    from zope.component.zcml import adapter
+    
+    class TestForInterface(Interface):
+        pass
+        
+    @implementer(Interface)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    
+    try:
+        adapter(context, factory=(TestFactory,), for_=(TestForInterface,), provides=Interface, permission='testing')
+        
+        print(f"Actions count: {len(context._actions)}")
+        if context._actions:
+            action = context._actions[0][1]
+            factory_arg = action['args'][1]  # factory argument
+            
+            print(f"Factory argument: {factory_arg}")
+            
+            # Check if the factory was wrapped with protectedFactory
+            if hasattr(factory_arg, 'factory'):
+                print("SUCCESS: Factory is wrapped (has .factory attribute)")
+                print(f"Original factory: {factory_arg.factory}")
+            else:
+                print("ISSUE: Factory should be wrapped but isn't!")
+                
+    except Exception as e:
+        print(f"ERROR: {e}")
+
+
+if __name__ == '__main__':
+    print("Reproducing utility factory permission issue...\n")
+    
+    test_utility_factory_without_permission()
+    test_utility_factory_with_permission_current_behavior() 
+    test_adapter_factory_with_permission_working()
+    
+    print("\n=== SUMMARY ===")
+    print("The issue is confirmed: utility registrations with factory+permission")
+    print("do not wrap the factory with protectedFactory, unlike adapters/subscribers.")

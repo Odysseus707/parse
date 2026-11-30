@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+
+import os
+import tempfile
+import subprocess
+import sys
+from unittest.mock import patch, MagicMock
+
+# Add the current directory to the path so we can import artifactory
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+import artifactory
+from artifactory import ArtifactoryPath
+
+def test_fix_for_parameters_and_explode_archive():
+    """Test that the fix works for the reported issue"""
+    
+    # Create a temporary tarball to test with
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        # Create a test file and tarball
+        with open(test_file, 'w') as f:
+            f.write("test content")
+        
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+        
+        # Mock the HTTP responses 
+        mock_rest_put_stream_calls = []
+        mock_set_properties_calls = []
+        
+        def mock_rest_put_stream(url, fobj, **kwargs):
+            mock_rest_put_stream_calls.append({
+                'url': url,
+                'headers': kwargs.get('headers', {}),
+                'call_type': 'rest_put_stream'
+            })
+            # Return success
+            return ("OK", 201)
+            
+        def mock_set_properties(pathobj, props, recursive):
+            mock_set_properties_calls.append({
+                'pathobj': pathobj,
+                'props': props,
+                'recursive': recursive,
+                'call_type': 'set_properties'
+            })
+            # Return success
+            return "OK"
+        
+        # Apply mocks
+        with patch.object(artifactory._ArtifactoryAccessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+            with patch.object(artifactory._ArtifactoryAccessor, 'set_properties', side_effect=mock_set_properties):
+                
+                # Create ArtifactoryPath 
+                artifactory_path = ArtifactoryPath("http://dummy/artifactory/repo/test.tar")
+                
+                # Mock is_dir to avoid HTTP calls
+                artifactory_path._accessor.is_dir = MagicMock(return_value=False)
+                
+                # Test the fix: this should now work without throwing the error
+                artifactory_path.deploy_file(
+                    tar_file, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                # Verify the calls made
+                print("Number of rest_put_stream calls:", len(mock_rest_put_stream_calls))
+                print("Number of set_properties calls:", len(mock_set_properties_calls))
+                
+                # Should have made exactly 2 calls:
+                # 1. rest_put_stream for uploading the file with explode headers (no parameters in URL)
+                # 2. set_properties for setting the parameters
+                if len(mock_rest_put_stream_calls) == 1 and len(mock_set_properties_calls) == 1:
+                    upload_call = mock_rest_put_stream_calls[0]
+                    props_call = mock_set_properties_calls[0]
+                    
+                    # Check that the upload URL does NOT contain parameters
+                    upload_url = upload_call['url']
+                    print(f"Upload URL: {upload_url}")
+                    if ';deb.architecture=amd64' not in upload_url:
+                        print("✓ Upload URL correctly avoids parameters")
+                    else:
+                        print("✗ Upload URL incorrectly contains parameters")
+                        return False
+                        
+                    # Check that explode headers are present
+                    headers = upload_call['headers']
+                    print(f"Upload headers: {headers}")
+                    if headers.get('X-Explode-Archive') == 'true':
+                        print("✓ Explode archive header correctly set")
+                    else:
+                        print("✗ Explode archive header missing or incorrect")
+                        return False
+                        
+                    # Check that parameters were set via set_properties
+                    props = props_call['props']
+                    print(f"Properties set: {props}")
+                    if props == {"deb.architecture": "amd64"}:
+                        print("✓ Parameters correctly set via set_properties")
+                        print("\n🎉 FIX VERIFICATION SUCCESSFUL!")
+                        return True
+                    else:
+                        print("✗ Parameters not set correctly")
+                        return False
+                else:
+                    print(f"✗ Wrong number of calls - expected 1 upload + 1 properties, got {len(mock_rest_put_stream_calls)} + {len(mock_set_properties_calls)}")
+                    return False
+
+def test_backward_compatibility():
+    """Test that existing functionality still works"""
+    
+    print("\n=== Testing backward compatibility ===")
+    
+    # Test 1: parameters without explode_archive (should work as before)
+    mock_calls = []
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        mock_calls.append({'url': url, 'type': 'no_explode'})
+        return ("OK", 201)
+    
+    with patch.object(artifactory._ArtifactoryAccessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        accessor = artifactory._ArtifactoryAccessor()
+        pathobj = MagicMock()
+        pathobj.__str__ = MagicMock(return_value="http://server/repo/test.txt")
+        
+        from io import BytesIO
+        fobj = BytesIO(b"test")
+        
+        # Call deploy with parameters but no explode
+        accessor.deploy(
+            pathobj=pathobj,
+            fobj=fobj,
+            parameters={"key": "value"},
+            explode_archive=False
+        )
+        
+        # Should have 1 call with parameters in URL
+        if len(mock_calls) == 1:
+            url = mock_calls[0]['url']
+            if ';key=value' in url:
+                print("✓ Parameters in URL when no explode_archive (backward compatible)")
+            else:
+                print("✗ Parameters missing from URL")
+                return False
+        else:
+            print("✗ Wrong number of calls")
+            return False
+    
+    # Test 2: explode_archive without parameters (should work as before)
+    mock_calls = []
+    def mock_rest_put_stream_2(url, fobj, **kwargs):
+        mock_calls.append({'url': url, 'headers': kwargs.get('headers', {}), 'type': 'no_params'})
+        return ("OK", 201)
+    
+    with patch.object(artifactory._ArtifactoryAccessor, 'rest_put_stream', side_effect=mock_rest_put_stream_2):
+        accessor = artifactory._ArtifactoryAccessor()
+        pathobj = MagicMock()
+        pathobj.__str__ = MagicMock(return_value="http://server/repo/test.tar")
+        
+        from io import BytesIO
+        fobj = BytesIO(b"test")
+        
+        # Call deploy with explode but no parameters
+        accessor.deploy(
+            pathobj=pathobj,
+            fobj=fobj,
+            parameters=None,
+            explode_archive=True
+        )
+        
+        # Should have 1 call with explode header but no parameters in URL
+        if len(mock_calls) == 1:
+            call = mock_calls[0]
+            url = call['url']
+            headers = call['headers']
+            if ';key=value' not in url and headers.get('X-Explode-Archive') == 'true':
+                print("✓ Explode archive works without parameters (backward compatible)")
+                return True
+            else:
+                print("✗ Issue with explode archive without parameters")
+                return False
+        else:
+            print("✗ Wrong number of calls")
+            return False
+
+if __name__ == "__main__":
+    print("Testing the fix for deploy_file with parameters and explode_archive...")
+    
+    # Test the main fix
+    success1 = test_fix_for_parameters_and_explode_archive()
+    
+    # Test backward compatibility
+    success2 = test_backward_compatibility()
+    
+    if success1 and success2:
+        print("\n🎉 ALL TESTS PASSED!")
+        sys.exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED!")
+        sys.exit(1)

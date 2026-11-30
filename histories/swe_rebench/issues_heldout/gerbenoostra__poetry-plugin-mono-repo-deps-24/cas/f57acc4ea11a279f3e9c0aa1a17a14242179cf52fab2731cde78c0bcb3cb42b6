@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where pyproject.toml file in built package 
+still contains path dependencies even though they are replaced in metadata.
+"""
+
+import os
+import tempfile
+import tarfile
+import zipfile
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def create_test_project():
+    """Create a test project with path dependencies."""
+    
+    # Create temporary directory for our test
+    test_dir = Path(tempfile.mkdtemp(prefix="mono_repo_test_"))
+    print(f"Creating test project in: {test_dir}")
+    
+    # Create lib-a (dependency)
+    lib_a_dir = test_dir / "lib-a"
+    lib_a_dir.mkdir()
+    
+    # lib-a pyproject.toml
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.1.0"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+    
+    # lib-a package
+    lib_a_pkg = lib_a_dir / "lib_a"
+    lib_a_pkg.mkdir()
+    (lib_a_pkg / "__init__.py").write_text('__version__ = "0.1.0"\n')
+    
+    # Create main project (depends on lib-a via path)
+    main_dir = test_dir / "main-project"
+    main_dir.mkdir()
+    
+    # main project pyproject.toml with path dependency
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-project"
+version = "1.0.0"
+description = "Main project with path dependency"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = { path = "../lib-a", develop = true }
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+    
+    # main package
+    main_pkg = main_dir / "main_project"
+    main_pkg.mkdir()
+    (main_pkg / "__init__.py").write_text('__version__ = "1.0.0"\n')
+    
+    return test_dir, main_dir, lib_a_dir
+
+
+def build_project(main_dir):
+    """Build the project using poetry."""
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(main_dir)
+        
+        # Run poetry build
+        print("Running poetry build...")
+        result = subprocess.run([
+            sys.executable, "-m", "poetry", "build"
+        ], capture_output=True, text=True)
+        
+        print("STDOUT:", result.stdout)
+        print("STDERR:", result.stderr)
+        print("Return code:", result.returncode)
+        
+        return result.returncode == 0
+    finally:
+        os.chdir(old_cwd)
+
+
+def check_built_artifacts(main_dir):
+    """Check if the built artifacts contain path dependencies in pyproject.toml."""
+    dist_dir = main_dir / "dist"
+    if not dist_dir.exists():
+        print("No dist directory found!")
+        return False
+    
+    issues_found = []
+    
+    for artifact in dist_dir.iterdir():
+        if artifact.suffix == ".gz":  # sdist
+            print(f"Checking sdist: {artifact.name}")
+            with tarfile.open(artifact, "r:gz") as tar:
+                # Look for pyproject.toml in the archive
+                pyproject_members = [member for member in tar.getmembers() 
+                                   if member.name.endswith("/pyproject.toml")]
+                
+                for member in pyproject_members:
+                    print(f"  Found pyproject.toml: {member.name}")
+                    # Extract and read the content
+                    f = tar.extractfile(member)
+                    if f:
+                        content = f.read().decode('utf-8')
+                        print(f"  Content:\n{content}")
+                        
+                        # Check if it still contains path dependencies
+                        if "path =" in content and ".." in content:
+                            issues_found.append(f"SDist {artifact.name} contains path dependencies in pyproject.toml")
+                            
+        elif artifact.suffix == ".whl":  # wheel
+            print(f"Checking wheel: {artifact.name}")
+            with zipfile.ZipFile(artifact, "r") as wheel:
+                # Look for pyproject.toml in the wheel
+                pyproject_files = [name for name in wheel.namelist() 
+                                 if "pyproject.toml" in name]
+                
+                for pyproject_file in pyproject_files:
+                    print(f"  Found pyproject.toml: {pyproject_file}")
+                    # Read the content
+                    content = wheel.read(pyproject_file).decode('utf-8')
+                    print(f"  Content:\n{content}")
+                    
+                    # Check if it still contains path dependencies
+                    if "path =" in content and ".." in content:
+                        issues_found.append(f"Wheel {artifact.name} contains path dependencies in pyproject.toml")
+    
+    return issues_found
+
+
+def main():
+    """Main function to reproduce the issue."""
+    print("=== Reproducing pyproject.toml path dependency issue ===")
+    
+    # Create test project
+    test_dir, main_dir, lib_a_dir = create_test_project()
+    
+    try:
+        # Build the project
+        success = build_project(main_dir)
+        if not success:
+            print("Build failed!")
+            return 1
+        
+        # Check built artifacts
+        issues = check_built_artifacts(main_dir)
+        
+        if issues:
+            print("\n=== ISSUES FOUND ===")
+            for issue in issues:
+                print(f"❌ {issue}")
+            print("\nThe issue is reproduced: pyproject.toml in built artifacts still contains path dependencies.")
+            return 1
+        else:
+            print("\n✅ No issues found - pyproject.toml files are clean!")
+            return 0
+            
+    finally:
+        # Cleanup
+        print(f"\nCleaning up {test_dir}")
+        shutil.rmtree(test_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

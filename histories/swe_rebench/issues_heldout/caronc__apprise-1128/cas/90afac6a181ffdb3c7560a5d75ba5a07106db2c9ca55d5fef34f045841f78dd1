@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+Test backward compatibility - ensure Matrix v2 still works correctly.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+import requests
+
+
+def test_matrix_v2_compatibility():
+    """Test that Matrix v2 still works without transaction IDs."""
+    
+    print("=== Matrix v2 Backward Compatibility Test ===")
+    
+    # Create a Matrix notification instance with v2
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#testroom'],
+        version='2'  # Matrix v2
+    )
+    
+    # Mock responses
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#testroom:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    mock_response = MagicMock()
+    mock_response.content = str(response_obj).replace("'", '"').encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track URLs
+    called_paths = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests."""
+        # Extract path from URL
+        path = url.replace('http://localhost', '')
+        called_paths.append(path)
+        print(f"PUT Path: {path}")
+        return mock_response
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests."""
+        return mock_response
+        
+    def track_get(url, *args, **kwargs):
+        """Track GET requests."""
+        return mock_response
+    
+    print("\n--- Sending messages with Matrix v2 ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        for i in range(3):
+            result = obj.send(body=f"V2 Message {i+1}")
+            print(f"Message {i+1}: {'✓ Success' if result else '✗ Failed'}")
+    
+    # Verify v2 paths (no transaction IDs)
+    v2_send_paths = [path for path in called_paths if '/send/m.room.message' in path and '/v2/' in path]
+    print(f"V2 send paths: {v2_send_paths}")
+    
+    # V2 paths should NOT have transaction IDs
+    for path in v2_send_paths:
+        if path.endswith('/0') or '/send/m.room.message/' in path and path[-1].isdigit():
+            print(f"❌ V2 path incorrectly contains transaction ID: {path}")
+            return False
+    
+    print("✅ Matrix v2 works correctly (no transaction IDs)")
+    return True
+
+
+def test_matrix_v3_transaction_ids():
+    """Test that Matrix v3 correctly uses transaction IDs."""
+    
+    print("\n=== Matrix v3 Transaction ID Test ===")
+    
+    # Create a Matrix notification instance with v3
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#testroom'],
+        version='3'  # Matrix v3
+    )
+    
+    # Mock responses
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#testroom:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    mock_response = MagicMock()
+    mock_response.content = str(response_obj).replace("'", '"').encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track transaction IDs
+    transaction_ids = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests to capture transaction IDs."""
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            transaction_ids.append(int(txn_id))
+            print(f"Transaction ID: {txn_id}")
+        return mock_response
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests."""
+        return mock_response
+        
+    def track_get(url, *args, **kwargs):
+        """Track GET requests."""
+        return mock_response
+    
+    print("\n--- Sending messages with Matrix v3 ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        for i in range(4):
+            result = obj.send(body=f"V3 Message {i+1}")
+            print(f"Message {i+1}: {'✓ Success' if result else '✗ Failed'}")
+    
+    print(f"Transaction IDs used: {transaction_ids}")
+    
+    # Verify sequential transaction IDs
+    expected_ids = [0, 1, 2, 3]
+    if transaction_ids == expected_ids:
+        print("✅ Matrix v3 uses correct sequential transaction IDs")
+        return True
+    else:
+        print(f"❌ Matrix v3 transaction IDs incorrect. Expected: {expected_ids}, Got: {transaction_ids}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_matrix_v2_compatibility()
+    success2 = test_matrix_v3_transaction_ids()
+    
+    if success1 and success2:
+        print("\n🎉 All backward compatibility tests passed!")
+        sys.exit(0)
+    else:
+        print("\n💥 Some compatibility tests failed!")
+        sys.exit(1)

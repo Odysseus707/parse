@@ -1,0 +1,103 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Reproduction script for ESLProtocol.connect socket cleanup issue.
+
+This script reproduces the scenario where OutboundSession.connect() fails 
+due to a socket that is already closed, but the socket is not properly cleaned up.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_connect_with_closed_socket():
+    """Test that reproduces the socket cleanup issue."""
+    
+    print("Creating mock socket...")
+    # Create a mock socket that simulates being closed
+    sock_mock = mock.MagicMock()
+    # Configure the send method to raise an exception (simulating closed socket)
+    sock_mock.send.side_effect = BrokenPipeError("Socket is closed")
+    sock_mock.close = mock.MagicMock()
+    
+    print("Creating OutboundSession...")
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    print("Verifying initial state...")
+    # Verify the session is initially connected
+    assert session.connected == True
+    assert session.sock == sock_mock
+    
+    print("Attempting to connect (should fail)...")
+    try:
+        # This should fail because the socket.send will raise an exception
+        session.connect()
+        print("ERROR: Connect should have failed!")
+        return False
+    except Exception as e:
+        print(f"Expected exception caught: {type(e).__name__}: {e}")
+        
+    print("Checking if socket was cleaned up...")
+    # Check if the socket was properly closed
+    # In the buggy version, sock.close() should NOT be called
+    if sock_mock.close.called:
+        print("GOOD: Socket was properly closed")
+        return True
+    else:
+        print("BAD: Socket was NOT closed - resource leak possible")
+        return False
+
+
+def test_connect_with_outbound_gone_away():
+    """Test that reproduces the OutboundSessionHasGoneAway exception case."""
+    
+    print("\n--- Testing OutboundSessionHasGoneAway case ---")
+    print("Creating mock socket...")
+    sock_mock = mock.MagicMock()
+    # Configure the send method to raise OutboundSessionHasGoneAway
+    sock_mock.send.side_effect = esl.OutboundSessionHasGoneAway()
+    sock_mock.close = mock.MagicMock()
+    
+    print("Creating OutboundSession...")
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    print("Verifying initial state...")
+    assert session.connected == True
+    assert session.sock == sock_mock
+    
+    print("Attempting to connect (should fail with OutboundSessionHasGoneAway)...")
+    try:
+        session.connect()
+        print("ERROR: Connect should have failed!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("Expected OutboundSessionHasGoneAway exception caught")
+        
+    print("Checking if socket was cleaned up...")
+    # Check if the socket was properly closed
+    if sock_mock.close.called:
+        print("GOOD: Socket was properly closed")
+        return True
+    else:
+        print("BAD: Socket was NOT closed - resource leak possible")
+        return False
+
+
+if __name__ == "__main__":
+    print("=== Reproducing ESLProtocol.connect socket cleanup issue ===")
+    
+    result1 = test_connect_with_closed_socket()
+    result2 = test_connect_with_outbound_gone_away()
+    
+    if not result1 or not result2:
+        print("\n*** ISSUE REPRODUCED: Socket cleanup is not happening properly ***")
+        exit(1)
+    else:
+        print("\n*** No issue found - sockets are being cleaned up properly ***")
+        exit(0)

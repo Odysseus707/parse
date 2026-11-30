@@ -1,0 +1,157 @@
+#!/usr/bin/env python
+"""
+Comprehensive test to validate that the utility factory permission fix works correctly.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+from zope.security.checker import Proxy
+import sys
+
+
+def _makeConfigContext():
+    """Mock configuration context like in tests."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_utility_factory_with_permission_creates_secured_instances():
+    """Test that utility factory with permission creates properly secured instances."""
+    print("Testing that utility factory with permission creates secured instances...")
+    
+    class IFoo(Interface):
+        def do_something():
+            """Do something that should be protected."""
+            pass
+    
+    @implementer(IFoo)
+    class Foo(object):
+        def __init__(self):
+            self.value = "test"
+        
+        def do_something(self):
+            return "done"
+    
+    # Register utility with factory and permission
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, factory=Foo, provides=IFoo, permission='testing.permission')
+    
+    # Get the registered factory 
+    action = cfg_ctx._actions[0][1]  # First action
+    registered_factory = action['kw']['factory']
+    
+    print(f"Original factory: {Foo}")
+    print(f"Registered factory: {registered_factory}")
+    
+    # Verify that the factory was wrapped with protectedFactory
+    assert registered_factory is not Foo, "Factory should be wrapped!"
+    assert hasattr(registered_factory, 'factory'), "Wrapped factory should have factory attribute"
+    assert registered_factory.factory is Foo, "Wrapped factory should reference original factory"
+    
+    print("✅ Factory correctly wrapped with protectedFactory")
+    
+    # Now test that the factory creates secured instances
+    instance = registered_factory()
+    
+    # The instance should be a security proxy
+    assert isinstance(instance, Proxy), f"Instance should be a Proxy, got {type(instance)}"
+    print("✅ Factory creates secured instances")
+    
+    return True
+
+
+def test_utility_component_with_permission_still_works():
+    """Test that utility component (not factory) with permission still works."""
+    print("\nTesting that utility component with permission still works...")
+    
+    class IFoo(Interface):
+        def do_something():
+            """Do something that should be protected."""
+            pass
+    
+    @implementer(IFoo) 
+    class Foo(object):
+        def do_something(self):
+            return "done"
+    
+    component = Foo()
+    
+    # Register utility with component and permission
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, component=component, provides=IFoo, permission='testing.permission')
+    
+    # Get the registered component
+    action = cfg_ctx._actions[0][1]  # First action
+    registered_component = action['args'][1]  # Second arg is component
+    
+    print(f"Original component: {component}")
+    print(f"Registered component: {registered_component}")
+    
+    # The component should be proxied, not the factory wrapping logic
+    assert registered_component is not component, "Component should be proxied!"
+    from zope.component.security import PermissionProxy
+    assert isinstance(registered_component, PermissionProxy), f"Component should be PermissionProxy, got {type(registered_component)}"
+    
+    print("✅ Component correctly proxied")
+    return True
+
+
+def test_utility_factory_without_permission_unchanged():
+    """Test that utility factory without permission works as before."""
+    print("\nTesting that utility factory without permission works as before...")
+    
+    class IFoo(Interface):
+        pass
+    
+    @implementer(IFoo)
+    class Foo(object):
+        def __init__(self):
+            pass
+    
+    # Register utility with factory but NO permission
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, factory=Foo, provides=IFoo)
+    
+    # Get the registered factory
+    action = cfg_ctx._actions[0][1]  # First action
+    registered_factory = action['kw']['factory']
+    
+    print(f"Original factory: {Foo}")
+    print(f"Registered factory: {registered_factory}")
+    
+    # Should be the original factory, unchanged
+    assert registered_factory is Foo, "Factory without permission should remain unchanged"
+    
+    print("✅ Factory without permission unchanged")
+    return True
+
+
+if __name__ == '__main__':
+    print("=" * 70)
+    print("COMPREHENSIVE VALIDATION OF UTILITY FACTORY PERMISSION FIX")
+    print("=" * 70)
+    
+    try:
+        test1 = test_utility_factory_with_permission_creates_secured_instances()
+        test2 = test_utility_component_with_permission_still_works() 
+        test3 = test_utility_factory_without_permission_unchanged()
+        
+        print("\n" + "=" * 70)
+        print("ALL TESTS PASSED! ✅")
+        print("- Utility factory + permission: FIXED")
+        print("- Utility component + permission: Still works") 
+        print("- Utility factory w/o permission: Unchanged")
+        print("=" * 70)
+        sys.exit(0)
+        
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

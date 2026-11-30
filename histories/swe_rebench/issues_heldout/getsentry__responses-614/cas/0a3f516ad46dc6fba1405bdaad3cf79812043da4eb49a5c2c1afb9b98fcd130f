@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to ensure the fix works for various scenarios
+"""
+
+import requests
+import responses
+
+
+def test_exception_with_request_attribute():
+    """Test that exceptions get request attribute set"""
+    
+    @responses.activate
+    def run():
+        # Test with ReadTimeout
+        responses.get("http://example.com/timeout", body=requests.ReadTimeout("timeout"))
+        try:
+            requests.get("http://example.com/timeout")
+        except requests.ReadTimeout as exc:
+            assert exc.request is not None
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "http://example.com/timeout"
+            assert exc.request.method == "GET"
+        
+        # Test with ConnectionError
+        responses.post("http://example.com/error", body=requests.ConnectionError("connection failed"))
+        try:
+            requests.post("http://example.com/error", json={"test": "data"})
+        except requests.ConnectionError as exc:
+            assert exc.request is not None
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "http://example.com/error"
+            assert exc.request.method == "POST"
+            assert exc.request.body is not None
+            
+        # Test with custom exception
+        class CustomException(Exception):
+            pass
+            
+        responses.put("http://example.com/custom", body=CustomException("custom error"))
+        try:
+            requests.put("http://example.com/custom", data="test data")
+        except CustomException as exc:
+            # Custom exceptions might not have request attribute, should not crash
+            pass
+            
+    run()
+
+
+def test_callback_exceptions():
+    """Test that callback exceptions also get request attribute"""
+    
+    def timeout_callback(request):
+        raise requests.ReadTimeout("callback timeout")
+        
+    def exception_result_callback(request):
+        return 200, {}, requests.ConnectionError("body error")
+    
+    @responses.activate 
+    def run():
+        responses.add_callback(responses.GET, "http://example.com/callback1", timeout_callback)
+        responses.add_callback(responses.POST, "http://example.com/callback2", exception_result_callback)
+        
+        # Test callback that raises exception directly
+        try:
+            requests.get("http://example.com/callback1")
+        except requests.ReadTimeout as exc:
+            assert exc.request is not None
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "http://example.com/callback1"
+            
+        # Test callback that returns exception as body
+        try:
+            requests.post("http://example.com/callback2", json={"test": "data"})
+        except requests.ConnectionError as exc:
+            assert exc.request is not None
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == "http://example.com/callback2"
+            
+    run()
+
+
+def test_normal_responses_still_work():
+    """Ensure normal responses still work correctly"""
+    
+    @responses.activate
+    def run():
+        responses.get("http://example.com/success", json={"status": "ok"})
+        resp = requests.get("http://example.com/success")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+        
+    run()
+
+
+if __name__ == "__main__":
+    print("Testing exception with request attribute...")
+    test_exception_with_request_attribute()
+    print("✓ Exception request attribute test passed")
+    
+    print("Testing callback exceptions...")
+    test_callback_exceptions() 
+    print("✓ Callback exception test passed")
+    
+    print("Testing normal responses...")
+    test_normal_responses_still_work()
+    print("✓ Normal responses test passed")
+    
+    print("\n🎉 All comprehensive tests passed!")

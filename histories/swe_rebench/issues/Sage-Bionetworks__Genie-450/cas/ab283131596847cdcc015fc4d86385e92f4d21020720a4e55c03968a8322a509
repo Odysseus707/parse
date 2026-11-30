@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with DEAD variable validation in clinical files.
+
+Issue: When DEAD is False, then YEAR_DEATH and INT_DOD must be 'Not Applicable'
+"""
+
+import pandas as pd
+import sys
+import os
+
+# Add the current directory to the path so we can import genie modules
+sys.path.insert(0, '/workspace/Sage-Bionetworks__Genie__13.0')
+
+from genie_registry.clinical import Clinical
+from unittest.mock import Mock
+import synapseclient
+
+def test_current_behavior():
+    """Test the current behavior to see if the validation is working"""
+    
+    print("=== Testing Current Behavior ===")
+    
+    # Create mock synapse client
+    syn = Mock(spec=synapseclient.Synapse)
+    
+    # Create clinical instance
+    clin_class = Clinical(syn, "SAGE")
+    
+    # Test case 1: DEAD=False but YEAR_DEATH and INT_DOD are not 'Not Applicable'
+    # This should fail according to the issue description
+    test_df1 = pd.DataFrame({
+        'PATIENT_ID': ['PT1', 'PT2', 'PT3'],
+        'SAMPLE_ID': ['SA1', 'SA2', 'SA3'],  
+        'AGE_AT_SEQ_REPORT': [10000, 10000, 10000],
+        'ONCOTREE_CODE': ['AMPCA', 'AMPCA', 'AMPCA'],
+        'SAMPLE_TYPE': [1, 1, 1],
+        'SEQ_ASSAY_ID': ['SAGE-1', 'SAGE-1', 'SAGE-1'],
+        'SEQ_DATE': ['Jan-2013', 'Jan-2013', 'Jan-2013'],
+        'YEAR_DEATH': ['Unknown', 1990, 'Not Applicable'],  # PT2 has actual year when DEAD=False
+        'INT_DOD': ['Unknown', 1000, 'Not Applicable'],     # PT2 has actual interval when DEAD=False
+        'DEAD': [False, False, False],  # All patients are alive
+        'YEAR_CONTACT': [1990, 1990, 1990],
+        'INT_CONTACT': [1000, 1000, 1000]
+    })
+    
+    print("Test Case 1: DEAD=False but YEAR_DEATH/INT_DOD have non-'Not Applicable' values")
+    print(f"DEAD values: {test_df1['DEAD'].tolist()}")
+    print(f"YEAR_DEATH values: {test_df1['YEAR_DEATH'].tolist()}")  
+    print(f"INT_DOD values: {test_df1['INT_DOD'].tolist()}")
+    
+    # Mock the oncotree link
+    oncotree_link = "http://oncotree.mskcc.org/api/tumorTypes/tree?version=oncotree_2017_06_21"
+    
+    # Mock synapse queries for mappings
+    def mock_table_query(query):
+        mock_table = Mock()
+        if "syn7434222" in query:  # sex mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 99],
+                'CBIO_LABEL': ['Male', 'Female', 'Unknown'],
+                'DESCRIPTION': ['Male', 'Female', 'Not coded']
+            })
+        elif "syn7434236" in query:  # race mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn7434242" in query:  # ethnicity mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn7434273" in query:  # sample type mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        else:
+            mock_table.asDataFrame.return_value = pd.DataFrame()
+        return mock_table
+    
+    syn.tableQuery.side_effect = mock_table_query
+    
+    try:
+        # Call validation - this should detect the inconsistency but currently may not
+        error_message = clin_class._validate(test_df1, oncotree_link)
+        print(f"Validation result:\n{error_message}")
+        
+        if "Not Applicable" in error_message:
+            print("✓ Current validation catches the issue")
+        else:
+            print("✗ Current validation does NOT catch the issue - this is what we need to fix")
+            
+    except Exception as e:
+        print(f"Error during validation: {e}")
+    
+    print("\n" + "="*50 + "\n")
+    
+    # Test case 2: DEAD=False and YEAR_DEATH/INT_DOD are properly 'Not Applicable'
+    test_df2 = pd.DataFrame({
+        'PATIENT_ID': ['PT1', 'PT2', 'PT3'],
+        'SAMPLE_ID': ['SA1', 'SA2', 'SA3'],  
+        'AGE_AT_SEQ_REPORT': [10000, 10000, 10000],
+        'ONCOTREE_CODE': ['AMPCA', 'AMPCA', 'AMPCA'],
+        'SAMPLE_TYPE': [1, 1, 1],
+        'SEQ_ASSAY_ID': ['SAGE-1', 'SAGE-1', 'SAGE-1'],
+        'SEQ_DATE': ['Jan-2013', 'Jan-2013', 'Jan-2013'],
+        'YEAR_DEATH': ['Not Applicable', 'Not Applicable', 'Not Applicable'],
+        'INT_DOD': ['Not Applicable', 'Not Applicable', 'Not Applicable'],
+        'DEAD': [False, False, False],  # All patients are alive
+        'YEAR_CONTACT': [1990, 1990, 1990],
+        'INT_CONTACT': [1000, 1000, 1000]
+    })
+    
+    print("Test Case 2: DEAD=False and YEAR_DEATH/INT_DOD are properly 'Not Applicable'")
+    print(f"DEAD values: {test_df2['DEAD'].tolist()}")
+    print(f"YEAR_DEATH values: {test_df2['YEAR_DEATH'].tolist()}")  
+    print(f"INT_DOD values: {test_df2['INT_DOD'].tolist()}")
+    
+    try:
+        error_message = clin_class._validate(test_df2, oncotree_link)
+        print(f"Validation result:\n{error_message}")
+        
+        if error_message.strip() == "":
+            print("✓ Valid case passes validation correctly")
+        else:
+            print("✗ Valid case incorrectly fails validation")
+            
+    except Exception as e:
+        print(f"Error during validation: {e}")
+
+    print("\n" + "="*50 + "\n")
+
+    # Test case 3: Mix of DEAD=True and DEAD=False
+    test_df3 = pd.DataFrame({
+        'PATIENT_ID': ['PT1', 'PT2'],
+        'SAMPLE_ID': ['SA1', 'SA2'],  
+        'AGE_AT_SEQ_REPORT': [10000, 10000],
+        'ONCOTREE_CODE': ['AMPCA', 'AMPCA'],
+        'SAMPLE_TYPE': [1, 1],
+        'SEQ_ASSAY_ID': ['SAGE-1', 'SAGE-1'],
+        'SEQ_DATE': ['Jan-2013', 'Jan-2013'],
+        'YEAR_DEATH': ['Not Applicable', 1990],  # PT1 alive gets NA, PT2 dead gets year
+        'INT_DOD': ['Not Applicable', 1000],     # PT1 alive gets NA, PT2 dead gets interval
+        'DEAD': [False, True],  # PT1 alive, PT2 dead
+        'YEAR_CONTACT': [1990, 1990],
+        'INT_CONTACT': [1000, 1000]
+    })
+    
+    print("Test Case 3: Mix of DEAD=True and DEAD=False")
+    print(f"DEAD values: {test_df3['DEAD'].tolist()}")
+    print(f"YEAR_DEATH values: {test_df3['YEAR_DEATH'].tolist()}")  
+    print(f"INT_DOD values: {test_df3['INT_DOD'].tolist()}")
+    
+    try:
+        error_message = clin_class._validate(test_df3, oncotree_link)
+        print(f"Validation result:\n{error_message}")
+        
+        if error_message.strip() == "":
+            print("✓ Mixed case passes validation correctly")
+        else:
+            print("✗ Mixed case incorrectly fails validation")
+            
+    except Exception as e:
+        print(f"Error during validation: {e}")
+
+if __name__ == "__main__":
+    test_current_behavior()

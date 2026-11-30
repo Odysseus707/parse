@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Comprehensive test to ensure cache system works correctly after filename fix."""
+
+import tempfile
+import os
+from pathlib import Path
+import sys
+
+# Add the src directory to the path so we can import black modules
+sys.path.insert(0, '/workspace/psf__black__24.1/src')
+
+import black
+from black.mode import Mode, TargetVersion
+from black.cache import Cache, get_cache_file
+
+
+def test_cache_functionality():
+    """Test that cache read/write functionality works correctly with shortened filenames."""
+    print("=== Testing Cache Functionality ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Set custom cache directory for testing
+        cache_dir_env = os.environ.get("BLACK_CACHE_DIR")
+        os.environ["BLACK_CACHE_DIR"] = tmpdir
+        
+        try:
+            # Test 1: Basic cache operations
+            mode1 = Mode()
+            cache1 = Cache.read(mode1)
+            
+            # Create a test file
+            test_file = Path(tmpdir) / "test.py"
+            test_file.write_text("print('hello world')\n", encoding="utf-8")
+            
+            # Check if file is considered changed (should be initially)
+            assert cache1.is_changed(test_file), "New file should be considered changed"
+            
+            # Write cache
+            cache1.write([test_file])
+            
+            # Read cache again
+            cache2 = Cache.read(mode1)
+            assert not cache2.is_changed(test_file), "File should not be changed after caching"
+            
+            print("✅ Basic cache operations work")
+            
+            # Test 2: Different modes get different cache files
+            mode2 = Mode(line_length=100)
+            mode3 = Mode(string_normalization=False)
+            
+            cache_file1 = get_cache_file(mode1)
+            cache_file2 = get_cache_file(mode2) 
+            cache_file3 = get_cache_file(mode3)
+            
+            # All cache files should exist and be different
+            assert cache_file1.exists(), "Cache file 1 should exist"
+            assert cache_file2.exists(), "Cache file 2 should exist"
+            assert cache_file3.exists(), "Cache file 3 should exist"
+            
+            # Filenames should be different
+            assert cache_file1.name != cache_file2.name, "Different modes should have different cache files"
+            assert cache_file1.name != cache_file3.name, "Different modes should have different cache files"
+            assert cache_file2.name != cache_file3.name, "Different modes should have different cache files"
+            
+            print("✅ Different modes generate different cache files")
+            
+            # Test 3: Filename length validation
+            for mode in [mode1, mode2, mode3]:
+                cache_file = get_cache_file(mode)
+                filename_length = len(cache_file.name)
+                full_path_length = len(str(cache_file))
+                
+                print(f"  Mode cache filename: {cache_file.name} ({filename_length} chars)")
+                print(f"  Full path length: {full_path_length} chars")
+                
+                # Should be well under eCryptFS limit
+                assert full_path_length <= 143, f"Cache path too long: {full_path_length}"
+                
+            print("✅ All cache filenames within eCryptFS limits")
+            
+            # Test 4: Cache persistence
+            # Modify the test file
+            test_file.write_text("print('hello world!!!')\n", encoding="utf-8")
+            
+            # Should now be detected as changed
+            cache3 = Cache.read(mode1)
+            assert cache3.is_changed(test_file), "Modified file should be detected as changed"
+            
+            print("✅ Cache correctly detects file changes")
+            
+        finally:
+            # Restore original environment
+            if cache_dir_env is not None:
+                os.environ["BLACK_CACHE_DIR"] = cache_dir_env
+            elif "BLACK_CACHE_DIR" in os.environ:
+                del os.environ["BLACK_CACHE_DIR"]
+    
+    print("🎉 All cache functionality tests passed!")
+
+
+def test_edge_cases():
+    """Test edge cases and various mode configurations."""
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test various complex mode configurations
+    modes = [
+        Mode(),
+        Mode(target_versions={TargetVersion.PY38}),
+        Mode(target_versions={TargetVersion.PY38, TargetVersion.PY39, TargetVersion.PY310}),
+        Mode(line_length=200, string_normalization=False),
+        Mode(is_pyi=True, is_ipynb=False),
+        Mode(preview=True),
+        Mode(python_cell_magics={"matplotlib", "numpy"}),
+    ]
+    
+    cache_files = []
+    for i, mode in enumerate(modes):
+        cache_file = get_cache_file(mode)
+        cache_files.append(cache_file)
+        
+        # Validate filename characteristics
+        assert cache_file.name.startswith("cache."), f"Cache file {i} should start with 'cache.'"
+        assert cache_file.name.endswith(".pickle"), f"Cache file {i} should end with '.pickle'"
+        assert len(str(cache_file)) <= 143, f"Cache file {i} path too long: {len(str(cache_file))}"
+        
+        print(f"  Mode {i}: {len(str(cache_file))} chars - OK")
+    
+    # Ensure all cache files have unique names
+    filenames = [cf.name for cf in cache_files]
+    assert len(filenames) == len(set(filenames)), "All cache files should have unique names"
+    
+    print("✅ All edge cases handled correctly")
+
+
+if __name__ == "__main__":
+    test_cache_functionality()
+    test_edge_cases()
+    print("\n🎊 All comprehensive tests passed!")

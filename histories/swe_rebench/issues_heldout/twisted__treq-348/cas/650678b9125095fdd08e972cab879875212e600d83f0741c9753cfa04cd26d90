@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""
+Proper test script to verify the fix works correctly.
+"""
+
+import sys
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import inlineCallbacks, succeed
+from twisted.web.client import ResponseDone
+from twisted.internet import reactor
+from twisted.internet.task import deferLater
+from twisted.internet.defer import Deferred
+from twisted.internet.protocol import Protocol
+
+
+# Import treq components
+sys.path.insert(0, '/workspace/twisted__treq__22.2/src')
+import treq
+from treq.client import _BufferedResponse
+from treq.content import _BodyCollector
+
+
+def test_bodycollector_directly():
+    """Test _BodyCollector directly to verify the fix."""
+    print("=== Testing _BodyCollector directly ===")
+    
+    # Create a mock finished deferred
+    finished = Deferred()
+    
+    # Create a collector that throws
+    def throwing_collector(data):
+        print(f"Collector got: {data}")
+        raise ValueError("Test exception")
+    
+    # Create the BodyCollector
+    collector = _BodyCollector(finished, throwing_collector)
+    
+    # Set up a mock transport
+    mock_transport = mock.Mock()
+    mock_transport.abortConnection = mock.Mock()
+    collector.transport = mock_transport
+    
+    # Set up callbacks to check the result
+    result = []
+    error = []
+    
+    def save_result(r):
+        result.append(r)
+        
+    def save_error(f):
+        error.append(f)
+        
+    finished.addCallbacks(save_result, save_error)
+    
+    # Test dataReceived - this should NOT raise exception (new behavior)
+    try:
+        collector.dataReceived(b'test data')
+        print("SUCCESS: No exception raised (as expected with new fix)")
+    except ValueError as e:
+        print(f"UNEXPECTED: Exception was raised: {e}")
+    
+    # Check if transport was aborted
+    print(f"abortConnection called: {mock_transport.abortConnection.called}")
+    
+    # Check deferred results (give it a moment to process)
+    reactor.callLater(0.1, lambda: None)  # Let the reactor tick
+    
+    if result:
+        print(f"Deferred result: {result}")
+    if error:
+        print(f"Deferred error: {error[0].getErrorMessage()}")
+    
+    success = mock_transport.abortConnection.called and len(error) > 0
+    print(f"Test result: {'PASS' if success else 'FAIL'}")
+    return success
+
+
+def test_bodycollector_success():
+    """Test _BodyCollector with successful collector to ensure we didn't break anything."""
+    print("\n=== Testing _BodyCollector with successful collector ===")
+    
+    # Create a mock finished deferred
+    finished = Deferred()
+    
+    # Create a normal collector
+    collected_data = []
+    def normal_collector(data):
+        collected_data.append(data)
+        print(f"Normal collector got: {data}")
+    
+    # Create the BodyCollector
+    collector = _BodyCollector(finished, normal_collector)
+    
+    # Set up callbacks to check the result
+    result = []
+    error = []
+    
+    def save_result(r):
+        result.append(r)
+        
+    def save_error(f):
+        error.append(f)
+        
+    finished.addCallbacks(save_result, save_error)
+    
+    # Test dataReceived - this should work normally
+    try:
+        collector.dataReceived(b'hello ')
+        collector.dataReceived(b'world!')
+        print("Data received successfully")
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+    
+    print(f"Collected data: {collected_data}")
+    
+    # For successful case, we don't call connectionLost, so deferred won't fire yet
+    print("Success case: No errors expected, transport not involved")
+    return len(collected_data) == 2 and len(error) == 0
+
+
+def test_integration_with_buffered_response():
+    """Test integration with _BufferedResponse to make sure the whole chain works."""
+    print("\n=== Testing integration with _BufferedResponse ===")
+    
+    # Create a mock response similar to the test setup
+    response = mock.Mock()
+    protocol_instance = None
+    
+    def deliverBody(proto):
+        nonlocal protocol_instance
+        protocol_instance = proto
+        # Set up a mock transport on the wrapped protocol
+        # The _BodyBufferingProtocol proxies to our _BodyCollector
+        if hasattr(proto, 'original'):
+            # This is the _BodyBufferingProtocol wrapping our _BodyCollector
+            mock_transport = mock.Mock()
+            mock_transport.abortConnection = mock.Mock()
+            proto.original.transport = mock_transport
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws
+    def throwing_collector(data):
+        print(f"Integration collector got: {data}")
+        if b'exception' in data:
+            raise ValueError("Integration test exception")
+    
+    # Call collect
+    d = treq.collect(buffered_response, throwing_collector)
+    
+    # Results tracking
+    result = []
+    error = []
+    
+    def save_result(r):
+        result.append(r)
+        
+    def save_error(f):
+        error.append(f)
+        
+    d.addCallbacks(save_result, save_error)
+    
+    # This should NOT raise exception (new behavior)
+    try:
+        protocol_instance.dataReceived(b'some data ')
+        protocol_instance.dataReceived(b'more data with exception trigger')
+        print("SUCCESS: No exception raised from dataReceived (as expected)")
+    except ValueError as e:
+        print(f"UNEXPECTED: Exception raised: {e}")
+    
+    # Check if we can find the transport and if it was aborted
+    transport_aborted = False
+    if protocol_instance and hasattr(protocol_instance, 'original'):
+        orig = protocol_instance.original
+        if hasattr(orig, 'transport') and orig.transport:
+            transport_aborted = orig.transport.abortConnection.called
+            print(f"Transport abortConnection called: {transport_aborted}")
+    
+    # Check deferred results
+    if result:
+        print(f"Deferred result: {result}")
+    if error:
+        print(f"Deferred error: {error[0].getErrorMessage()}")
+    
+    success = transport_aborted and len(error) > 0
+    print(f"Integration test result: {'PASS' if success else 'FAIL'}")
+    return success
+
+
+if __name__ == "__main__":
+    success1 = test_bodycollector_directly()
+    success2 = test_bodycollector_success()
+    success3 = test_integration_with_buffered_response()
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Direct test passed: {success1}")
+    print(f"Success test passed: {success2}")  
+    print(f"Integration test passed: {success3}")
+    
+    if success1 and success2 and success3:
+        print("All tests passed! Fix is working correctly.")
+    else:
+        print("Some tests failed. Fix needs adjustment.")

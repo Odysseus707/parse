@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""
+Final verification that replicates the exact issue scenario:
+- Matrix v3 API
+- Reused login session  
+- Multiple messages sent
+- Previously would cause duplicates, now should work
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+import requests
+
+
+def test_original_issue_scenario():
+    """Replicate the exact scenario from the GitHub issue."""
+    
+    print("=== Final Verification: Original Issue Scenario ===")
+    print("Testing: Matrix v3 messages with reused login session")
+    
+    # Create Matrix notification (v3 API as mentioned in issue)
+    matrix_notifier = NotifyMatrix(
+        host='matrix.example.com',
+        user='testuser',
+        password='testpass',
+        targets=['#notifications'],
+        version='3'  # Matrix v3 API
+    )
+    
+    # Mock server responses
+    auth_response = {
+        'access_token': 'secret_access_token_12345',
+        'home_server': 'matrix.example.com',
+        'user_id': '@testuser:matrix.example.com',
+        'device_id': 'DEVICE123'
+    }
+    
+    room_response = {
+        'room_id': '!room123:matrix.example.com',
+        'room_alias': '#notifications:matrix.example.com'
+    }
+    
+    send_response = {
+        'event_id': '$event123:matrix.example.com'
+    }
+    
+    def create_mock_response(data, status_code=requests.codes.ok):
+        mock_resp = MagicMock()
+        mock_resp.content = str(data).replace("'", '"').encode('utf-8')
+        mock_resp.status_code = status_code
+        return mock_resp
+    
+    # Track all transaction IDs used
+    transaction_ids_used = []
+    urls_called = []
+    
+    def mock_put(url, *args, **kwargs):
+        """Mock PUT requests (message sending)"""
+        urls_called.append(('PUT', url))
+        
+        if '/send/m.room.message/' in url:
+            # Extract transaction ID
+            txn_part = url.split('/send/m.room.message/')[-1]
+            txn_id = txn_part.split('?')[0]  # Remove query params if any
+            transaction_ids_used.append(txn_id)
+            print(f"   📤 Sending message with transaction ID: {txn_id}")
+            
+        return create_mock_response(send_response)
+    
+    def mock_post(url, *args, **kwargs):
+        """Mock POST requests (login, room join)"""
+        urls_called.append(('POST', url))
+        
+        if '/login' in url:
+            print("   🔐 Login request")
+            return create_mock_response(auth_response)
+        elif '/join/' in url:
+            print("   🚪 Join room request")
+            return create_mock_response(room_response)
+        else:
+            return create_mock_response({})
+    
+    def mock_get(url, *args, **kwargs):
+        """Mock GET requests"""
+        urls_called.append(('GET', url))
+        return create_mock_response({})
+    
+    print("\n📋 Scenario: Application sends multiple notifications")
+    print("   without restarting (reusing login session)")
+    
+    # Simulate the problematic scenario:
+    # 1. App initializes Matrix notifier (login happens)
+    # 2. App sends first message ✓
+    # 3. App sends second message (previously rejected as duplicate) 
+    # 4. App sends third message (previously rejected as duplicate)
+    
+    print("\n--- Message 1: First notification ---")
+    with patch('requests.put', side_effect=mock_put), \
+         patch('requests.post', side_effect=mock_post), \
+         patch('requests.get', side_effect=mock_get):
+        
+        success1 = matrix_notifier.send(body="System alert: CPU usage high")
+        print(f"   Result: {'✅ SUCCESS' if success1 else '❌ FAILED'}")
+    
+    print("\n--- Message 2: Second notification (PREVIOUSLY BROKEN) ---")
+    with patch('requests.put', side_effect=mock_put), \
+         patch('requests.post', side_effect=mock_post), \
+         patch('requests.get', side_effect=mock_get):
+        
+        success2 = matrix_notifier.send(body="System alert: Memory usage high")  
+        print(f"   Result: {'✅ SUCCESS' if success2 else '❌ FAILED'}")
+    
+    print("\n--- Message 3: Third notification (PREVIOUSLY BROKEN) ---")
+    with patch('requests.put', side_effect=mock_put), \
+         patch('requests.post', side_effect=mock_post), \
+         patch('requests.get', side_effect=mock_get):
+        
+        success3 = matrix_notifier.send(body="System alert: Disk space low")
+        print(f"   Result: {'✅ SUCCESS' if success3 else '❌ FAILED'}")
+    
+    print(f"\n📊 Results:")
+    print(f"   Total messages attempted: 3")
+    print(f"   Successful deliveries: {sum([success1, success2, success3])}/3")
+    print(f"   Transaction IDs used: {transaction_ids_used}")
+    
+    # Verify fix
+    if len(transaction_ids_used) == 3:
+        unique_ids = set(transaction_ids_used)
+        if len(unique_ids) == 3:
+            print("   🔍 Transaction ID Analysis: ✅ ALL UNIQUE")
+            print("   🎉 ISSUE RESOLVED: No more duplicate rejections!")
+            return True
+        else:
+            print(f"   🔍 Transaction ID Analysis: ❌ {3-len(unique_ids)} duplicates found")
+            print("   💥 ISSUE STILL EXISTS: Messages will be rejected as duplicates")
+            return False
+    else:
+        print(f"   🔍 Transaction ID Analysis: ❌ Expected 3, got {len(transaction_ids_used)}")
+        return False
+
+
+def test_session_restart_still_works():
+    """Verify that restarting the application (new session) still works."""
+    
+    print("\n=== Additional Test: Session Restart Still Works ===")
+    
+    # This verifies that a completely new instance (like app restart) 
+    # starts with transaction ID 0 again
+    
+    notifier1 = NotifyMatrix(
+        host='matrix.example.com',
+        user='testuser',
+        password='testpass',
+        targets=['#notifications'],
+        version='3'
+    )
+    
+    notifier2 = NotifyMatrix(  # New instance = new session
+        host='matrix.example.com', 
+        user='testuser',
+        password='testpass',
+        targets=['#notifications'],
+        version='3'
+    )
+    
+    # Mock setup
+    response_data = {
+        'access_token': 'token123',
+        'home_server': 'matrix.example.com', 
+        'user_id': '@testuser:matrix.example.com',
+        'room_id': '!room123:matrix.example.com'
+    }
+    
+    mock_resp = MagicMock()
+    mock_resp.content = str(response_data).replace("'", '"').encode('utf-8')
+    mock_resp.status_code = requests.codes.ok
+    
+    txn_ids_instance1 = []
+    txn_ids_instance2 = []
+    
+    def track_txn_by_instance(instance_id):
+        def mock_put(url, *args, **kwargs):
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+                if instance_id == 1:
+                    txn_ids_instance1.append(txn_id)
+                else:
+                    txn_ids_instance2.append(txn_id)
+                print(f"   Instance {instance_id} - TXN ID: {txn_id}")
+            return mock_resp
+        return mock_put
+    
+    print("--- Instance 1 (first session) ---")
+    with patch('requests.put', side_effect=track_txn_by_instance(1)), \
+         patch('requests.post', return_value=mock_resp), \
+         patch('requests.get', return_value=mock_resp):
+        
+        notifier1.send(body="First session message")
+    
+    print("--- Instance 2 (new session/app restart) ---")  
+    with patch('requests.put', side_effect=track_txn_by_instance(2)), \
+         patch('requests.post', return_value=mock_resp), \
+         patch('requests.get', return_value=mock_resp):
+        
+        notifier2.send(body="New session message")
+    
+    print(f"   Instance 1 TXN IDs: {txn_ids_instance1}")
+    print(f"   Instance 2 TXN IDs: {txn_ids_instance2}")
+    
+    # Both should start from 0 (different sessions/devices)
+    if txn_ids_instance1 == ['0'] and txn_ids_instance2 == ['0']:
+        print("   ✅ Session isolation working correctly")
+        return True
+    else:
+        print("   ❌ Session isolation issue")
+        return False
+
+
+if __name__ == "__main__":
+    print("🔍 Verifying fix for GitHub issue:")
+    print("   'Matrix v3 messages are rejected as duplicates when the login session is reused'")
+    
+    success1 = test_original_issue_scenario()
+    success2 = test_session_restart_still_works()
+    
+    if success1 and success2:
+        print("\n🏆 VERIFICATION COMPLETE: All tests PASSED!")
+        print("   The Matrix transaction ID duplication issue has been RESOLVED.")
+        sys.exit(0)
+    else:
+        print("\n💥 VERIFICATION FAILED: Issues remain!")
+        sys.exit(1)

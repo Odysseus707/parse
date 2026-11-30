@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Test CLI integration with mocked keyring"""
+
+import sys
+from io import StringIO
+from unittest.mock import patch
+import keyring
+from keyring.cli import CommandLineTool
+from keyring.backends.null import Keyring
+
+
+class MockKeyring(Keyring):
+    """Mock keyring that actually stores passwords for testing"""
+    
+    def __init__(self):
+        self.passwords = {}
+    
+    def get_password(self, servicename, username):
+        key = (servicename, username)
+        return self.passwords.get(key)
+    
+    def set_password(self, servicename, username, password):
+        key = (servicename, username)
+        self.passwords[key] = password
+    
+    def delete_password(self, servicename, username):
+        key = (servicename, username)
+        if key in self.passwords:
+            del self.passwords[key]
+        else:
+            raise keyring.errors.PasswordDeleteError("Password not found")
+
+
+def test_cli_end_to_end():
+    """Test CLI end-to-end flow"""
+    print("=== Testing CLI End-to-End Flow ===")
+    
+    # Set up mock keyring
+    mock_keyring = MockKeyring()
+    keyring.set_keyring(mock_keyring)
+    
+    # First set a password
+    print("Setting password...")
+    cli_set = CommandLineTool()
+    cli_set.service = 'test_service'
+    cli_set.username = 'test_username'
+    
+    # Mock the password input
+    with patch('getpass.getpass', return_value='test_password'):
+        cli_set.do_set()
+    
+    print("Password set successfully")
+    
+    # Now get the password using CLI
+    print("Getting password...")
+    cli_get = CommandLineTool()
+    cli_get.service = 'test_service'
+    cli_get.username = 'test_username'
+    cli_get.get_mode = 'password'
+    cli_get.output_format = 'plain'
+    
+    # Capture stdout
+    old_stdout = sys.stdout
+    sys.stdout = captured_output = StringIO()
+    
+    try:
+        cli_get.do_get()
+        output = captured_output.getvalue()
+        sys.stdout = old_stdout
+        
+        print(f"Output: {repr(output)}")
+        if output.strip() == 'test_password':
+            print("SUCCESS: Correct password retrieved!")
+            return True
+        else:
+            print("ERROR: Incorrect output")
+            return False
+            
+    except Exception as e:
+        sys.stdout = old_stdout
+        print(f"ERROR: {e}")
+        return False
+
+
+def test_cli_json_output():
+    """Test CLI with JSON output"""
+    print("\n=== Testing CLI with JSON Output ===")
+    
+    # Set up mock keyring with existing password
+    mock_keyring = MockKeyring()
+    mock_keyring.set_password('test_service', 'test_username', 'test_password')
+    keyring.set_keyring(mock_keyring)
+    
+    # Get the password using CLI with JSON output
+    cli_get = CommandLineTool()
+    cli_get.service = 'test_service'
+    cli_get.username = 'test_username'
+    cli_get.get_mode = 'password'
+    cli_get.output_format = 'json'
+    
+    # Capture stdout
+    old_stdout = sys.stdout
+    sys.stdout = captured_output = StringIO()
+    
+    try:
+        cli_get.do_get()
+        output = captured_output.getvalue()
+        sys.stdout = old_stdout
+        
+        print(f"JSON Output: {output.strip()}")
+        # Should contain password but not username
+        if '"password": "test_password"' in output and '"username"' not in output:
+            print("SUCCESS: Correct JSON output for anonymous credential!")
+            return True
+        else:
+            print("ERROR: Incorrect JSON output")
+            return False
+            
+    except Exception as e:
+        sys.stdout = old_stdout
+        print(f"ERROR: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_cli_end_to_end()
+    success2 = test_cli_json_output()
+    
+    if success1 and success2:
+        print("\nAll CLI integration tests passed!")
+        exit(0)
+    else:
+        print("\nSome CLI integration tests failed!")
+        exit(1)

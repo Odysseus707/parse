@@ -1,0 +1,82 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test case that could be added to the existing test suite.
+This demonstrates the server_default functionality.
+"""
+
+import sqlalchemy as sa
+from sqlalchemy.schema import CreateTable
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+from unittest import TestCase
+from unittest.mock import patch, MagicMock
+from crate.client.cursor import Cursor
+
+
+fake_cursor = MagicMock(name='fake_cursor')
+FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+FakeCursor.return_value = fake_cursor
+
+
+@patch('crate.client.connection.Cursor', FakeCursor)
+class ServerDefaultTest(TestCase):
+    
+    def setUp(self):
+        self.engine = sa.create_engine('crate://')
+        self.Base = declarative_base()
+
+    def test_column_server_default_text(self):
+        """Test column with server_default using sa.text()"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"))
+            value = sa.Column(sa.Float, server_default=sa.text("42.42"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'timestamp TIMESTAMP DEFAULT NOW(), \n\t'
+             'value FLOAT DEFAULT 42.42, \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+    def test_column_server_default_function(self):
+        """Test column with server_default using sa.func()"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            created = sa.Column(sa.DateTime, server_default=sa.func.current_timestamp())
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'created TIMESTAMP DEFAULT CURRENT_TIMESTAMP, \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+    def test_column_no_server_default(self):
+        """Test that columns without server_default don't get DEFAULT clause"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            name = sa.Column(sa.String)
+            age = sa.Column(sa.Integer, nullable=True)
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'name STRING, \n\t'
+             'age INT, \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

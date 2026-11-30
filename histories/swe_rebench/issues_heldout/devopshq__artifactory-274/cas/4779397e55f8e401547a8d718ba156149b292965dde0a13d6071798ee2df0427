@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""
+Final verification test for the fix
+"""
+
+import os
+import tempfile
+import subprocess
+import responses
+import json
+
+# Add the current directory to path to import artifactory
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+def test_fix_works():
+    """Test that the fix works correctly"""
+    
+    # Create test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # Create a test file and tarball
+            subprocess.check_call(["touch", "test-file"])
+            subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+            
+            # Use responses to capture the HTTP request
+            with responses.RequestsMock() as rsps:
+                # Add a mock for the PUT request that deploy_file will make
+                def request_callback(request):
+                    print(f"=== HTTP Request Intercepted ===")
+                    print(f"Method: {request.method}")
+                    print(f"URL: {request.url}")
+                    print(f"Headers: {dict(request.headers)}")
+                    print("=" * 40)
+                    
+                    # Check that the URL uses query parameters, not matrix parameters
+                    if '%3Fdeb.architecture%3Damd64' in request.url:
+                        print("SUCCESS: Using query parameters instead of matrix parameters")
+                    elif '%3Bdeb.architecture%3Damd64' in request.url:
+                        print("FAILURE: Still using matrix parameters")
+                        raise Exception("Fix not working - still using matrix parameters")
+                    else:
+                        print("WARNING: No parameters found in URL")
+                    
+                    # Check that explode archive header is present
+                    if 'X-Explode-Archive' in request.headers:
+                        print("SUCCESS: Explode archive header is present")
+                    else:
+                        print("WARNING: No explode archive header")
+                    
+                    # Return success response
+                    return (201, {}, json.dumps({"status": "success"}))
+                
+                # Mock the upload endpoint with query parameters
+                rsps.add_callback(
+                    responses.PUT,
+                    "http://example.com/artifactory/test-repo/test.tar%3Fdeb.architecture%3Damd64",
+                    callback=request_callback,
+                    content_type="application/json",
+                )
+                
+                # Also mock the stat check that happens during deploy
+                rsps.add(
+                    responses.GET,
+                    "http://example.com/artifactory/api/storage/test-repo/test.tar",
+                    status=404,  # File doesn't exist
+                    json={"errors": [{"status": 404, "message": "Not Found"}]},
+                )
+                
+                # Test the deployment - this should now work
+                artifactory_path = ArtifactoryPath(
+                    "http://example.com/artifactory/test-repo/test.tar"
+                )
+                
+                print("Deploying with explode_archive=True and parameters...")
+                artifactory_path.deploy_file(
+                    "test.tar", 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                print("SUCCESS: Deployment completed withoutURLException")
+                
+                # Also test without explode_archive to ensure backward compatibility
+                print("\nTesting without explode_archive (should use matrix parameters)...")
+                
+                # Update the callback to expect matrix parameters
+                def matrix_callback(request):
+                    print(f"=== Matrix Parameter Request ===")
+                    print(f"URL: {request.url}")
+                    
+                    if '%3Bdeb.architecture%3Damd64' in request.url:
+                        print("SUCCESS: Using matrix parameters as expected")
+                    else:
+                        print("WARNING: Not using matrix parameters")
+                        
+                    return (201, {}, json.dumps({"status": "success"}))
+                
+                # Clear previous mocks and set up for matrix parameters
+                rsps.reset()
+                rsps.add_callback(
+                    responses.PUT,
+                    "http://example.com/artifactory/test-repo/test.tar%3Bdeb.architecture%3Damd64",
+                    callback=matrix_callback,
+                    content_type="application/json",
+                )
+                
+                rsps.add(
+                    responses.GET,
+                    "http://example.com/artifactory/api/storage/test-repo/test.tar",
+                    status=404,
+                    json={"errors": [{"status": 404, "message": "Not Found"}]},
+                )
+                
+                artifactory_path.deploy_file(
+                    "test.tar", 
+                    explode_archive=False,  # Should use matrix parameters
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                print("SUCCESS: Backward compatibility maintained")
+                
+        finally:
+            os.chdir(original_cwd)
+
+
+if __name__ == "__main__":
+    test_fix_works()

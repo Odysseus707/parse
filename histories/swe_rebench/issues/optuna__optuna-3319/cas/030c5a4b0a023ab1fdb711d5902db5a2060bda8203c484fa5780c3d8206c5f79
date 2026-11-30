@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""
+Final verification that the fix works for the exact issue reported.
+"""
+
+import optuna
+
+def test_exact_mwe_from_issue():
+    """Test the exact MWE from the GitHub issue."""
+    
+    class MWE:
+        def __call__(self, trial):
+            num = trial.suggest_int("num", 0, 15, step=1)
+            denom = trial.suggest_int("denom", 1, 2, step=1)
+            x = num / denom
+            return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+    print("Testing the exact MWE from the issue...")
+    print("This should produce fewer warnings with the fix.")
+    
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    objective = MWE()
+
+    # Test with the exact parameters from the issue report
+    for seed in range(20):
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=seed)
+        )
+        study.optimize(objective, n_trials=100)
+        if seed < 3:  # Just show first few results
+            print(f"Seed {seed}: Best value: {study.best_value:.6f} (params: {study.best_params})")
+
+def test_complex_scenario():
+    """Test a more complex scenario similar to what was reported."""
+    
+    def objective(trial):
+        # Recreate the exact distributions from the issue
+        initial_lr = trial.suggest_float("initial_learning_rate", 1e-05, 0.001, log=True)
+        decay_factor = trial.suggest_float("learning_rate_decay_factor", 0.8, 0.9999)
+        filter_size = trial.suggest_int("base_filter_size_ln2", 3, 6, step=1)
+        block_size = trial.suggest_int("block_size", 1, 2, step=1)
+        bottleneck_size = trial.suggest_int("bottleneck_size", 10, 150, step=10)
+        num_blocks = trial.suggest_int("num_blocks", 2, 5, step=1)
+        downsampling = trial.suggest_int("num_downsampling_steps", 3, 7, step=1)
+        reg_scale = trial.suggest_float("reg_scale_l1", 0.0001, 0.1, log=True)
+        epochs = trial.suggest_int("number_of_epochs", 500, 1000, step=100)
+        weight_decay = trial.suggest_float("weight_decay", 1e-06, 0.001, log=True)
+        
+        # Simple composite objective
+        return (initial_lr * 1000 + decay_factor + filter_size + block_size + 
+                bottleneck_size/100 + num_blocks + downsampling + reg_scale * 10000 +
+                epochs/1000 + weight_decay * 1000000)
+
+    print("\nTesting complex scenario with exact distributions from issue...")
+    
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    
+    # Run multiple times to get a sense of warning frequency
+    total_warnings = 0
+    import sys
+    import io
+    
+    for seed in range(5):
+        # Capture stderr to count warnings
+        old_stderr = sys.stderr
+        sys.stderr = io.StringIO()
+        
+        try:
+            study = optuna.create_study(
+                sampler=optuna.samplers.CmaEsSampler(seed=seed, warn_independent_sampling=True)
+            )
+            study.optimize(objective, n_trials=50)
+            
+            # Count warnings
+            stderr_content = sys.stderr.getvalue()
+            warning_count = stderr_content.count("sampled independently")
+            total_warnings += warning_count
+            
+            if warning_count > 0:
+                print(f"Seed {seed}: {warning_count} warnings")
+                
+        finally:
+            sys.stderr = old_stderr
+    
+    print(f"Total warnings across 5 seeds (250 trials): {total_warnings}")
+    
+    # Before the fix, we would expect many more warnings
+    if total_warnings < 25:  # Less than 10% of trials
+        print("✅ SUCCESS: Numerical precision fix is working!")
+        print("   Warnings are significantly reduced compared to the original issue.")
+    else:
+        print("⚠️  CONCERN: Still getting many warnings.")
+        print("   May need further adjustment.")
+
+if __name__ == "__main__":
+    test_exact_mwe_from_issue()
+    test_complex_scenario()

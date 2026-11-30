@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+Debug script with monkey patching to see exactly what's happening.
+"""
+
+from PIL import Image, TiffTags
+from PIL.TiffImagePlugin import IFDRational, ImageFileDirectory_v2
+
+# Monkey patch the tobytes method to add debugging
+original_tobytes = ImageFileDirectory_v2.tobytes
+
+def debug_tobytes(self, offset=0):
+    print(f"\n=== tobytes called with offset={offset} ===")
+    print(f"IFD group: {getattr(self, 'group', 'None')}")
+    print(f"Tags: {list(self._tags_v2.items())}")
+    
+    # Call the original method but catch the error to inspect
+    try:
+        return original_tobytes(self, offset)
+    except TypeError as e:
+        if "object of type 'IFDRational' has no len()" in str(e):
+            print("*** CAUGHT THE ERROR ***")
+            print("Let's inspect what happened...")
+            
+            # Manually walk through the logic
+            for tag, value in sorted(self._tags_v2.items()):
+                typ = self.tagtype.get(tag)
+                is_ifd = typ == TiffTags.LONG and isinstance(value, dict)
+                print(f"Tag {tag}: value={value}, type={typ}, is_ifd={is_ifd}")
+                
+                if is_ifd:
+                    print(f"  -> Processing as IFD")
+                else:
+                    print(f"  -> Processing as regular tag")
+                    values = value if isinstance(value, tuple) else (value,)
+                    print(f"  -> Values: {values}")
+                    if typ in self._write_dispatch:
+                        print(f"  -> Would call write_dispatch[{typ}] with {values}")
+                    else:
+                        print(f"  -> No write_dispatch for type {typ}")
+                        
+            raise
+        else:
+            raise
+
+# Apply the monkey patch
+ImageFileDirectory_v2.tobytes = debug_tobytes
+
+def debug_nested_ifdrational_processing():
+    """Debug how nested IFDRational values are processed."""
+    
+    print("=== Creating main IFD with GPSInfo sub-IFD ===")
+    
+    # Create main IFD (like the main EXIF)
+    ifh = b"II\x2A\x00\x08\x00\x00\x00"  # Little endian TIFF header
+    main_ifd = ImageFileDirectory_v2(ifh)
+    
+    # Create GPSInfo sub-IFD
+    gps_ifh = b"II\x2A\x00\x08\x00\x00\x00"
+    gps_ifd = ImageFileDirectory_v2(gps_ifh)
+    
+    # Add IFDRational values to GPS IFD
+    gps_altitude = IFDRational(2.2)
+    gps_speed = IFDRational(0.0)
+    
+    # Set these in the GPS IFD
+    gps_ifd[5] = gps_altitude  # GPSAltitude
+    gps_ifd[6] = gps_speed     # GPSSpeed
+    
+    # Set GPSInfo in main IFD (this makes it a sub-IFD)
+    main_ifd[34853] = gps_ifd._tags_v2  # GPSInfo tag pointing to dict
+    
+    print("\n=== Attempting main IFD tobytes() ===")
+    try:
+        result = main_ifd.tobytes(0)
+        print(f"Success! Generated {len(result)} bytes")
+    except Exception as e:
+        print(f"Error: {type(e).__name__}: {e}")
+
+if __name__ == "__main__":
+    debug_nested_ifdrational_processing()

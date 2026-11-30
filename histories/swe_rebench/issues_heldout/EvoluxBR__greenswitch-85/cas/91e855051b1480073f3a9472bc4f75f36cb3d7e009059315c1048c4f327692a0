@@ -1,0 +1,105 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Final verification that the fix addresses the exact issue described
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def simulate_original_issue():
+    """Simulate the exact scenario from the issue description"""
+    
+    print("Simulating the original issue scenario...")
+    print("Issue: ESLProtocol.connect: Socket is not cleaned up if socket is closed")
+    print()
+    
+    # Create a session similar to what would happen in real usage
+    mock_socket = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    
+    # Simulate the exact call stack from the traceback:
+    # session.connect() -> self.send('connect') -> socket.send -> exception
+    
+    def failing_send(data):
+        if data == 'connect':
+            # This simulates the socket.send raising an exception when socket is closed
+            # which leads to OutboundSessionHasGoneAway being raised by the async mechanism
+            async_response = mock.MagicMock()
+            async_response.get.side_effect = esl.OutboundSessionHasGoneAway()
+            return async_response.get()
+        return esl.ESLEvent('')
+    
+    session.send = failing_send
+    
+    print(f"Before connect:")
+    print(f"  session.connected = {session.connected}")
+    print(f"  session._outbound_connected = {session._outbound_connected}")
+    print(f"  socket.close() call count = {mock_socket.close.call_count}")
+    print()
+    
+    # This is the exact call that was failing in the original issue
+    try:
+        session.connect()  # Line 362 in the traceback
+        print("ERROR: connect() should have failed!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("OutboundSessionHasGoneAway raised (as in original traceback)")
+    except Exception as e:
+        print(f"Other exception raised: {type(e).__name__}: {e}")
+    
+    print()
+    print(f"After connect:")
+    print(f"  session.connected = {session.connected}")
+    print(f"  session._outbound_connected = {session._outbound_connected}")
+    print(f"  socket.close() call count = {mock_socket.close.call_count}")
+    print()
+    
+    # The fix verification:
+    # 1. Session state should be properly updated
+    # 2. Socket should be closed to prevent CLOSE_WAIT/file descriptor leak
+    
+    issues = []
+    if session.connected != False:
+        issues.append("session.connected not set to False")
+    
+    if session._outbound_connected != False:
+        issues.append("session._outbound_connected not set to False")
+        
+    if mock_socket.close.call_count == 0:
+        issues.append("socket.close() was not called - file descriptor leak would occur")
+    
+    if issues:
+        print("ISSUES FOUND:")
+        for issue in issues:
+            print(f"  - {issue}")
+        return False
+    else:
+        print("SUCCESS: All issues fixed!")
+        print("  ✓ session.connected properly set to False")
+        print("  ✓ session._outbound_connected properly set to False") 
+        print("  ✓ socket.close() called to prevent file descriptor leak")
+        return True
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("FINAL VERIFICATION - ORIGINAL ISSUE FIX")
+    print("=" * 70)
+    print()
+    
+    success = simulate_original_issue()
+    
+    print()
+    print("=" * 70)
+    if success:
+        print("✅ ISSUE COMPLETELY RESOLVED!")
+        print("The socket cleanup issue in ESLProtocol.connect has been fixed.")
+        print("No more file descriptor leaks when socket is closed during connect.")
+    else:
+        print("❌ ISSUE NOT FULLY RESOLVED!")
+    print("=" * 70)

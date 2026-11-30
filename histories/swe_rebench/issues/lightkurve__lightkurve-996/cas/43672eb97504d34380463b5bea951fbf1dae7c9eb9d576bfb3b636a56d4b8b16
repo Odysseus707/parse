@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Force the creation of the error scenario."""
+
+import numpy as np
+from astropy.table import Table, Column, vstack
+from astropy.units import Quantity
+from lightkurve.lightcurve import QColumn
+
+print("Forcing the error scenario...")
+
+# Let's manually create the problematic situation
+# We need to create a Column that doesn't have .value attribute
+
+# Method 1: Monkey patch a Column to remove .value
+class NoValueColumn(Column):
+    def __getattribute__(self, name):
+        if name == 'value':
+            raise AttributeError("'NoValueColumn' object has no attribute 'value'")
+        return super().__getattribute__(name)
+
+print("Creating problematic columns...")
+
+# Create tables with the problematic column types
+t1 = Table()
+t1['time'] = Quantity([1, 2, 3], unit='day')  # This stays as Quantity
+t1['flux'] = Quantity([10, 20, 30], unit='electron/s')  # This stays as Quantity
+
+t2 = Table()
+t2['time'] = NoValueColumn([4, 5, 6])  # This should trigger QColumn conversion
+t2['flux'] = NoValueColumn([40, 50, 60])  # This should trigger QColumn conversion
+
+print(f"T1 column types: time={type(t1['time'])}, flux={type(t1['flux'])}")
+print(f"T2 column types: time={type(t2['time'])}, flux={type(t2['flux'])}")
+
+# Check if they have .value
+print(f"T1 time has .value: {hasattr(t1['time'], 'value')}")
+print(f"T2 time has .value: {hasattr(t2['time'], 'value')}")
+
+# Now let's manually apply the QTimeSeries conversion logic
+from lightkurve.lightcurve import QTimeSeries
+
+# Create a dummy QTimeSeries to access the conversion method
+dummy_ts = QTimeSeries()
+
+converted_t2 = Table()
+for colname in t2.colnames:
+    orig_col = t2[colname]
+    print(f"Converting {colname}: {type(orig_col)}")
+    converted_col = dummy_ts._convert_col_for_table(orig_col)
+    print(f"  Converted to: {type(converted_col)}")
+    converted_t2[colname] = converted_col
+
+print(f"After conversion - T2 column types: time={type(converted_t2['time'])}, flux={type(converted_t2['flux'])}")
+
+# Now try to vstack the original Quantity table with the converted QColumn table
+print("\nAttempting vstack that should fail...")
+try:
+    result = vstack([t1, converted_t2], join_type='inner', metadata_conflicts='silent')
+    print("✓ Unexpected success")
+    print(f"Result types: time={type(result['time'])}, flux={type(result['flux'])}")
+except Exception as e:
+    print(f"✗ Expected error: {type(e).__name__}: {e}")
+    if "unmergeable object classes" in str(e):
+        print("✓ Successfully reproduced the exact error!")
+        import traceback
+        traceback.print_exc()
+
+print("\nDone.")

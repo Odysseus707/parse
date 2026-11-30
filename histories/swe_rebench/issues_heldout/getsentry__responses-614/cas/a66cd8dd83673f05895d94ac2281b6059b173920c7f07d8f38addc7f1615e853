@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the issue where exception variables don't include request objects
+"""
+
+import requests
+import responses
+
+
+def make_request(verb):
+    """Function that makes HTTP requests and catches exceptions to test request object access"""
+    try:
+        requests.request(verb, "https://httpbin.org/delay/2", timeout=1)
+    except requests.ReadTimeout as exc:
+        return type(exc.request)
+
+
+def test_real_requests_behavior():
+    """Test that real requests library includes request object in exceptions"""
+    print("Testing real requests behavior...")
+    
+    # This should work with real requests (but will be slow, so we'll skip the actual call)
+    # Instead, let's manually create the scenario
+    try:
+        # Use a connection that will definitely fail quickly
+        requests.get("http://127.0.0.1:12345", timeout=0.1)
+    except requests.ConnectionError as exc:
+        if exc.request is not None:
+            print(f"✓ Real requests - exc.request type: {type(exc.request)}")
+            print(f"✓ Real requests - request method: {exc.request.method}")  
+            print(f"✓ Real requests - request url: {exc.request.url}")
+            return True
+        else:
+            print("✗ Real requests - exc.request is None")
+            return False
+    except Exception as exc:
+        # Some other exception occurred, but let's still check if it has request
+        if hasattr(exc, 'request') and exc.request is not None:
+            print(f"✓ Real requests - exc.request type: {type(exc.request)}")
+            return True
+        else:
+            print(f"Real requests - Other exception: {type(exc)} - request: {getattr(exc, 'request', 'NO REQUEST ATTR')}")
+    
+
+@responses.activate
+def test_responses_library_current_behavior():
+    """Test current responses library behavior (should fail)"""
+    print("\nTesting current responses behavior...")
+    
+    # Mock a timeout exception
+    responses.get("https://httpbin.org/delay/2", body=requests.ReadTimeout())
+    
+    try:
+        make_request("GET")
+        print("✗ No exception was raised!")
+        return False
+    except requests.ReadTimeout as exc:
+        if exc.request is not None:
+            print(f"✓ Responses - exc.request type: {type(exc.request)}")
+            print(f"✓ Responses - request method: {exc.request.method}")
+            print(f"✓ Responses - request url: {exc.request.url}")
+            return True
+        else:
+            print("✗ Responses - exc.request is None (THIS IS THE BUG)")
+            return False
+    except Exception as exc:
+        print(f"✗ Responses - Unexpected exception: {type(exc)} - request: {getattr(exc, 'request', 'NO REQUEST ATTR')}")
+        return False
+
+
+@responses.activate  
+def test_responses_with_connection_error():
+    """Test responses with ConnectionError"""
+    print("\nTesting responses with ConnectionError...")
+    
+    # Mock a connection error exception
+    responses.get("http://127.0.0.1:12345", body=requests.ConnectionError())
+    
+    try:
+        requests.get("http://127.0.0.1:12345")
+        print("✗ No exception was raised!")
+        return False
+    except requests.ConnectionError as exc:
+        if exc.request is not None:
+            print(f"✓ Responses ConnectionError - exc.request type: {type(exc.request)}")
+            print(f"✓ Responses ConnectionError - request method: {exc.request.method}")
+            print(f"✓ Responses ConnectionError - request url: {exc.request.url}")
+            return True
+        else:
+            print("✗ Responses ConnectionError - exc.request is None (THIS IS THE BUG)")
+            return False
+    except Exception as exc:
+        print(f"✗ Responses ConnectionError - Unexpected exception: {type(exc)} - request: {getattr(exc, 'request', 'NO REQUEST ATTR')}")
+        return False
+
+
+def test_manual_exception_creation():
+    """Test manual creation of RequestException with request parameter"""
+    print("\nTesting manual exception creation...")
+    
+    # Create a mock request object
+    from requests.models import PreparedRequest
+    mock_request = PreparedRequest()
+    mock_request.method = "GET"
+    mock_request.url = "http://test.com"
+    
+    # Create exception with request parameter
+    exc = requests.ReadTimeout("Test timeout", request=mock_request)
+    
+    if exc.request is not None:
+        print(f"✓ Manual exception - exc.request type: {type(exc.request)}")
+        print(f"✓ Manual exception - request method: {exc.request.method}")
+        print(f"✓ Manual exception - request url: {exc.request.url}")
+        return True
+    else:
+        print("✗ Manual exception - exc.request is None")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("REPRODUCTION SCRIPT FOR RESPONSES LIBRARY ISSUE")
+    print("=" * 60)
+    
+    # Test 1: Manual exception creation (should work)
+    test_manual_exception_creation()
+    
+    # Test 2: Real requests behavior (reference)
+    test_real_requests_behavior()
+    
+    # Test 3: Current responses behavior (should demonstrate the bug)
+    test_responses_library_current_behavior()
+    
+    # Test 4: ConnectionError case
+    test_responses_with_connection_error()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print("- Manual exception creation works ✓") 
+    print("- Real requests library works ✓")
+    print("- Responses library currently fails ✗")
+    print("=" * 60)

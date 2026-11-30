@@ -1,0 +1,94 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test script to reproduce the server_default issue and verify the fix.
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+def test_server_default_issue():
+    """Test that demonstrates the current issue with server_default."""
+    print("Testing server_default support...")
+    
+    # Create engine with CrateDB dialect
+    engine = sa.create_engine('crate://')
+    
+    # Create base
+    Base = declarative_base()
+    
+    # Define a table with server_default - this should work but currently doesn't
+    class TestTable(Base):
+        __tablename__ = 'test_server_default'
+        
+        id = sa.Column(sa.Integer, primary_key=True)
+        # This should generate: timestamp TIMESTAMP DEFAULT NOW() NOT NULL
+        timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"), nullable=False)
+        # This should generate: value FLOAT DEFAULT 1.0  
+        value = sa.Column(sa.Float, server_default=sa.text("1.0"))
+        # This should generate: name STRING DEFAULT 'default_name'
+        name = sa.Column(sa.String, server_default=sa.text("'default_name'"))
+    
+    # Try to create the table - this will show us the generated SQL
+    try:
+        # Capture the SQL that gets generated
+        from unittest.mock import patch, MagicMock
+        from crate.client.cursor import Cursor
+        
+        fake_cursor = MagicMock(name='fake_cursor')
+        FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+        FakeCursor.return_value = fake_cursor
+        
+        with patch('crate.client.connection.Cursor', FakeCursor):
+            Base.metadata.create_all(bind=engine)
+            
+            # Check what SQL was generated
+            print("Generated SQL:")
+            call_args = fake_cursor.execute.call_args
+            if call_args:
+                sql, params = call_args[0]
+                print(sql)
+                print("Parameters:", params)
+                
+                # Check if DEFAULT clauses are present
+                if "DEFAULT" in sql:
+                    print("✓ DEFAULT clause found in SQL")
+                else:
+                    print("✗ DEFAULT clause MISSING from SQL")
+                    
+                # Expected to find something like:
+                # timestamp TIMESTAMP DEFAULT NOW() NOT NULL
+                # value FLOAT DEFAULT 1.0
+                # name STRING DEFAULT 'default_name'
+            else:
+                print("No SQL was generated!")
+                
+    except Exception as e:
+        print(f"Error occurred: {e}")
+        import traceback
+        traceback.print_exc()
+
+def test_expected_behavior():
+    """Show what the SQL SHOULD look like."""
+    print("\n" + "="*50)
+    print("EXPECTED BEHAVIOR:")
+    print("="*50)
+    print("For a column defined as:")
+    print("  timestamp = sa.Column(sa.DateTime, server_default=sa.text('NOW()'), nullable=False)")
+    print()
+    print("Should generate SQL like:")
+    print("  timestamp TIMESTAMP DEFAULT NOW() NOT NULL")
+    print()
+    print("For a column defined as:")
+    print("  value = sa.Column(sa.Float, server_default=sa.text('1.0'))")
+    print()
+    print("Should generate SQL like:")
+    print("  value FLOAT DEFAULT 1.0")
+
+if __name__ == "__main__":
+    test_server_default_issue()
+    test_expected_behavior()

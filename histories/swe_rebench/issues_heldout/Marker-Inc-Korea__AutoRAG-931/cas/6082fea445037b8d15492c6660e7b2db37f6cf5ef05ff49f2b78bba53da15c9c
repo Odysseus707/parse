@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the exact truncation issue in AutoRAG code.
+This directly tests the openai_truncate_by_token function with problematic models.
+"""
+
+import sys
+import os
+
+# Add the autorag path
+sys.path.insert(0, '/workspace/Marker-Inc-Korea__AutoRAG__0.3')
+
+def test_autorag_truncation():
+    """Test the actual AutoRAG truncation function with different models"""
+    print("Testing AutoRAG's openai_truncate_by_token function...")
+    
+    from autorag.utils.util import openai_truncate_by_token
+    
+    # Test texts
+    test_texts = [
+        "This is a test text that needs to be truncated if it's too long for the embedding model.",
+        "Another test text with different content to see how truncation works."
+    ]
+    
+    # Test with OpenAI models (should work)
+    openai_models = [
+        "text-embedding-ada-002",
+        "text-embedding-3-small"
+    ]
+    
+    print("\n--- Testing with OpenAI models ---")
+    for model in openai_models:
+        try:
+            result = openai_truncate_by_token(test_texts, 8000, model)
+            print(f"✓ SUCCESS: {model} truncation works")
+        except Exception as e:
+            print(f"✗ ERROR with {model}: {e}")
+    
+    # Test with solar model (should fail)
+    print("\n--- Testing with Solar model (expected to fail) ---")
+    try:
+        result = openai_truncate_by_token(test_texts, 8000, "solar-embedding-1-large")
+        print("✗ UNEXPECTED SUCCESS: solar model truncation worked (this should have failed)")
+        return False
+    except KeyError as e:
+        print(f"✓ EXPECTED ERROR: solar model not supported by tiktoken: {e}")
+        return True
+    except Exception as e:
+        print(f"? UNEXPECTED ERROR TYPE with solar model: {e}")
+        return False
+
+def test_vectordb_truncation():
+    """Test the truncation logic in vectordb code"""
+    print("\n\nTesting VectorDB truncation logic...")
+    
+    # Import the relevant parts
+    try:
+        from llama_index.embeddings.openai import OpenAIEmbedding
+        from autorag.utils.util import openai_truncate_by_token
+        
+        # Create a mock embedding that mimics the problematic scenario
+        class MockProblematicEmbedding:
+            def __init__(self, model_name="solar-embedding-1-large"):
+                self.model_name = model_name
+        
+        # Test the isinstance check that causes the problem
+        mock_embedding = MockProblematicEmbedding()
+        
+        print(f"isinstance(mock_embedding, OpenAIEmbedding): {isinstance(mock_embedding, OpenAIEmbedding)}")
+        
+        # But in reality, UpstageEmbedding IS an OpenAIEmbedding
+        # So let's test what happens when we force the condition to be true
+        print("\nSimulating the problematic code path...")
+        
+        # This simulates lines 121-131 in vectordb.py
+        if isinstance(mock_embedding, OpenAIEmbedding):  # This would be True for real UpstageEmbedding
+            print("Code enters the problematic branch...")
+            try:
+                # This is what would happen in the real code
+                queries = [["test query 1", "test query 2"]]
+                openai_embedding_limit = 8000
+                
+                truncated_queries = list(
+                    map(
+                        lambda query_list: openai_truncate_by_token(
+                            query_list,
+                            openai_embedding_limit,
+                            mock_embedding.model_name,  # This is "solar-embedding-1-large"
+                        ),
+                        queries,
+                    )
+                )
+                print("✗ UNEXPECTED: truncation succeeded")
+                return False
+            except KeyError as e:
+                print(f"✓ EXPECTED ERROR: tiktoken fails with solar model: {e}")
+                return True
+            except Exception as e:
+                print(f"? OTHER ERROR: {e}")
+                return False
+        else:
+            print("Code does not enter problematic branch (in real scenario it would)")
+            return False
+            
+    except ImportError as e:
+        print(f"Could not import required modules: {e}")
+        return False
+
+def main():
+    print("=" * 70)
+    print("Testing AutoRAG Truncation Issue")
+    print("=" * 70)
+    
+    # Test 1: Direct function test
+    test1_success = test_autorag_truncation()
+    
+    # Test 2: VectorDB logic test
+    test2_success = test_vectordb_truncation()
+    
+    print("\n" + "=" * 70)
+    print("RESULTS")
+    print("=" * 70)
+    print(f"Direct truncation test passed: {test1_success}")
+    print(f"VectorDB logic test passed: {test2_success}")
+    
+    if test1_success:
+        print("\n✓ Successfully reproduced the truncation issue!")
+        print("The problem occurs when openai_truncate_by_token is called with unsupported models")
+        return True
+    else:
+        print("\n✗ Could not reproduce the issue")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

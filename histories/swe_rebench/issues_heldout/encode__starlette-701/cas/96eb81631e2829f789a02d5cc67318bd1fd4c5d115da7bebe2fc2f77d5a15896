@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+
+"""
+Debug the exact issue by tracing the logic.
+"""
+
+from starlette.routing import Mount, Route, Router
+from starlette.routing import NoMatchFound
+
+
+def dummy_endpoint(request):
+    return "dummy"
+
+
+def test_debug_issue():
+    """Debug the issue step by step."""
+    
+    # Create the exact failing scenario
+    inner_mount = Mount('/static', app=Router(routes=[
+        Route('/{filepath:path}', dummy_endpoint, name='serve_static')
+    ]), name='static')
+    
+    outer_mount = Mount('/stuff', app=Router(routes=[inner_mount]))
+    
+    print("=== DEBUGGING THE ISSUE ===")
+    print(f"Outer mount: path='{outer_mount.path}', name={outer_mount.name}")
+    print(f"Inner mount: path='{inner_mount.path}', name={inner_mount.name}")
+    
+    # Manually trace what happens in outer_mount.url_path_for('static', path='css/test.css')
+    name = 'static'
+    path_params = {'path': 'css/test.css'}
+    
+    print(f"\nCalling outer_mount.url_path_for('{name}', path='{path_params['path']}')")
+    print("In Mount.url_path_for:")
+    print(f"  self.name = {outer_mount.name}")
+    print(f"  name = '{name}'")
+    print(f"  path_params = {path_params}")
+    print(f"  'path' in path_params = {'path' in path_params}")
+    
+    # Check first condition: if self.name is not None and name == self.name and "path" in path_params:
+    cond1 = outer_mount.name is not None and name == outer_mount.name and "path" in path_params
+    print(f"  First condition (lines 324-331): {cond1}")
+    
+    # Check second condition: elif self.name is None or name.startswith(self.name + ":"):
+    if outer_mount.name is None:
+        cond2 = True
+        print(f"  Second condition (line 332): True (because self.name is None)")
+    else:
+        try:
+            cond2 = name.startswith(outer_mount.name + ":")
+            print(f"  Second condition (line 332): {cond2}")
+        except Exception as e:
+            print(f"  Second condition (line 332): ERROR - {e}")
+            cond2 = False
+    
+    if cond1:
+        print("  -> Would execute lines 325-331")
+    elif cond2:
+        print("  -> Will execute lines 333-350")
+        print("  -> Line 339: path_params['path'] = ''  <-- THIS IS THE BUG!")
+        print(f"  -> path_params after line 339: {dict(path_params, path='')} ")
+        
+        # Simulate what happens next
+        remaining_name = name  # since self.name is None
+        print(f"  -> remaining_name = '{remaining_name}'")
+        
+        # The path parameter has been stripped, so child routes won't get it
+        stripped_params = dict(path_params, path='')
+        print(f"  -> Child will receive params: {stripped_params}")
+    else:
+        print("  -> Would raise NoMatchFound()")
+    
+
+def test_working_comparison():
+    """Show what happens in a working case."""
+    
+    # Working case: Mount directly under Router
+    mount = Mount("/users", Router(routes=[
+        Route('/{filepath:path}', dummy_endpoint, name='serve_user')
+    ]), name="users")
+    
+    router = Router([mount])
+    
+    print("\n=== WORKING CASE COMPARISON ===")
+    print(f"Mount: path='{mount.path}', name={mount.name}")
+    
+    # Trace the working case
+    name = 'users'
+    path_params = {'path': '/a'}
+    
+    print(f"\nCalling router.url_path_for('{name}', path='{path_params['path']}')")
+    print("Router finds the mount and calls mount.url_path_for:")
+    print(f"  mount.name = {mount.name}")
+    print(f"  name = '{name}'")
+    print(f"  path_params = {path_params}")
+    
+    # Check conditions
+    cond1 = mount.name is not None and name == mount.name and "path" in path_params
+    print(f"  First condition: {cond1}")
+    
+    if cond1:
+        print("  -> Executes lines 325-331 (handles the path parameter correctly)")
+
+
+if __name__ == "__main__":
+    test_debug_issue()
+    test_working_comparison()

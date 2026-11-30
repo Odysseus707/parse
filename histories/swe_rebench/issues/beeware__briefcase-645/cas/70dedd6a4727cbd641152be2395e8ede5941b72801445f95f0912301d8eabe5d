@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the fix works correctly.
+"""
+
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+# Add the src directory to Python path
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCommandWithCleanup(CreateCommand):
+    """Test command to verify cleanup functionality."""
+    
+    platform = 'test'
+    output_format = 'dummy'
+    description = 'Test command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        
+        # Mock subprocess to avoid actual pip calls
+        self.subprocess = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+
+def test_cleanup_functionality():
+    """Test that cleanup removes old artifacts."""
+    print("=== Testing cleanup functionality ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "test"
+        platform_path.mkdir()
+        
+        # Create an app
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        command = TestCommandWithCleanup(base_path=base_path, apps={'testapp': app})
+        
+        # Set up bundle directory
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get app packages path
+        app_packages_path = command.app_packages_path(app)
+        
+        # Create fake old artifacts
+        app_packages_path.mkdir(parents=True)
+        (app_packages_path / "old_module.py").write_text("# old module")
+        (app_packages_path / "requests-2.25.1.dist-info").mkdir()
+        (app_packages_path / "urllib3-1.26.2.dist-info").mkdir()
+        (app_packages_path / "example.so").write_text("binary content")
+        
+        print(f"Created test artifacts in {app_packages_path}")
+        initial_contents = list(app_packages_path.iterdir())
+        print(f"Initial contents ({len(initial_contents)} items):")
+        for item in initial_contents:
+            print(f"  {item.name}")
+        
+        # Call install_app_dependencies - this should clean up first
+        command.install_app_dependencies(app)
+        
+        # Verify cleanup happened
+        final_contents = list(app_packages_path.iterdir()) if app_packages_path.exists() else []
+        print(f"\nFinal contents ({len(final_contents)} items):")
+        for item in final_contents:
+            print(f"  {item.name}")
+        
+        # The subprocess should have been called
+        command.subprocess.run.assert_called_once()
+        
+        # Verify that old artifacts were removed (the directory should be empty or only have new content)
+        # Since we mocked subprocess, no new content was actually added, so it should be empty
+        if len(final_contents) == 0:
+            print("✅ SUCCESS: Cleanup removed all old artifacts")
+            return True
+        else:
+            print("❌ FAILURE: Some old artifacts remain")
+            return False
+
+
+def test_no_cleanup_when_no_requires():
+    """Test that no cleanup happens when there are no requirements."""
+    print("\n=== Testing no cleanup when no requirements ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "test"
+        platform_path.mkdir()
+        
+        # Create an app with no requirements
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=None  # No requirements
+        )
+        
+        command = TestCommandWithCleanup(base_path=base_path, apps={'testapp': app})
+        
+        # Set up bundle directory
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get app packages path and create some content
+        app_packages_path = command.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        (app_packages_path / "should_remain.py").write_text("# this should remain")
+        
+        print(f"Created test file in {app_packages_path}")
+        initial_contents = list(app_packages_path.iterdir())
+        print(f"Initial contents: {[item.name for item in initial_contents]}")
+        
+        # Call install_app_dependencies - this should do nothing
+        command.install_app_dependencies(app)
+        
+        # Verify subprocess was not called
+        command.subprocess.run.assert_not_called()
+        
+        # Verify content remains
+        final_contents = list(app_packages_path.iterdir()) if app_packages_path.exists() else []
+        print(f"Final contents: {[item.name for item in final_contents]}")
+        
+        if len(final_contents) == 1 and final_contents[0].name == "should_remain.py":
+            print("✅ SUCCESS: No cleanup when no requirements")
+            return True
+        else:
+            print("❌ FAILURE: Unexpected cleanup behavior")
+            return False
+
+
+def test_cleanup_empty_directory():
+    """Test cleanup behavior with empty app_packages directory."""
+    print("\n=== Testing cleanup with empty directory ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "test"
+        platform_path.mkdir()
+        
+        # Create an app
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        command = TestCommandWithCleanup(base_path=base_path, apps={'testapp': app})
+        
+        # Set up bundle directory
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get app packages path and create empty directory
+        app_packages_path = command.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        
+        print(f"Created empty app_packages directory: {app_packages_path}")
+        initial_contents = list(app_packages_path.iterdir())
+        print(f"Initial contents: {len(initial_contents)} items")
+        
+        # Call install_app_dependencies
+        command.install_app_dependencies(app)
+        
+        # Verify subprocess was called
+        command.subprocess.run.assert_called_once()
+        
+        # Directory should still exist but be empty (since we mocked subprocess)
+        if app_packages_path.exists() and len(list(app_packages_path.iterdir())) == 0:
+            print("✅ SUCCESS: Empty directory handled correctly")
+            return True
+        else:
+            print("❌ FAILURE: Directory handling issue")
+            return False
+
+
+def main():
+    """Run all verification tests."""
+    print("Testing the artifact cleanup fix...")
+    
+    results = []
+    results.append(test_cleanup_functionality())
+    results.append(test_no_cleanup_when_no_requires())
+    results.append(test_cleanup_empty_directory())
+    
+    print(f"\n=== SUMMARY ===")
+    passed = sum(results)
+    total = len(results)
+    print(f"Tests passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All tests passed! The fix is working correctly.")
+        return 0
+    else:
+        print("❌ Some tests failed. The fix needs adjustment.")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

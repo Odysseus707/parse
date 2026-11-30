@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Debug script to test validation interval properties mentioned in the issue:
+1. Prediction for x_opt should lead to significance 1
+2. Significance should approach zero for larger deviations
+"""
+
+import numpy as np
+import scipy.stats as stats
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def simple_quadratic_objective(optimum_point):
+    """Create a simple quadratic objective function with known minimum."""
+    def fun(x):
+        return np.sum((x - optimum_point)**2)
+    
+    def grad(x):
+        return 2 * (x - optimum_point)
+    
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+def test_validation_properties():
+    """Test the two properties mentioned in the issue."""
+    
+    print("Testing validation interval properties...")
+    
+    # Test case 1: Check if x_opt gives significance 1
+    print("\n=== Test 1: Significance at optimal point ===")
+    
+    # Create training data problem (optimum at x=0)
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+    
+    # Training data objective - optimum at 0
+    training_obj = simple_quadratic_objective(0.0)
+    problem_training = pypesto.Problem(training_obj, lb, ub)
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    fval_opt = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training data optimum: x={x_opt[0]:.6f}, fval={fval_opt:.6f}")
+    
+    # Create full data problem where validation data is also at optimum
+    # This should give significance 1 since we're validating at the true optimum
+    full_obj = simple_quadratic_objective(0.0)  # Same optimum
+    problem_full = pypesto.Problem(full_obj, lb, ub)
+    
+    # Get result for full data (same optimum)
+    result_full = optimize.minimize(problem_full, n_starts=3)
+    
+    # Compute significance
+    significance = profile.validation_profile_significance(
+        problem_full, result_training, result_full)
+    
+    print(f"Significance at optimal point: {significance:.6f}")
+    print(f"Expected: 1.0")
+    print(f"Difference from 1.0: {abs(significance - 1.0):.6f}")
+    
+    # Test case 2: Check if significance approaches 0 for large deviations
+    print("\n=== Test 2: Significance approaches 0 for large deviations ===")
+    
+    deviation_points = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+    significances = []
+    
+    for dev in deviation_points:
+        # Create validation data at deviated point
+        val_obj = simple_quadratic_objective(dev)  # Optimum at dev
+        
+        # Full data = training (opt at 0) + validation (opt at dev)
+        # The combined optimum should be somewhere between 0 and dev
+        full_combined_obj = pypesto.objective.AggregatedObjective([
+            simple_quadratic_objective(0.0),  # training data
+            simple_quadratic_objective(dev)   # validation data  
+        ])
+        
+        problem_full_combined = pypesto.Problem(full_combined_obj, lb, ub)
+        result_full_combined = optimize.minimize(problem_full_combined, n_starts=3)
+        
+        # Compute significance
+        sig = profile.validation_profile_significance(
+            problem_full_combined, result_training, result_full_combined)
+        
+        significances.append(sig)
+        print(f"Deviation: {dev:5.1f}, Significance: {sig:.6f}")
+    
+    print("\nExpected trend: significance should decrease toward 0 as deviation increases")
+    
+    # Check if trend is correct
+    is_decreasing = all(significances[i] >= significances[i+1] 
+                       for i in range(len(significances)-1))
+    approaches_zero = significances[-1] < 0.1  # Should be small for large deviations
+    
+    print(f"Is decreasing: {is_decreasing}")
+    print(f"Approaches zero: {approaches_zero} (last value: {significances[-1]:.6f})")
+
+
+def test_edge_cases():
+    """Test edge cases that might reveal issues."""
+    print("\n=== Edge Cases ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Case: Perfect fit (should give significance 1)
+    print("\n--- Perfect fit case ---")
+    training_obj = simple_quadratic_objective(2.0)
+    problem_training = pypesto.Problem(training_obj, lb, ub)
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    
+    # Validation data at same point
+    full_obj = simple_quadratic_objective(2.0)
+    problem_full = pypesto.Problem(full_obj, lb, ub)
+    result_full = optimize.minimize(problem_full, n_starts=3)
+    
+    sig_perfect = profile.validation_profile_significance(
+        problem_full, result_training, result_full)
+    print(f"Perfect fit significance: {sig_perfect:.10f}")
+    
+    # Check the raw difference
+    nllh_new = result_full.optimize_result.get_for_key('fval')[0]
+    nllh_old = problem_full.objective(
+        problem_full.get_reduced_vector(
+            result_training.optimize_result.get_for_key('x')[0]))
+    
+    diff = nllh_new - nllh_old
+    print(f"Raw difference (nllh_new - nllh_old): {diff:.10f}")
+    print(f"Chi2.sf(2*diff, 1): {stats.chi2.sf(2*diff, 1):.10f}")
+
+
+if __name__ == "__main__":
+    test_validation_properties()
+    test_edge_cases()

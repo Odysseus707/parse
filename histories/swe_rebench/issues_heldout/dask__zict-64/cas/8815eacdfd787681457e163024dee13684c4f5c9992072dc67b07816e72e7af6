@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""
+Simple script to reproduce the memory flare issue conceptually.
+"""
+
+import os
+import pickle
+import tempfile
+import sys
+from zict import Func, File
+
+
+def create_large_data(size=1000):
+    """Create test data that will consume significant memory when pickled"""
+    return {f"key_{i}": f"value_{i}" * 1000 for i in range(size)}
+
+
+def demonstrate_problem():
+    """Demonstrate that the current implementation loads everything into memory"""
+    
+    print("Creating large test data...")
+    mydata = create_large_data(2000)  # 2000 items
+    print(f"Created {len(mydata)} items")
+    
+    # Create temp directory for File backend
+    with tempfile.TemporaryDirectory() as tmpdir:
+        print(f"Creating File backend in {tmpdir}")
+        
+        # Create the Func with File backend as described in the issue
+        d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+        
+        # Show that update() works but conceptually has the memory issue
+        print("Calling d.update(mydata)...")
+        print("In current implementation, this will:")
+        print("1. Convert all items to a list in memory")
+        print("2. Apply pickle.dumps to each item (keeping all pickled data in memory)")
+        print("3. Write each item to disk")
+        print("4. Release all memory at once")
+        
+        d.update(mydata)
+        
+        print(f"Successfully updated {len(d)} items")
+        
+        # Verify data was written correctly
+        test_key = "key_100"
+        if test_key in mydata:
+            assert d[test_key] == mydata[test_key]
+            print(f"Verified data integrity for {test_key}")
+        
+        # Compare with individual writes
+        print("\nFor comparison, individual writes would:")
+        print("1. Pickle one item")
+        print("2. Write to disk") 
+        print("3. Release that item's memory immediately")
+        print("4. Repeat for next item")
+
+
+def show_current_zictbase_update_logic():
+    """Show the problematic logic in ZictBase.update"""
+    
+    print("\n" + "="*60)
+    print("CURRENT PROBLEMATIC LOGIC IN ZictBase.update:")
+    print("="*60)
+    print("""
+    def update(*args, **kwds):
+        # ... argument parsing ...
+        items = []  # <-- Creates empty list
+        if args:
+            other = args[0]
+            if isinstance(other, Mapping) or hasattr(other, "items"):
+                items += other.items()  # <-- Loads ALL items into memory
+            else:
+                # Assuming (key, value) pairs
+                items += other  # <-- Loads ALL items into memory
+        if kwds:
+            items += kwds.items()  # <-- Adds more items to memory
+        self._do_update(items)  # <-- Passes the full list
+    """)
+    
+    print("The issue is that 'items = []' followed by 'items += ...'")
+    print("forces evaluation of the entire iterable into memory at once.")
+
+
+def show_desired_behavior():
+    """Show what the desired behavior should be"""
+    
+    print("\n" + "="*60)
+    print("DESIRED BEHAVIOR:")
+    print("="*60)
+    print("""
+    For File backend, we want:
+    1. Process items one at a time from the iterable
+    2. Pickle each item individually  
+    3. Write to disk immediately
+    4. Release memory for that item before processing next
+    """)
+    
+    print("This can be achieved by overriding _do_update in File class")
+    print("to process the iterable lazily instead of converting to list.")
+
+
+if __name__ == "__main__":
+    print("Demonstrating memory flare issue with Func.update() + File backend")
+    print("=" * 70)
+    
+    demonstrate_problem()
+    show_current_zictbase_update_logic()
+    show_desired_behavior()
+    
+    print("\n" + "="*70)
+    print("SUMMARY:")
+    print("- Issue is in ZictBase.update() forcing all items into memory")
+    print("- File class inherits this behavior but doesn't benefit from batching")  
+    print("- Solution: Override _do_update in File class for lazy processing")

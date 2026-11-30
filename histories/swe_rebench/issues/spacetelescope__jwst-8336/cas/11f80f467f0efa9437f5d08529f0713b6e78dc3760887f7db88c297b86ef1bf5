@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for CHARGELOSS propagation edge cases.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+# Define constants
+GOOD = dqflags.pixel["GOOD"]
+DNU = dqflags.pixel["DO_NOT_USE"] 
+CHLO = dqflags.pixel["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def create_test_ramp(ngroups=8, nints=1, nrows=1, ncols=1):
+    """Create a test ramp"""
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def test_first_group_chargeloss():
+    """Test when the first group exceeds threshold"""
+    print("Testing first group CHARGELOSS propagation...")
+    
+    ramp_model = create_test_ramp(ngroups=5)
+    signal_threshold = 15000.0
+    
+    # Group 0 exceeds threshold, others don't
+    ramp_model.data[0, 0, 0, 0] = 20000.0  # Exceeds threshold
+    ramp_model.data[0, 1, 0, 0] = 10000.0  # Below threshold
+    ramp_model.data[0, 2, 0, 0] = 12000.0  # Below threshold
+    ramp_model.data[0, 3, 0, 0] = 8000.0   # Below threshold
+    ramp_model.data[0, 4, 0, 0] = 11000.0  # Below threshold
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # All groups should be flagged
+    expected_flags = [CHLO_DNU, CHLO_DNU, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: First group propagation\n")
+    return success
+
+def test_last_group_chargeloss():
+    """Test when only the last group exceeds threshold"""
+    print("Testing last group CHARGELOSS...")
+    
+    ramp_model = create_test_ramp(ngroups=5)
+    signal_threshold = 15000.0
+    
+    # Only last group exceeds threshold
+    ramp_model.data[0, 0, 0, 0] = 10000.0  # Below threshold
+    ramp_model.data[0, 1, 0, 0] = 12000.0  # Below threshold
+    ramp_model.data[0, 2, 0, 0] = 8000.0   # Below threshold
+    ramp_model.data[0, 3, 0, 0] = 11000.0  # Below threshold
+    ramp_model.data[0, 4, 0, 0] = 20000.0  # Exceeds threshold
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # Only last group should be flagged
+    expected_flags = [0, 0, 0, 0, CHLO_DNU]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: Last group only\n")
+    return success
+
+def test_multiple_integrations():
+    """Test with multiple integrations"""
+    print("Testing multiple integrations...")
+    
+    ramp_model = create_test_ramp(ngroups=4, nints=2)
+    signal_threshold = 15000.0
+    
+    # Integration 0: group 1 exceeds threshold
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 20000.0  # Exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 12000.0
+    ramp_model.data[0, 3, 0, 0] = 8000.0
+    
+    # Integration 1: group 2 exceeds threshold  
+    ramp_model.data[1, 0, 0, 0] = 10000.0
+    ramp_model.data[1, 1, 0, 0] = 12000.0
+    ramp_model.data[1, 2, 0, 0] = 20000.0  # Exceeds threshold
+    ramp_model.data[1, 3, 0, 0] = 11000.0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # Check integration 0
+    output_flags_0 = out_model.groupdq[0, :, 0, 0]
+    expected_flags_0 = [0, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    
+    # Check integration 1
+    output_flags_1 = out_model.groupdq[1, :, 0, 0]
+    expected_flags_1 = [0, 0, CHLO_DNU, CHLO_DNU]
+    
+    success_0 = np.array_equal(output_flags_0, expected_flags_0)
+    success_1 = np.array_equal(output_flags_1, expected_flags_1)
+    
+    print(f"Integration 0 - Output: {output_flags_0}, Expected: {expected_flags_0}")
+    print(f"Integration 1 - Output: {output_flags_1}, Expected: {expected_flags_1}")
+    
+    success = success_0 and success_1
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: Multiple integrations\n")
+    return success
+
+def test_dnu_preservation():
+    """Test that DNU flags are preserved and not overwritten"""
+    print("Testing DNU preservation...")
+    
+    ramp_model = create_test_ramp(ngroups=5)
+    signal_threshold = 15000.0
+    
+    # Set up data
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 20000.0  # Exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 12000.0
+    ramp_model.data[0, 3, 0, 0] = 8000.0
+    ramp_model.data[0, 4, 0, 0] = 11000.0
+    
+    # Pre-flag group 2 as DNU
+    ramp_model.groupdq[0, 2, 0, 0] = DNU
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # Group 1 should be CHARGELOSS, groups 2-4 should be CHARGELOSS except group 2 stays DNU only
+    # Wait, let me re-read the logic... groups 2+ should get CHARGELOSS, but group 2 is already DNU
+    # According to my implementation, groups that are already DNU should NOT get additional flags
+    expected_flags = [0, CHLO_DNU, DNU, CHLO_DNU, CHLO_DNU]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: DNU preservation\n")
+    return success
+
+def test_multiple_pixels():
+    """Test with multiple pixels"""
+    print("Testing multiple pixels...")
+    
+    ramp_model = create_test_ramp(ngroups=4, nrows=2, ncols=2)
+    signal_threshold = 15000.0
+    
+    # Pixel [0,0]: group 1 exceeds
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 20000.0  # Exceeds
+    ramp_model.data[0, 2, 0, 0] = 12000.0
+    ramp_model.data[0, 3, 0, 0] = 8000.0
+    
+    # Pixel [0,1]: group 2 exceeds
+    ramp_model.data[0, 0, 0, 1] = 10000.0
+    ramp_model.data[0, 1, 0, 1] = 12000.0
+    ramp_model.data[0, 2, 0, 1] = 20000.0  # Exceeds
+    ramp_model.data[0, 3, 0, 1] = 11000.0
+    
+    # Pixel [1,0]: no exceedances
+    ramp_model.data[0, :, 1, 0] = [10000.0, 12000.0, 11000.0, 13000.0]
+    
+    # Pixel [1,1]: group 0 exceeds
+    ramp_model.data[0, 0, 1, 1] = 20000.0  # Exceeds
+    ramp_model.data[0, 1, 1, 1] = 12000.0
+    ramp_model.data[0, 2, 1, 1] = 11000.0
+    ramp_model.data[0, 3, 1, 1] = 13000.0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # Check each pixel
+    pixel_00 = out_model.groupdq[0, :, 0, 0]  # Should be [0, 129, 129, 129]
+    pixel_01 = out_model.groupdq[0, :, 0, 1]  # Should be [0, 0, 129, 129]
+    pixel_10 = out_model.groupdq[0, :, 1, 0]  # Should be [0, 0, 0, 0]
+    pixel_11 = out_model.groupdq[0, :, 1, 1]  # Should be [129, 129, 129, 129]
+    
+    expected_00 = [0, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    expected_01 = [0, 0, CHLO_DNU, CHLO_DNU]
+    expected_10 = [0, 0, 0, 0]
+    expected_11 = [CHLO_DNU, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    
+    success_00 = np.array_equal(pixel_00, expected_00)
+    success_01 = np.array_equal(pixel_01, expected_01)
+    success_10 = np.array_equal(pixel_10, expected_10)
+    success_11 = np.array_equal(pixel_11, expected_11)
+    
+    print(f"Pixel [0,0]: {pixel_00} (expected {expected_00}) {'✅' if success_00 else '❌'}")
+    print(f"Pixel [0,1]: {pixel_01} (expected {expected_01}) {'✅' if success_01 else '❌'}")
+    print(f"Pixel [1,0]: {pixel_10} (expected {expected_10}) {'✅' if success_10 else '❌'}")
+    print(f"Pixel [1,1]: {pixel_11} (expected {expected_11}) {'✅' if success_11 else '❌'}")
+    
+    success = success_00 and success_01 and success_10 and success_11
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: Multiple pixels\n")
+    return success
+
+def run_all_tests():
+    """Run all edge case tests"""
+    print("Running comprehensive CHARGELOSS propagation tests...\n")
+    
+    tests = [
+        test_first_group_chargeloss,
+        test_last_group_chargeloss,
+        test_multiple_integrations,
+        test_dnu_preservation,
+        test_multiple_pixels
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = test()
+            results.append(result)
+        except Exception as e:
+            print(f"❌ FAIL: {test.__name__} raised exception: {e}\n")
+            results.append(False)
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"Results: {passed}/{total} tests passed")
+    if passed == total:
+        print("🎉 All edge case tests passed!")
+    else:
+        print("⚠️  Some tests failed")
+    
+    return passed == total
+
+if __name__ == "__main__":
+    run_all_tests()

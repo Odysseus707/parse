@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+Debug the full computation to see where the shape mismatch occurs.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_full_computation():
+    """Debug the full computation"""
+    print("Debugging full computation...")
+    
+    frequencies = np.array([382.0], dtype=float)
+
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    source_list.append(
+        fdem.sources.MagDipole(
+            receiver_list=receiver_list,
+            frequency=frequencies[0],
+            location=source_location,
+            orientation=source_orientation,
+            moment=moment,
+        )
+    )
+
+    survey = fdem.survey.Survey(source_list)
+
+    thicknesses = np.array([10.0])
+    topo = np.array([0.0, 0.0, 0.0])
+    conductivity_model = np.array([0.001, 0.01])
+    conductivity_map = maps.IdentityMap(nP=len(conductivity_model))
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        topo=topo,
+        sigmaMap=conductivity_map,
+    )
+
+    simulation.model = conductivity_model
+    
+    # Run the full computation step by step
+    simulation._compute_hankel_coefficients()
+    simulation._compute_coefficients()
+    
+    print("Coefficients computed successfully")
+    print(f"_C0s shape: {simulation._C0s.shape}")
+    print(f"_C1s shape: {simulation._C1s.shape}")
+    print(f"_W shape: {simulation._W.shape}")
+    
+    # Run fields computation manually
+    C0s = simulation._C0s
+    C1s = simulation._C1s
+    W = simulation._W
+
+    frequencies_array = np.array(survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+
+    from geoana.kernels.tranverse_electric_reflections import rTE_forward
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    rTE = rTE[i_freq]
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    
+    print(f"rTE shape: {rTE.shape}")
+    
+    term1 = (C0s * rTE) @ simulation._fhtfilt.j0
+    term2 = (C1s * rTE) @ simulation._fhtfilt.j1
+    combined = term1 + term2
+    
+    print(f"term1 shape: {term1.shape}")
+    print(f"term2 shape: {term2.shape}")
+    print(f"combined shape: {combined.shape}")
+    
+    # This is where the original error occurred
+    try:
+        v = W @ combined
+        print(f"v shape: {v.shape}")
+        print(f"v: {v}")
+    except Exception as e:
+        print(f"W @ combined failed: {e}")
+        return
+        
+    # Now let's debug the projection
+    print("\nDebugging projection...")
+    i_dat = 0
+    i_v = 0
+    
+    src = survey.source_list[0]
+    rx = src.receiver_list[0]
+    
+    print(f"rx.nD: {rx.nD}")
+    print(f"rx.locations.shape[0]: {rx.locations.shape[0]}")
+    
+    i_dat_p1 = i_dat + rx.nD
+    i_v_p1 = i_v + rx.locations.shape[0]
+    
+    print(f"i_v: {i_v}, i_v_p1: {i_v_p1}")
+    v_slice = v[i_v:i_v_p1]
+    print(f"v_slice shape: {v_slice.shape}")
+    print(f"v_slice: {v_slice}")
+    
+    if isinstance(rx, fdem.receivers.PointMagneticFieldSecondary):
+        if rx.data_type == "ppm":
+            h_primary = src.hPrimary(simulation)
+            print(f"h_primary: {h_primary}")
+            print(f"h_primary[0] shape: {np.array(h_primary[0]).shape}")
+            print(f"h_primary[0]: {h_primary[0]}")
+            
+            # This is where the error occurs
+            if v_slice.ndim == 2:
+                print("Would do v_slice /= src.hPrimary(self)[i_rx][:, None]")
+            else:
+                print("About to do v_slice /= src.hPrimary(self)[i_rx]")
+                print(f"v_slice shape: {v_slice.shape}")
+                print(f"src.hPrimary(self)[i_rx] shape: {np.array(h_primary[0]).shape}")
+                try:
+                    result = v_slice / h_primary[0]
+                    print(f"Division successful: {result}")
+                except Exception as e:
+                    print(f"Division failed: {e}")
+
+if __name__ == "__main__":
+    debug_full_computation()

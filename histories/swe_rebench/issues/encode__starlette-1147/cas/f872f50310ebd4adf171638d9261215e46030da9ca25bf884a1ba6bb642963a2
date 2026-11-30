@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+Test to verify that session cookies use the correct path based on ASGI root_path.
+This test can be integrated into the official test suite.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def test_session_cookie_uses_root_path():
+    """Test that session cookies use root_path as their path when submounted."""
+    
+    # Test normal app (no root_path) - should use "/"
+    app1 = create_app()
+    app1.add_middleware(SessionMiddleware, secret_key="example")
+    client1 = TestClient(app1)
+    
+    response1 = client1.post("/update_session", json={"test": "data"})
+    assert response1.status_code == 200
+    
+    set_cookie1 = response1.headers["set-cookie"]
+    path_match1 = re.search(r"path=([^;]+)", set_cookie1)
+    cookie_path1 = path_match1.group(1) if path_match1 else None
+    assert cookie_path1 == "/", f"Expected '/', got '{cookie_path1}'"
+    
+    # Test submounted app (with root_path) - should use root_path
+    app2 = create_app()
+    app2.add_middleware(SessionMiddleware, secret_key="example")
+    client2 = TestClient(app2, root_path="/api/v1")
+    
+    response2 = client2.post("/update_session", json={"test": "data"})
+    assert response2.status_code == 200
+    
+    set_cookie2 = response2.headers["set-cookie"]
+    path_match2 = re.search(r"path=([^;]+)", set_cookie2)
+    cookie_path2 = path_match2.group(1) if path_match2 else None
+    assert cookie_path2 == "/api/v1", f"Expected '/api/v1', got '{cookie_path2}'"
+
+
+def test_session_cookie_various_root_paths():
+    """Test session cookies with various root_path values."""
+    
+    test_cases = [
+        ("", "/"),           # Empty root_path should default to "/"
+        ("/", "/"),          # Root path "/" should stay "/"
+        ("/api", "/api"),    # Simple path
+        ("/api/v1", "/api/v1"),  # Nested path
+        ("/app/", "/app/"),  # Path with trailing slash
+    ]
+    
+    for root_path, expected_path in test_cases:
+        app = create_app()
+        app.add_middleware(SessionMiddleware, secret_key="example")
+        client = TestClient(app, root_path=root_path)
+        
+        response = client.post("/update_session", json={"key": "value"})
+        assert response.status_code == 200
+        
+        set_cookie = response.headers["set-cookie"]
+        path_match = re.search(r"path=([^;]+)", set_cookie)
+        cookie_path = path_match.group(1) if path_match else None
+        assert cookie_path == expected_path, \
+            f"For root_path='{root_path}', expected '{expected_path}', got '{cookie_path}'"
+
+
+if __name__ == "__main__":
+    test_session_cookie_uses_root_path()
+    test_session_cookie_various_root_paths()
+    print("✅ All session root_path tests passed!")

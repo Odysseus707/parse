@@ -1,0 +1,111 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the multipart field names None issue.
+
+This reproduces the exact error from the issue description:
+AttributeError: 'NoneType' object has no attribute 'decode'
+"""
+
+from webob.request import Request
+
+def test_multipart_none_field_name():
+    """Test that reproduces the issue with None field names in multipart data."""
+    
+    # Create a multipart body similar to the one in the issue description
+    # but crafted to create a field with None name
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create request environ with this body
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+        'wsgi.input': type('FakeInput', (), {'read': lambda self, *args: body})(),
+    }
+    
+    print("Creating request...")
+    req = Request(environ)
+    
+    print("Attempting to decode request...")
+    try:
+        # This should trigger the error
+        decoded_req = req.decode('latin1')
+        print("SUCCESS: No error occurred!")
+        return True
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"REPRODUCED ERROR: {e}")
+            return False
+        else:
+            print(f"DIFFERENT ERROR: {e}")
+            raise
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {e}")
+        raise
+
+def test_with_cgi_fieldstorage():
+    """Create a more realistic test using cgi.FieldStorage that can produce None field names."""
+    import cgi
+    from io import BytesIO
+    
+    # Create a malformed multipart that might produce None field names
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+    
+    # Parse with cgi.FieldStorage to see what we get
+    fp = BytesIO(body)
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+    }
+    
+    try:
+        fs = cgi.FieldStorage(fp=fp, environ=environ, keep_blank_values=True)
+        print(f"FieldStorage parsed {len(fs.list or [])} fields")
+        for i, field in enumerate(fs.list or []):
+            print(f"Field {i}: name={repr(field.name)}, value={repr(field.value)}")
+            
+        # Now try to trigger the webob error
+        from webob.request import Transcoder
+        t = Transcoder('latin1')
+        print("Attempting to transcode...")
+        t.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("SUCCESS: No error in transcode!")
+        
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"REPRODUCED ERROR in transcode_fs: {e}")
+            return False
+        else:
+            print(f"DIFFERENT ERROR in transcode_fs: {e}")
+            raise
+    except Exception as e:
+        print(f"OTHER ERROR: {e}")
+        raise
+        
+    return True
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("Testing multipart None field name issue")
+    print("=" * 60)
+    
+    print("\n1. Testing with Request.decode():")
+    success1 = test_multipart_none_field_name()
+    
+    print("\n2. Testing with direct transcode_fs:")
+    success2 = test_with_cgi_fieldstorage()
+    
+    print("\n" + "=" * 60)
+    if success1 and success2:
+        print("All tests passed - issue may be fixed!")
+    else:
+        print("Issue reproduced successfully!")
+    print("=" * 60)

@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Test script to verify the deadlock fix works correctly"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import logging
+
+logging.basicConfig(level=logging.WARNING)  # Reduce noise
+
+print("Testing AsyncIOThreadSafeScheduler deadlock fix...")
+
+loop = asyncio.get_event_loop()
+scheduler = AsyncIOThreadSafeScheduler(loop)
+
+src = Subject()
+
+messages_received = []
+
+def log_and_push_another_one(msg):
+    messages_received.append(msg)
+    print(f"Processing: {msg}")
+    
+    # Only push a few messages to avoid infinite loop
+    if len(messages_received) < 5:
+        src.on_next(msg + "0")
+    elif len(messages_received) == 5:
+        # Stop the loop after 5 messages
+        loop.stop()
+        
+    print(f'Done processing: {msg}')
+
+# Two delays are needed to break the cycle of action self-rescheduling in delay.py.
+# This previously caused the deadlock.
+obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+obs.subscribe(log_and_push_another_one)
+
+# Start the process
+loop.call_soon(src.on_next, "Msg")
+
+print("Starting event loop...")
+try:
+    loop.run_forever()
+    print("Event loop stopped successfully!")
+    print(f"Messages processed: {len(messages_received)}")
+    print(f"Messages: {messages_received}")
+    
+    if len(messages_received) >= 5:
+        print("✅ SUCCESS: Fix works! No deadlock occurred.")
+    else:
+        print("❌ ISSUE: Didn't process enough messages.")
+        
+except Exception as e:
+    print(f"❌ ERROR: {e}")
+finally:
+    loop.close()

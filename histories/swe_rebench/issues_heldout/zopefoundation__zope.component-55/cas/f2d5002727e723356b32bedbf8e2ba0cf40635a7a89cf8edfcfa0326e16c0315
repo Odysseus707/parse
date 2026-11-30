@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to ensure the fix works correctly and doesn't break existing functionality.
+"""
+
+import unittest
+from zope.interface import Interface, implementer
+from zope.component.tests import skipIfNoSecurity
+
+
+def _makeConfigContext():
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+@skipIfNoSecurity
+class TestUtilityPermissionFix(unittest.TestCase):
+    
+    def setUp(self):
+        self.context = _makeConfigContext()
+        
+    def test_utility_with_factory_no_permission(self):
+        """Test utility with factory but no permission - should work as before"""
+        from zope.component.zcml import utility
+        
+        class ITarget(Interface):
+            pass
+            
+        @implementer(ITarget)
+        class Factory:
+            pass
+            
+        utility(self.context, factory=Factory, provides=ITarget)
+        
+        # Should register normally without wrapping
+        action = self.context._actions[0][1]
+        kw = action.get('kw', {})
+        registered_factory = kw.get('factory')
+        
+        # Should be the original factory, not wrapped
+        self.assertIs(registered_factory, Factory)
+        
+    def test_utility_with_factory_and_permission(self):
+        """Test utility with factory and permission - should be wrapped"""
+        from zope.component.zcml import utility
+        
+        class ITarget(Interface):
+            pass
+            
+        @implementer(ITarget)
+        class Factory:
+            pass
+            
+        utility(self.context, factory=Factory, provides=ITarget, permission='zope.Public')
+        
+        # Should be wrapped with protectedFactory
+        action = self.context._actions[0][1]
+        kw = action.get('kw', {})
+        registered_factory = kw.get('factory')
+        
+        # Should be wrapped
+        self.assertTrue(hasattr(registered_factory, 'factory'))
+        self.assertIs(registered_factory.factory, Factory)
+        
+    def test_utility_with_component_and_permission(self):
+        """Test utility with component (not factory) and permission - should use proxify"""
+        from zope.component.zcml import utility
+        from zope.component.security import PermissionProxy
+        
+        class ITarget(Interface):
+            pass
+            
+        @implementer(ITarget)
+        class Component:
+            pass
+            
+        component_instance = Component()
+        
+        utility(self.context, component=component_instance, provides=ITarget, permission='zope.Public')
+        
+        # Should use proxify for components
+        action = self.context._actions[0][1]
+        registered_component = action['args'][1]  # component is the 2nd arg
+        
+        # Should be proxied, not wrapped as factory
+        self.assertIsInstance(registered_component, PermissionProxy)
+        self.assertIsNot(registered_component, component_instance)
+        
+    def test_utility_with_neither_factory_nor_component(self):
+        """Test utility without factory or component - should fail appropriately"""
+        from zope.component.zcml import utility
+        
+        class ITarget(Interface):
+            pass
+            
+        class SomeClass:
+            pass
+            
+        # This should fail because no factory or component provided
+        with self.assertRaises((TypeError, AttributeError)):
+            utility(self.context, provides=ITarget, permission='zope.Public')
+
+
+if __name__ == '__main__':
+    unittest.main()

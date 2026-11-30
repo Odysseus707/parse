@@ -1,0 +1,53 @@
+edit r5/src/treq/content.py
+- class _BodyCollector(Protocol):
+    def __init__(self, finished, collector):
+        self.finished = finished
+        self.collector = collector
+
+    def dataReceived(self, data):
+        self.collector(data)
+
+    def connectionLost(self, reason):
+        if reason.check(ResponseDone):
+            self.finished.callback(None)
+        elif reason.check(PotentialDataLoss):
+            # http://twistedmatrix.com/trac/ticket/4840
+            self.finished.callback(None)
+        else:
+            self.finished.errback(reason)
++ class _BodyCollector(Protocol):
+    def __init__(self, finished, collector):
+        self.finished = finished
+        self.collector = collector
+        self._finishedCalled = False
+
+    def dataReceived(self, data):
+        try:
+            self.collector(data)
+        except Exception as e:
+            # If the collector throws an exception, we can't process any more data.
+            # Close the transport to indicate that the connection should be terminated.
+            if hasattr(self, 'transport') and self.transport:
+                self.transport.loseConnection()
+            
+            # Only errback the finished deferred if we haven't already done so
+            if not self._finishedCalled:
+                self._finishedCalled = True
+                self.finished.errback(e)
+            
+            # Re-raise to maintain proper error propagation
+            raise
+
+    def connectionLost(self, reason):
+        # If we already handled an error in dataReceived, don't call finished again
+        if self._finishedCalled:
+            return
+            
+        self._finishedCalled = True
+        if reason.check(ResponseDone):
+            self.finished.callback(None)
+        elif reason.check(PotentialDataLoss):
+            # http://twistedmatrix.com/trac/ticket/4840
+            self.finished.callback(None)
+        else:
+            self.finished.errback(reason)

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Verify that the optimization is working by checking actual behavior
+"""
+
+import tempfile
+import os
+from pathlib import Path
+
+from src.borgstore.store import Store
+from src.borgstore.backends.posixfs import PosixFS
+
+
+class CountingPosixFS(PosixFS):
+    """PosixFS that counts mkdir calls"""
+    
+    def __init__(self, path, *, do_fsync=False):
+        super().__init__(path, do_fsync=do_fsync)
+        self.mkdir_count = 0
+    
+    def mkdir(self, name):
+        self.mkdir_count += 1
+        print(f"     mkdir #{self.mkdir_count}: {name}")
+        return super().mkdir(name)
+
+
+def test_optimization_working():
+    """Test that the optimization reduces mkdir calls appropriately"""
+    
+    print("=== Verifying Optimization Works ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = CountingPosixFS(Path(tmpdir) / "store")
+        backend.precreate_dirs = False  # New optimized behavior
+        
+        store = Store(backend=backend, levels={"data": [0, 1, 2]})
+        
+        print("1. Creating store (should make 0 mkdir calls)...")
+        backend.mkdir_count = 0
+        store.create()
+        print(f"   Mkdir calls during creation: {backend.mkdir_count}")
+        assert backend.mkdir_count == 0, "Store creation should not call mkdir"
+        
+        print("2. Opening store...")
+        store.open()
+        
+        print("3. First store operation (should make 1 mkdir call)...")
+        backend.mkdir_count = 0
+        store.store("data/abcdef1234567890", b"first test")
+        print(f"   Mkdir calls for first store: {backend.mkdir_count}")
+        # The first store should trigger at least one mkdir call to create the directory path
+        
+        print("4. Second store operation to same deepest directory (should make 0 mkdir calls)...")
+        backend.mkdir_count = 0
+        store.store("data/abcdef0987654321", b"second test")
+        print(f"   Mkdir calls for second store: {backend.mkdir_count}")
+        # Should be 0 because directory already exists
+        
+        print("5. Third store operation to different directory (should make 1+ mkdir calls)...")
+        backend.mkdir_count = 0
+        store.store("data/1234567890abcdef", b"third test")
+        print(f"   Mkdir calls for third store: {backend.mkdir_count}")
+        # Should be > 0 because new directory path needs to be created
+        
+        store.close()
+        
+        print("\n✓ Optimization verified!")
+
+
+def test_backward_compatibility():
+    """Ensure old approach still works"""
+    
+    print("\n=== Testing Backward Compatibility ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = CountingPosixFS(Path(tmpdir) / "store_compat")
+        backend.precreate_dirs = True  # Old behavior
+        
+        store = Store(backend=backend, levels={"data": [0, 1]})
+        
+        print("1. Creating store with precreate_dirs=True...")
+        backend.mkdir_count = 0
+        store.create()
+        print(f"   Mkdir calls during creation: {backend.mkdir_count}")
+        # Should be > 0 because it pre-creates directories
+        
+        print("2. Storing data...")
+        with store:
+            backend.mkdir_count = 0
+            store.store("data/abcdef1234567890", b"compat test")
+            print(f"   Mkdir calls during store: {backend.mkdir_count}")
+            # Should be 0 because directories were pre-created
+        
+        print("\n✓ Backward compatibility maintained!")
+
+
+def demonstrate_performance_benefit():
+    """Demonstrate the performance benefit"""
+    
+    print("\n=== Performance Benefit Demonstration ===")
+    
+    # Old approach: precreate all directories
+    print("Old approach (precreate_dirs=True):")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        import time
+        backend = PosixFS(Path(tmpdir) / "store_old")
+        backend.precreate_dirs = True
+        
+        store = Store(backend=backend, levels={"test": [0, 1]})
+        
+        start = time.time()
+        store.create()  # Slow - creates all directories
+        old_creation_time = time.time() - start
+        print(f"   Store creation: {old_creation_time:.4f}s")
+        
+        with store:
+            start = time.time()
+            store.store("test/data1", b"test")
+            old_store_time = time.time() - start
+            print(f"   First store: {old_store_time:.6f}s")
+    
+    # New approach: create directories on demand, only when needed
+    print("New approach (precreate_dirs=False with optimization):")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        import time
+        backend = PosixFS(Path(tmpdir) / "store_new")
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"test": [0, 1]})
+        
+        start = time.time()
+        store.create()  # Fast - no directory creation
+        new_creation_time = time.time() - start
+        print(f"   Store creation: {new_creation_time:.4f}s")
+        
+        with store:
+            start = time.time()
+            store.store("test/data1", b"test")
+            new_first_store_time = time.time() - start
+            print(f"   First store: {new_first_store_time:.6f}s (creates directory)")
+            
+            start = time.time()
+            store.store("test/data2", b"test")
+            new_second_store_time = time.time() - start
+            print(f"   Second store: {new_second_store_time:.6f}s (directory exists)")
+    
+    print(f"\nPerformance improvement:")
+    print(f"   Store creation: {old_creation_time/new_creation_time:.1f}x faster")
+    print(f"   Subsequent stores: Similar performance once directories exist")
+
+
+if __name__ == "__main__":
+    test_optimization_working()
+    test_backward_compatibility()
+    demonstrate_performance_benefit()

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""
+Debug by monkey-patching TiffImagePlugin to add debugging
+"""
+
+from PIL import Image, TiffImagePlugin, TiffTags
+import io
+
+# Store original method
+original_tobytes = TiffImagePlugin.ImageFileDirectory_v2.tobytes
+
+def debug_tobytes(self, offset=0):
+    """Debug version of tobytes"""
+    print("=== DEBUG tobytes called ===")
+    print(f"offset: {offset}")
+    print(f"_tags_v2: {self._tags_v2}")
+    print(f"tagtype: {self.tagtype}")
+    
+    # pass 1: convert tags to binary format
+    # always write tags in ascending order
+    for tag, value in sorted(self._tags_v2.items()):
+        typ = self.tagtype.get(tag)
+        print(f"\nProcessing tag {tag}, value {value}, type {typ}")
+        print(f"Value type: {type(value)}")
+        is_ifd = typ == TiffTags.LONG and isinstance(value, dict)
+        print(f"is_ifd: {is_ifd}")
+        
+        if is_ifd:
+            print("Taking IFD branch")
+            # IFD processing code here
+        else:
+            print("Taking else branch")
+            values = value if isinstance(value, tuple) else (value,)
+            print(f"Values after tuple conversion: {values}")
+            if typ in self._write_dispatch:
+                print(f"Calling _write_dispatch[{typ}] with {len(values)} values")
+                try:
+                    data = self._write_dispatch[typ](self, *values)
+                    print(f"Write dispatch returned: {data} (type: {type(data)})")
+                    if hasattr(data, '__len__'):
+                        print(f"Length: {len(data)}")
+                    else:
+                        print("NO LEN METHOD!")
+                except Exception as e:
+                    print(f"Write dispatch failed: {e}")
+                    raise
+            else:
+                print(f"No write dispatch for type {typ}")
+                
+    # Call original method to see the real error
+    return original_tobytes(self, offset)
+
+# Monkey patch
+TiffImagePlugin.ImageFileDirectory_v2.tobytes = debug_tobytes
+
+def test_with_debug():
+    """Test with debug patched version"""
+    # Create a simple image and EXIF data
+    img = Image.new('RGB', (100, 100), color='red')
+    exif_data = img.getexif()
+    
+    # Add GPSInfo with IFDRational values
+    gps_info = {
+        5: TiffImagePlugin.IFDRational(2.2),  # GPSAltitude
+        6: TiffImagePlugin.IFDRational(0.0),  # GPSAltitudeRef related?
+    }
+    
+    exif_data[34853] = gps_info  # GPSInfoIFD
+    exif_data[274] = 6  # Orientation
+    
+    try:
+        exif_bytes = exif_data.tobytes()
+        print("Success!")
+    except Exception as e:
+        print(f"Failed: {e}")
+        import traceback
+        traceback.print_exc()
+
+if __name__ == "__main__":
+    test_with_debug()

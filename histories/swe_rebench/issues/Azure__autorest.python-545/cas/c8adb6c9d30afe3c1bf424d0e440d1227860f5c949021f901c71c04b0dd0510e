@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""
+Find the specific bug in the parameter ordering logic.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_the_actual_logic():
+    """Test the actual logic that's used in the method property."""
+    
+    print("=== Testing the Actual Logic ===")
+    
+    # Create parameters that will expose the flaw in the current logic
+    # The current logic: "not parameter.client_default_value and parameter.required"
+    
+    # Case 1: required=True, client_default_value=None
+    # Current logic: not None and True = True -> goes to NO DEFAULT list
+    # Correct analysis: _default_value() returns (None, None, ...) -> has_default = False -> should be NO DEFAULT
+    
+    # Case 2: required=True, client_default_value="value"  
+    # Current logic: not "value" and True = False -> goes to DEFAULT list
+    # Correct analysis: _default_value() returns ("value", "value", ...) -> has_default = True -> should be DEFAULT
+    
+    # Case 3: required=False, client_default_value=None
+    # Current logic: not None and False = False -> goes to DEFAULT list  
+    # Correct analysis: _default_value() returns (None, None, Optional[...]) -> has_default = True -> should be DEFAULT
+    
+    # Case 4: required=False, client_default_value="value"
+    # Current logic: not "value" and False = False -> goes to DEFAULT list
+    # Correct analysis: _default_value() returns ("value", "value", Optional[...]) -> has_default = True -> should be DEFAULT
+    
+    test_params = [
+        ("req_none", True, None),           # should be NO DEFAULT
+        ("req_value", True, "value"),       # should be DEFAULT  
+        ("opt_none", False, None),          # should be DEFAULT
+        ("opt_value", False, "value"),      # should be DEFAULT
+    ]
+    
+    params = [get_parameter(name, req, default) for name, req, default in test_params]
+    
+    print("Parameter analysis:")
+    for param in params:
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        
+        # Current logic evaluation
+        current_logic_result = not param.client_default_value and param.required
+        
+        print(f"  {param.serialized_name}:")
+        print(f"    required={param.required}, client_default_value={param.client_default_value}")
+        print(f"    _default_value() -> ({default_val}, {default_decl}, {type_annot})")
+        print(f"    has_default_in_signature={has_default_in_signature}")
+        print(f"    current_logic (not client_default and required)={current_logic_result}")
+        if current_logic_result != (not has_default_in_signature):
+            print(f"    ❌ MISMATCH! Current logic puts in {'NO DEFAULT' if current_logic_result else 'DEFAULT'} "
+                  f"but should be {'NO DEFAULT' if not has_default_in_signature else 'DEFAULT'}")
+    
+    # Now apply the current ParameterList logic manually to see what happens
+    print("\nApplying current ParameterList logic:")
+    no_default_list = []
+    default_list = []
+    
+    for param in params:
+        if not param.client_default_value and param.required:
+            no_default_list.append(param)
+            print(f"  {param.serialized_name} -> NO DEFAULT LIST")
+        else:
+            default_list.append(param)
+            print(f"  {param.serialized_name} -> DEFAULT LIST")
+    
+    final_order = no_default_list + default_list
+    print(f"\nFinal order: {[p.serialized_name for p in final_order]}")
+    
+    # Check if this order is valid for Python syntax
+    signature_analysis = []
+    for param in final_order:
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        signature_analysis.append((param.serialized_name, has_default))
+        print(f"  {param.serialized_name}: has_default_in_signature={has_default}")
+    
+    # Check for syntax error condition
+    for i in range(len(signature_analysis) - 1):
+        current_name, current_has_default = signature_analysis[i]
+        next_name, next_has_default = signature_analysis[i + 1]
+        
+        if current_has_default and not next_has_default:
+            print(f"\n❌ SYNTAX ERROR: {current_name} (has default) followed by {next_name} (no default)")
+            return False
+    
+    print("\n✅ Current logic produces valid Python syntax")
+    return True
+
+
+def create_specific_failing_case():
+    """Try to create a case that would fail with current logic."""
+    
+    print("\n\n=== Trying to Create Specific Failing Case ===")
+    
+    # The issue might be that the logic doesn't handle some specific case
+    # Let me think of what could go wrong...
+    
+    # What if we have parameters that the current logic misclassifies?
+    
+    # Actually, let me re-read the issue more carefully. 
+    # The issue shows a screenshot where generated code has the wrong order.
+    
+    # Maybe the issue is that the input order affects the output in a bad way?
+    # Or maybe there's a case I haven't considered.
+    
+    # Let me check what happens with a more realistic scenario
+    
+    # Realistic scenario from Swagger:
+    # A parameter that's required but has a client default (maybe from x-ms-client-default?)
+    # Followed by a parameter that's required but has no client default
+    
+    param1 = get_parameter("filter", True, "CostManagement")  # required but with default
+    param2 = get_parameter("scope", True, None)               # required but no default
+    
+    # But the current logic handles this correctly:
+    # param1: not "CostManagement" and True = False -> DEFAULT LIST
+    # param2: not None and True = True -> NO DEFAULT LIST  
+    # Result: [param2, param1] which is correct!
+    
+    print("Realistic cost management scenario:")
+    print(f"  filter: required={param1.required}, client_default={param1.client_default_value}")
+    print(f"  scope: required={param2.required}, client_default={param2.client_default_value}")
+    
+    # Manual application of current logic
+    no_default = []
+    default = []
+    
+    for param in [param1, param2]:  # filter first, then scope
+        if not param.client_default_value and param.required:
+            no_default.append(param)
+            print(f"  {param.serialized_name} -> NO DEFAULT LIST")
+        else:
+            default.append(param)
+            print(f"  {param.serialized_name} -> DEFAULT LIST")
+    
+    result = no_default + default
+    print(f"Result order: {[p.serialized_name for p in result]}")
+    
+    # Check correctness
+    for param in result:
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        print(f"  {param.serialized_name}: has_default_in_signature={has_default}")
+    
+    # This should be [scope, filter] which is correct since:
+    # scope: no default in signature
+    # filter: has default in signature
+    
+    return True
+
+
+def check_if_bug_exists_now():
+    """Check if there's actually a bug in the current implementation."""
+    
+    print("\n\n=== Checking if Bug Exists in Current Implementation ===")
+    
+    # Maybe I'm overthinking this. Let me just directly test if the current
+    # implementation can produce invalid Python syntax.
+    
+    # To do this, I'll need to find parameters where the current sorting
+    # puts a parameter with default in signature BEFORE a parameter without default in signature.
+    
+    # The condition for syntax error is:
+    # [..., param_WITH_default, param_WITHOUT_default, ...]
+    
+    # Where:
+    # param_WITH_default: (default_value is not None or not required) = True
+    # param_WITHOUT_default: (default_value is not None or not required) = False
+    
+    # This means: required=True and default_value=None
+    
+    # So I need to find a case where the current algorithm produces:
+    # [..., (default_value=X or not required)=True, (default_value=None and required=True)=True, ...]
+    
+    # Wait, that's impossible because if required=True and default_value=None,
+    # then (default_value is not None or not required) = (False or False) = False
+    
+    # And if default_value is not None or not required, then the expression is True
+    
+    # So the current logic should work, right?
+    
+    # Let me double-check by looking at what the _default_value method actually does
+    
+    print("Double-checking _default_value logic:")
+    
+    # Case 1: required=True, client_default_value=None
+    param1 = get_parameter("test1", True, None)
+    default_val, default_decl, type_annot = param1._default_value()
+    has_default = (default_val is not None or not param1.required)
+    print(f"  required=True, client_default=None -> has_default={has_default}")
+    
+    # Case 2: required=True, client_default_value="value"  
+    param2 = get_parameter("test2", True, "value")
+    default_val, default_decl, type_annot = param2._default_value()
+    has_default = (default_val is not None or not param2.required)
+    print(f"  required=True, client_default='value' -> has_default={has_default}")
+    
+    # Case 3: required=False, client_default_value=None
+    param3 = get_parameter("test3", False, None)
+    default_val, default_decl, type_annot = param3._default_value()
+    has_default = (default_val is not None or not param3.required)
+    print(f"  required=False, client_default=None -> has_default={has_default}")
+    
+    # The logic is:
+    # has_default = (default_value is not None) OR (not required)
+    
+    # So:
+    # True only when: required=True AND default_value=None
+    
+    # The current sorting logic puts in NO DEFAULT LIST when:
+    # NOT client_default_value AND required
+    # Which is the same condition: required=True AND client_default_value=None (falsy)
+    
+    # So the current logic IS correct!
+    
+    print("✅ The current logic appears to be correct")
+    return True
+
+
+if __name__ == "__main__":
+    result1 = test_the_actual_logic()
+    result2 = create_specific_failing_case()
+    result3 = check_if_bug_exists_now()
+    
+    if result1 and result2 and result3:
+        print("\n🤔 No bug found in current implementation")
+        print("Maybe the issue was already fixed, or I'm misunderstanding the problem.")
+    else:
+        print("\n❌ Bug found!")

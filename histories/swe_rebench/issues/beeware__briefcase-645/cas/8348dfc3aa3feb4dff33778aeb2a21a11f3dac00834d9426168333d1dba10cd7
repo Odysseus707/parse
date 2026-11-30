@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Integration test for the artifact cleanup fix.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+import shutil
+from unittest.mock import patch, MagicMock
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, 'src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestableCreateCommand(CreateCommand):
+    """Create command for testing."""
+    
+    def __init__(self, base_path, apps):
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        # Set required attributes
+        self.verbosity = 1
+        self.input = MagicMock()
+        self.input.enabled = True
+        super().__init__(base_path=base_path, apps=apps)
+        
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.dummy.bin'
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+
+def test_integration():
+    """Test that the cleanup happens during install_app_dependencies."""
+    
+    print("=== Integration test for artifact cleanup ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Create test app config
+        app_config = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/testapp'],
+            requires=['requests']  # Use a real package
+        )
+        
+        # Initialize test command
+        test_command = TestableCreateCommand(base_path=temp_path, apps={'testapp': app_config})
+        
+        # Set up bundle path
+        bundle_path = temp_path / 'tester' / 'testapp.dummy'
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Create path index
+        path_index_content = '''[paths]
+app_packages_path = "app_packages"
+support_path = "support"
+app_path = "app"
+'''
+        (bundle_path / 'briefcase.toml').write_text(path_index_content)
+        
+        def mock_bundle_path(app):
+            return bundle_path
+        test_command.bundle_path = mock_bundle_path
+        
+        app_packages_path = test_command.app_packages_path(app_config)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Mock subprocess to avoid actual pip calls but track what happens
+        mock_subprocess_run = MagicMock()
+        
+        # Create some fake old artifacts
+        app_packages_path.mkdir(parents=True, exist_ok=True)
+        (app_packages_path / 'old-package-1.0.dist-info').mkdir()
+        (app_packages_path / 'old-module.so').write_text('old content')
+        (app_packages_path / 'another-old-file.txt').write_text('old file')
+        
+        print("Before install_app_dependencies:")
+        before_items = []
+        for item in sorted(app_packages_path.iterdir()):
+            before_items.append(item.name)
+            if item.is_dir():
+                print(f"  {item.name}/")
+            else:
+                print(f"  {item.name}")
+        
+        # Patch subprocess.run and call install_app_dependencies
+        with patch.object(test_command, 'subprocess') as mock_subprocess:
+            mock_subprocess.run = mock_subprocess_run
+            print(f"\n--- Calling install_app_dependencies ---")
+            test_command.install_app_dependencies(app_config)
+        
+        print("After install_app_dependencies:")
+        after_items = []
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                after_items.append(item.name)
+                if item.is_dir():
+                    print(f"  {item.name}/")
+                else:
+                    print(f"  {item.name}")
+        
+        # Check that subprocess.run was called (meaning our code proceeded to pip install)
+        assert mock_subprocess_run.called, "subprocess.run was not called"
+        print("✅ subprocess.run was called (proceeding to pip install)")
+        
+        # Check that old artifacts were cleaned up
+        old_artifacts_remaining = []
+        expected_cleaned_up = [
+            'old-package-1.0.dist-info',
+            'old-module.so', 
+            'another-old-file.txt'
+        ]
+        
+        for artifact in expected_cleaned_up:
+            if (app_packages_path / artifact).exists():
+                old_artifacts_remaining.append(artifact)
+        
+        print(f"\n=== Results ===")
+        if old_artifacts_remaining:
+            print(f"❌ FAILED: Old artifacts still present: {old_artifacts_remaining}")
+            return False
+        else:
+            print("✅ SUCCESS: All old artifacts were cleaned up before pip install!")
+            return True
+
+
+if __name__ == '__main__':
+    success = test_integration()
+    sys.exit(0 if success else 1)

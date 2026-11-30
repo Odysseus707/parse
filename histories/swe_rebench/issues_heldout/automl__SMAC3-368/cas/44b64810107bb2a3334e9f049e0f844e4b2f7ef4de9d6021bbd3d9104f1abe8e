@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+
+"""Script to reproduce the parameter ordering issue in fmin_smac"""
+
+import numpy as np
+import tempfile
+import os
+import shutil
+from smac.facade.func_facade import fmin_smac
+
+
+def to_minimize(x):
+    """Simple test function to minimize"""
+    # Return sum of squares - simple convex function
+    return sum((xi - 0.5)**2 for xi in x)
+
+
+def main():
+    print("Reproducing the parameter ordering issue...")
+    
+    # Use the exact example from the issue description
+    x0 = [0.5, 20, 0.7, 0.15, 10, 0.5, 1.0, 0.1, 0.25, 1.0, 0.5]
+    bounds = [(0, 1), (5, 25), (0.1, 2.0), (0.0, 1.5), (2, 20), (0, 1), (1, 1.3), (0.001, 1), (0.001, 2), (0.05, 9), (0.2, 0.8)]
+    
+    print(f"Input x0: {x0}")
+    print(f"Input bounds: {bounds}")
+    
+    # Create a temporary directory for SMAC output
+    temp_dir = tempfile.mkdtemp()
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        # Monkey patch the scenario to use our temp directory
+        from smac.scenario.scenario import Scenario
+        
+        original_init = Scenario.__init__
+        
+        def patched_init(self, scenario_dict):
+            scenario_dict['output_dir'] = temp_dir
+            return original_init(self, scenario_dict)
+        
+        Scenario.__init__ = patched_init
+        
+        # Run fmin_smac
+        x, cost, smac = fmin_smac(func=to_minimize,
+                                  x0=x0,
+                                  bounds=bounds,
+                                  maxfun=10,  # Small number for quick test
+                                  rng=3)
+        
+        # Restore original init
+        Scenario.__init__ = original_init
+        
+        print(f"Result x: {x}")
+        print(f"Cost: {cost}")
+        
+        # Check the configspace.pcs file
+        pcs_file = os.path.join(temp_dir, 'configspace.pcs')
+        if os.path.exists(pcs_file):
+            print("\nContents of configspace.pcs:")
+            with open(pcs_file, 'r') as f:
+                content = f.read()
+                print(content)
+                
+                # Parse the parameter order
+                lines = content.strip().split('\n')
+                param_names = []
+                param_defaults = []
+                for line in lines:
+                    if line.strip():
+                        parts = line.split()
+                        param_name = parts[0]
+                        # Extract default value (in square brackets)
+                        default_part = line[line.find('['):line.find(']')+1]
+                        default_val = float(default_part.strip('[]'))
+                        param_names.append(param_name)
+                        param_defaults.append(default_val)
+                
+                print(f"\nParameter order in PCS file: {param_names}")
+                print(f"Default values: {param_defaults}")
+                
+                # Compare with expected order
+                expected_names = [f"x{i+1}" for i in range(len(x0))]
+                expected_defaults = x0
+                
+                print(f"\nExpected parameter order: {expected_names}")
+                print(f"Expected default values: {expected_defaults}")
+                
+                if param_names != expected_names:
+                    print("\n❌ ISSUE CONFIRMED: Parameter order is incorrect!")
+                    print("The parameters are ordered lexicographically instead of numerically.")
+                    return True
+                else:
+                    print("\n✅ Parameter order is correct.")
+                    return False
+        else:
+            print(f"PCS file not found at {pcs_file}")
+            return False
+            
+    finally:
+        # Clean up
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    issue_found = main()
+    if issue_found:
+        print("\n🔍 Issue reproduced successfully!")
+        exit(1)
+    else:
+        print("\n✅ No issue found.")
+        exit(0)

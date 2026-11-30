@@ -1,0 +1,153 @@
+edit r0/poetry_plugin_mono_repo_deps/plugin.py
+-     def update_pyproject_dependencies(self, io: IO, config: Config) -> None:
+        """Updates the pyproject.toml dependencies data, necessary for including updated dependencies in distributions"""
+        poetry = self._application.poetry
+        
+        # Get the dependencies table from pyproject.toml data
+        try:
+            pyproject_data = poetry.pyproject.data
+            if "tool" not in pyproject_data:
+                return
+            if "poetry" not in pyproject_data["tool"]:
+                return
+            if "dependencies" not in pyproject_data["tool"]["poetry"]:
+                return
+                
+            dependencies = pyproject_data["tool"]["poetry"]["dependencies"]
+            
+            # DEBUG: Show dependencies before modification
+            if io.is_debug():
+                io.write_line(f"<debug>pyproject dependencies before: {dict(dependencies)}</debug>")
+            
+            # Track if we made any modifications
+            modified = False
+            
+            # Process each dependency
+            for dep_name, dep_value in list(dependencies.items()):
+                # Check if this is a path dependency that should be replaced
+                if is_to_be_replaced_pyproject_dependency(config, dep_value):
+                    # Get the locked package to retrieve the current version
+                    locked_repository = poetry._locker.locked_repository()
+                    package = find_package(locked_repository, dep_name)
+                    
+                    if package is not None:
+                        # Create the version constraint string
+                        version_constraint = config.constraint + package.version.text
+                        
+                        # Replace the path dependency with version constraint
+                        del dependencies[dep_name]
+                        dependencies[dep_name] = version_constraint
+                        
+                        io.write_line(
+                            f"# Updating pyproject.toml: Replacing path dependency {dep_name} with {dep_name} ({version_constraint})"
+                        )
+                        modified = True
+                    else:  # pragma: no cover
+                        io.write_error_line(f"Failed to find version for path dependency {dep_name}")
+            
+            # DEBUG: Show dependencies after modification
+            if io.is_debug():
+                io.write_line(f"<debug>pyproject dependencies after: {dict(dependencies)}</debug>")
+            
+            # If we modified the data, store it for potential use
+            if modified:
+                self._modified_pyproject_data = pyproject_data
+                        
+        except Exception as e:
+            # Don't fail the build if we can't update pyproject.toml
+            if io.is_debug():
+                io.write_error_line(f"<debug>Error updating pyproject.toml dependencies: {e}</debug>")
++     def update_pyproject_dependencies(self, io: IO, config: Config) -> None:
+        """Updates the pyproject.toml dependencies data, necessary for including updated dependencies in distributions"""
+        poetry = self._application.poetry
+        
+        # Get the dependencies table from pyproject.toml data
+        try:
+            pyproject_data = poetry.pyproject.data
+            if "tool" not in pyproject_data:
+                return
+            if "poetry" not in pyproject_data["tool"]:
+                return
+            if "dependencies" not in pyproject_data["tool"]["poetry"]:
+                return
+                
+            dependencies = pyproject_data["tool"]["poetry"]["dependencies"]
+            
+            # DEBUG: Show dependencies before modification
+            if io.is_debug():
+                io.write_line(f"<debug>pyproject dependencies before: {dict(dependencies)}</debug>")
+            
+            # Track if we made any modifications
+            modified = False
+            
+            # Process each dependency
+            for dep_name, dep_value in list(dependencies.items()):
+                # Check if this is a path dependency that should be replaced
+                if is_to_be_replaced_pyproject_dependency(config, dep_value):
+                    # Get the locked package to retrieve the current version
+                    locked_repository = poetry._locker.locked_repository()
+                    package = find_package(locked_repository, dep_name)
+                    
+                    if package is not None:
+                        # Create the version constraint string
+                        version_constraint = config.constraint + package.version.text
+                        
+                        # Replace the path dependency with version constraint
+                        del dependencies[dep_name]
+                        dependencies[dep_name] = version_constraint
+                        
+                        io.write_line(
+                            f"# Updating pyproject.toml: Replacing path dependency {dep_name} with {dep_name} ({version_constraint})"
+                        )
+                        modified = True
+                    else:  # pragma: no cover
+                        io.write_error_line(f"Failed to find version for path dependency {dep_name}")
+            
+            # DEBUG: Show dependencies after modification
+            if io.is_debug():
+                io.write_line(f"<debug>pyproject dependencies after: {dict(dependencies)}</debug>")
+            
+            # If we modified the data, temporarily save it to disk
+            if modified:
+                self._temporarily_update_pyproject_file(poetry, pyproject_data, io)
+                        
+        except Exception as e:
+            # Don't fail the build if we can't update pyproject.toml
+            if io.is_debug():
+                io.write_error_line(f"<debug>Error updating pyproject.toml dependencies: {e}</debug>")
+
+    def _temporarily_update_pyproject_file(self, poetry, modified_data: dict, io: IO) -> None:
+        """Temporarily update the pyproject.toml file on disk and restore it after the command completes."""
+        try:
+            from tomlkit import dumps
+            import tempfile
+            import shutil
+            
+            pyproject_path = poetry.pyproject.path
+            
+            # Create backup of original file
+            backup_path = pyproject_path.with_suffix('.toml.bak')
+            shutil.copy2(pyproject_path, backup_path)
+            
+            # Write modified data to pyproject.toml
+            with open(pyproject_path, 'w', encoding='utf-8') as f:
+                # Convert tomlkit document to string
+                toml_string = dumps(modified_data)
+                f.write(toml_string)
+            
+            io.write_line("# Temporarily updated pyproject.toml for distribution build")
+            
+            # Register cleanup to restore the original file
+            import atexit
+            def restore_original():
+                try:
+                    if backup_path.exists():
+                        shutil.move(str(backup_path), str(pyproject_path))
+                except Exception:
+                    pass  # Ignore cleanup errors
+            
+            atexit.register(restore_original)
+            
+        except Exception as e:
+            if io.is_debug():
+                io.write_error_line(f"<debug>Error temporarily updating pyproject.toml: {e}</debug>")

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the full flow and where transport should be closed.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+
+# Import the treq content module
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse, _BodyBufferingProtocol
+
+
+def debug_protocols():
+    """Debug the protocol interaction."""
+    
+    print("=== Debugging Protocol Flow ===")
+    
+    # Create a mock response
+    response = mock.Mock()
+    actual_protocol = None
+    buffering_protocol = None
+    
+    def deliverBody(proto):
+        nonlocal actual_protocol
+        actual_protocol = proto
+        print(f"deliverBody called with protocol: {proto}")
+        print(f"Protocol type: {type(proto)}")
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector failed!")
+        
+    # Mock the transport
+    mock_transport = mock.Mock()
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    # Check what protocol was created
+    print(f"Actual protocol created: {actual_protocol}")
+    print(f"Actual protocol type: {type(actual_protocol)}")
+    
+    if actual_protocol:
+        # This should be a _BodyBufferingProtocol
+        buffering_protocol = actual_protocol
+        print(f"Buffering protocol original: {getattr(buffering_protocol, 'original', 'No original attr')}")
+        
+        # Try to access the inner _BodyCollector
+        if hasattr(buffering_protocol, 'original'):
+            body_collector = buffering_protocol.original
+            print(f"BodyCollector: {body_collector}")
+            print(f"BodyCollector type: {type(body_collector)}")
+            
+            # Attach transport to the BodyCollector (this is what Twisted would do)
+            body_collector.transport = mock_transport
+            print(f"Transport attached to BodyCollector: {mock_transport}")
+            
+            # Now simulate dataReceived on the buffering protocol
+            try:
+                buffering_protocol.dataReceived(b'test data')
+                print("ERROR: No exception thrown!")
+            except ValueError as e:
+                print(f"Exception caught: {e}")
+                print(f"Transport loseConnection called: {mock_transport.loseConnection.called}")
+                
+                # The issue might be that the exception prevents normal flow
+                return mock_transport.loseConnection.called
+    
+    return False
+
+
+if __name__ == "__main__":
+    result = debug_protocols()
+    print(f"\nTransport closed: {result}")
+    if result:
+        print("SUCCESS: Fix works in full flow")
+    else:
+        print("ISSUE: Fix doesn't work in full flow")

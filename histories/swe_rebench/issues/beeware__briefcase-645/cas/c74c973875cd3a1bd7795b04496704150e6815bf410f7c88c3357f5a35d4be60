@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""
+Test to specifically verify that the cleanup functionality works correctly.
+"""
+
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command that simulates the real behavior"""
+    platform = 'tester'
+    output_format = 'dummy'
+    description = 'Test create command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        # Mock subprocess for testing
+        self.subprocess = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.bundle'.format(app=app)
+
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.binary'.format(app=app)
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+
+def test_app_packages_cleanup():
+    """Test that install_app_dependencies cleans up old artifacts."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / 'tester'
+        platform_path.mkdir(parents=True)
+        
+        # Create an app config
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['requests', 'click']
+        )
+        
+        # Create the command
+        command = TestCreateCommand(base_path=base_path, apps={'test_app': app})
+        
+        # Set up bundle path and app_packages path
+        bundle_path = platform_path / 'test_app.bundle'
+        bundle_path.mkdir(parents=True)
+        app_packages_path = bundle_path / 'app_packages'
+        app_packages_path.mkdir(parents=True)
+        
+        # Create the briefcase.toml file
+        briefcase_toml = bundle_path / 'briefcase.toml'
+        briefcase_toml.write_text("""
+[paths]
+app_path = "app"
+app_packages_path = "app_packages"
+support_path = "support"
+""")
+        
+        # Create some old artifacts that should be cleaned up
+        old_dist_info = app_packages_path / 'old_package-1.0.0.dist-info'
+        old_dist_info.mkdir()
+        (old_dist_info / 'METADATA').write_text('fake metadata')
+        
+        old_so_file = app_packages_path / 'old_extension.so'
+        old_so_file.touch()
+        
+        old_py_file = app_packages_path / 'old_module.py'
+        old_py_file.touch()
+        
+        # Verify artifacts exist before cleanup
+        assert old_dist_info.exists()
+        assert old_so_file.exists()
+        assert old_py_file.exists()
+        
+        # Call install_app_dependencies - this should clean up old artifacts
+        command.install_app_dependencies(app)
+        
+        # Verify old artifacts are gone
+        assert not old_dist_info.exists()
+        assert not old_so_file.exists()
+        assert not old_py_file.exists()
+        
+        # Verify pip was called with correct arguments
+        command.subprocess.run.assert_called_once()
+        call_args = command.subprocess.run.call_args[0][0]
+        assert 'pip' in call_args
+        assert 'install' in call_args
+        assert '--target={}'.format(app_packages_path) in call_args
+        assert 'requests' in call_args
+        assert 'click' in call_args
+
+
+def test_app_packages_cleanup_with_no_dependencies():
+    """Test that cleanup works even when there are no dependencies to install."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / 'tester'
+        platform_path.mkdir(parents=True)
+        
+        # Create an app config with no dependencies
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=[]
+        )
+        
+        # Create the command
+        command = TestCreateCommand(base_path=base_path, apps={'test_app': app})
+        
+        # Set up bundle path and app_packages path
+        bundle_path = platform_path / 'test_app.bundle'
+        bundle_path.mkdir(parents=True)
+        app_packages_path = bundle_path / 'app_packages'
+        app_packages_path.mkdir(parents=True)
+        
+        # Create the briefcase.toml file
+        briefcase_toml = bundle_path / 'briefcase.toml'
+        briefcase_toml.write_text("""
+[paths]
+app_path = "app"
+app_packages_path = "app_packages"
+support_path = "support"
+""")
+        
+        # Create some old artifacts that should be cleaned up
+        old_dist_info = app_packages_path / 'old_package-1.0.0.dist-info'
+        old_dist_info.mkdir()
+        (old_dist_info / 'METADATA').write_text('fake metadata')
+        
+        # Verify artifacts exist before cleanup
+        assert old_dist_info.exists()
+        
+        # Call install_app_dependencies - this should clean up old artifacts
+        command.install_app_dependencies(app)
+        
+        # Verify old artifacts are gone
+        assert not old_dist_info.exists()
+        
+        # Verify pip was NOT called (no dependencies)
+        command.subprocess.run.assert_not_called()
+
+
+def test_app_packages_cleanup_nested_directories():
+    """Test that cleanup works with nested directories."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / 'tester'
+        platform_path.mkdir(parents=True)
+        
+        # Create an app config
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['django']
+        )
+        
+        # Create the command
+        command = TestCreateCommand(base_path=base_path, apps={'test_app': app})
+        
+        # Set up bundle path and app_packages path
+        bundle_path = platform_path / 'test_app.bundle'
+        bundle_path.mkdir(parents=True)
+        app_packages_path = bundle_path / 'app_packages'
+        app_packages_path.mkdir(parents=True)
+        
+        # Create the briefcase.toml file
+        briefcase_toml = bundle_path / 'briefcase.toml'
+        briefcase_toml.write_text("""
+[paths]
+app_path = "app"
+app_packages_path = "app_packages"
+support_path = "support"
+""")
+        
+        # Create nested directory structure
+        nested_dir = app_packages_path / 'package' / 'subdir'
+        nested_dir.mkdir(parents=True)
+        (nested_dir / 'file.py').write_text('# nested file')
+        
+        deep_dist_info = app_packages_path / 'very' / 'deeply' / 'nested' / 'package-1.0.0.dist-info'
+        deep_dist_info.mkdir(parents=True)
+        (deep_dist_info / 'METADATA').write_text('deep metadata')
+        
+        # Regular files
+        so_file = app_packages_path / 'extension.cpython-39-x86_64-linux-gnu.so'
+        so_file.touch()
+        
+        # Verify artifacts exist before cleanup
+        assert nested_dir.exists()
+        assert deep_dist_info.exists()
+        assert so_file.exists()
+        
+        # Call install_app_dependencies - this should clean up everything
+        command.install_app_dependencies(app)
+        
+        # Verify all old artifacts are gone
+        assert not nested_dir.exists()
+        assert not deep_dist_info.exists()
+        assert not so_file.exists()
+        
+        # Verify pip was called
+        command.subprocess.run.assert_called_once()
+
+
+if __name__ == '__main__':
+    test_app_packages_cleanup()
+    test_app_packages_cleanup_with_no_dependencies()
+    test_app_packages_cleanup_nested_directories()
+    print("✅ All cleanup tests passed!")

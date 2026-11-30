@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+
+"""
+Reproduction script for session cookie path issue.
+This script demonstrates that session cookies currently use hardcoded '/' path
+instead of respecting the ASGI root_path.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+from starlette.routing import Route, Mount
+
+
+def update_session(request):
+    """Endpoint to update session data"""
+    request.session["test"] = "value"
+    return JSONResponse({"session_set": True})
+
+
+def view_session(request):
+    """Endpoint to view session data"""
+    return JSONResponse({"session": request.session})
+
+
+def create_simple_app():
+    """Create a simple app without submounting"""
+    app = Starlette()
+    app.add_route("/update", update_session, methods=["POST"])
+    app.add_route("/view", view_session)
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    return app
+
+
+def create_submounted_app():
+    """Create an app that's submounted"""
+    # Inner app
+    inner_app = Starlette()
+    inner_app.add_route("/update", update_session, methods=["POST"])
+    inner_app.add_route("/view", view_session)
+    inner_app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    
+    # Outer app that mounts the inner app
+    outer_app = Starlette(routes=[
+        Mount("/api/v1", app=inner_app)
+    ])
+    return outer_app
+
+
+def test_normal_app_cookie_path():
+    """Test that normal app sets cookie path correctly"""
+    print("=== Testing Normal App ===")
+    app = create_simple_app()
+    client = TestClient(app)
+    
+    # Set a session
+    response = client.post("/update")
+    print(f"Response status: {response.status_code}")
+    
+    # Check Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        print(f"Expected: /, Got: {cookie_path}")
+        assert cookie_path == "/", f"Expected '/', got '{cookie_path}'"
+    else:
+        print("No path found in cookie!")
+        
+    print()
+
+
+def test_submounted_app_cookie_path():
+    """Test that submounted app sets cookie path correctly"""
+    print("=== Testing Submounted App ===")
+    app = create_submounted_app()
+    # Set root_path to simulate submounting
+    client = TestClient(app, root_path="/api/v1")
+    
+    # Set a session
+    response = client.post("/api/v1/update")
+    print(f"Response status: {response.status_code}")
+    
+    # Check Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        print(f"Expected: /api/v1, Got: {cookie_path}")
+        # This should fail with current implementation
+        assert cookie_path == "/api/v1", f"Expected '/api/v1', got '{cookie_path}'"
+    else:
+        print("No path found in cookie!")
+        
+    print()
+
+
+if __name__ == "__main__":
+    print("Testing session cookie path behavior...")
+    print()
+    
+    test_normal_app_cookie_path()
+    
+    try:
+        test_submounted_app_cookie_path()
+        print("✅ Submounted app test passed!")
+    except AssertionError as e:
+        print(f"❌ Submounted app test failed: {e}")
+        print("This demonstrates the issue - cookie path should respect root_path")
+    except Exception as e:
+        print(f"❌ Unexpected error: {e}")

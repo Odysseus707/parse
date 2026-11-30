@@ -1,0 +1,112 @@
+#!/usr/bin/env python
+"""
+Test script to verify the fix for multipart field names None issue.
+"""
+
+import io
+import cgi
+import webob.compat
+from webob.request import Transcoder
+
+# Save original values
+original_PY2 = webob.compat.PY2
+original_PY3 = webob.compat.PY3
+
+def test_fix():
+    """Test that the fix resolves the AttributeError"""
+    
+    # Force Python 2 behavior to test the decode path
+    webob.compat.PY2 = True
+    webob.compat.PY3 = False
+    
+    try:
+        # Create the problematic multipart body (same as in the issue)
+        body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+        # Create FieldStorage with a field that has name=None
+        fp = io.BytesIO(body)
+        fs = cgi.FieldStorage(
+            fp=fp,
+            environ={
+                'REQUEST_METHOD': 'POST',
+                'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+                'CONTENT_LENGTH': str(len(body)),
+            },
+            keep_blank_values=True
+        )
+        
+        print('Analyzing FieldStorage:')
+        print(f'Number of fields: {len(fs.list or [])}')
+        for i, field in enumerate(fs.list or []):
+            print(f'Field {i}: name={repr(field.name)}, value={repr(field.value)}')
+        
+        # Test the transcode_fs method - should now work without error
+        t = Transcoder('latin1')
+        
+        print("\nCalling transcode_fs with field.name = None (should now work)...")
+        try:
+            fout = t.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+            print("SUCCESS: transcode_fs completed without error!")
+            print(f"Output buffer size: {fout.tell()} bytes")
+            fout.seek(0)
+            output = fout.read()
+            print(f"Output content: {repr(output[:100])}...")
+            return True
+        except Exception as e:
+            print(f"ERROR: transcode_fs failed with: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+            
+    finally:
+        # Restore original values
+        webob.compat.PY2 = original_PY2
+        webob.compat.PY3 = original_PY3
+
+def test_normal_case():
+    """Test that normal cases still work"""
+    # Create a normal multipart body
+    body = b'''\
+--FOO
+Content-Disposition: form-data; name="test"
+
+value
+--FOO--'''
+
+    fp = io.BytesIO(body)
+    fs = cgi.FieldStorage(
+        fp=fp,
+        environ={
+            'REQUEST_METHOD': 'POST',
+            'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+            'CONTENT_LENGTH': str(len(body)),
+        },
+        keep_blank_values=True
+    )
+    
+    print('\nTesting normal case:')
+    t = Transcoder('latin1')
+    try:
+        fout = t.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("SUCCESS: Normal case still works")
+        return True
+    except Exception as e:
+        print(f"ERROR: Normal case failed: {e}")
+        return False
+
+if __name__ == '__main__':
+    print("Testing fix for multipart field names None issue...")
+    
+    success1 = test_fix()
+    success2 = test_normal_case()
+    
+    if success1 and success2:
+        print("\n✓ All tests passed!")
+        exit(0)
+    else:
+        print("\n✗ Some tests failed")
+        exit(1)

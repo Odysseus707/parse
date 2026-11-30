@@ -1,0 +1,87 @@
+#!/usr/bin/env python
+
+"""
+Debug the fix to see why it's not working.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+from dvc.main import main
+from dvc.repo import Repo
+
+def debug_fix():
+    """Debug why the fix isn't preventing recomputation."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Initialize git repo first (required for DVC)
+        os.chdir(test_dir)
+        subprocess.run(['git', 'init'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], check=True, capture_output=True)
+        
+        # Initialize a DVC repo
+        print("Initializing DVC repo...")
+        main(['init', '--no-scm'])
+        
+        # Create a directory with fewer files for faster testing
+        data_dir = os.path.join(test_dir, "data", "images")
+        os.makedirs(data_dir)
+        
+        # Create 10 files 
+        print("Creating test files...")
+        for i in range(10):
+            file_path = os.path.join(data_dir, f"image_{i:03d}.txt")
+            with open(file_path, 'w') as f:
+                f.write(f"This is test image file number {i}\n" * 10)
+        
+        print(f"Created {len(os.listdir(data_dir))} files in {data_dir}")
+        
+        # Add the directory to DVC to establish baseline
+        print("Adding directory to DVC...")
+        main(['add', data_dir])
+        
+        # Now let's manually trace what happens in collect_dir_cache calls
+        repo = Repo()
+        
+        print("\n=== Testing collect_dir_cache fix ===")
+        
+        # First direct call
+        print("First collect_dir_cache call:")
+        with repo.state:
+            md5_1, info_1 = repo.cache.local.collect_dir_cache(data_dir)
+        print(f"First MD5: {md5_1}")
+        print(f"First info length: {len(info_1)}")
+        
+        # Check if cache file exists
+        cache_path = repo.cache.local.get(md5_1)
+        print(f"Cache file path: {cache_path}")
+        print(f"Cache file exists: {os.path.exists(cache_path)}")
+        if os.path.exists(cache_path):
+            print(f"Cache file size: {os.path.getsize(cache_path)} bytes")
+        
+        # Check changed_cache_file status
+        with repo.state:
+            changed = repo.cache.local.changed_cache_file(md5_1)
+        print(f"Cache file reported as changed: {changed}")
+        
+        # Second direct call - this should now use cached version
+        print("\nSecond collect_dir_cache call:")
+        with repo.state:
+            md5_2, info_2 = repo.cache.local.collect_dir_cache(data_dir)
+        print(f"Second MD5: {md5_2}")
+        print(f"Second info length: {len(info_2)}")
+        print(f"Results identical: {md5_1 == md5_2}")
+        
+    finally:
+        # Clean up
+        os.chdir("/")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    debug_fix()

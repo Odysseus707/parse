@@ -1,0 +1,133 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the directory MD5 recomputation issue.
+"""
+
+import os
+import tempfile
+import shutil
+from unittest.mock import patch, MagicMock
+
+from dvc.main import main
+from dvc.repo import Repo
+
+
+def create_test_repo_with_large_dir():
+    """Create a test repository with a large directory to trigger the issue."""
+    
+    # Create temporary directory for our test repo
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Change to test directory
+    original_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        # Initialize DVC repo
+        ret = main(['init'])
+        if ret != 0:
+            raise Exception("Failed to initialize DVC repo")
+        
+        # Create a large directory with many files
+        large_dir = "large_data"
+        os.makedirs(large_dir, exist_ok=True)
+        
+        # Create more than LARGE_DIR_SIZE (100) files to trigger the message
+        for i in range(110):
+            with open(os.path.join(large_dir, f"file_{i}.txt"), "w") as f:
+                f.write(f"This is file number {i}\n" * 10)  # Some content
+        
+        print(f"Created directory '{large_dir}' with 110 files")
+        
+        # Add the directory to DVC
+        ret = main(['add', large_dir])
+        if ret != 0:
+            raise Exception("Failed to add directory to DVC")
+            
+        print("Successfully added directory to DVC")
+        
+        # Return the repo path for further testing
+        return test_dir
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def test_md5_recomputation_issue(repo_path):
+    """Test if MD5 gets recomputed unnecessarily."""
+    
+    original_cwd = os.getcwd()
+    os.chdir(repo_path)
+    
+    try:
+        # Import here to avoid issues with changing directories
+        from dvc.repo import Repo
+        
+        print("\n=== First status check ===")
+        # First status check - this should compute MD5
+        repo = Repo()
+        with patch('dvc.logger.info') as mock_info:
+            status_result = repo.status()
+            # Check if we see the "Computing md5" message
+            computing_messages = [call for call in mock_info.call_args_list 
+                                if "Computing md5 for a large directory" in str(call)]
+            print(f"Number of 'Computing md5' messages: {len(computing_messages)}")
+            for msg in computing_messages:
+                print(f"  Message: {msg}")
+        
+        print("\n=== Second status check (simulating reboot) ===")
+        # Simulate a "reboot" by creating a new repo instance
+        # This should NOT recompute MD5 if caching works correctly
+        repo2 = Repo()
+        with patch('dvc.logger.info') as mock_info2:
+            status_result2 = repo2.status()
+            # Check if we see the "Computing md5" message again
+            computing_messages2 = [call for call in mock_info2.call_args_list 
+                                 if "Computing md5 for a large directory" in str(call)]
+            print(f"Number of 'Computing md5' messages: {len(computing_messages2)}")
+            for msg in computing_messages2:
+                print(f"  Message: {msg}")
+                
+        # The issue: we expect 0 messages on the second run, but we get the same number
+        if len(computing_messages2) > 0:
+            print("\n❌ BUG REPRODUCED: MD5 is being recomputed unnecessarily!")
+            return True
+        else:
+            print("\n✅ No unnecessary MD5 recomputation detected")
+            return False
+            
+    finally:
+        os.chdir(original_cwd)
+
+
+def main_test():
+    """Main test function."""
+    print("Testing DVC directory MD5 recomputation issue...")
+    
+    repo_path = None
+    try:
+        # Create test repository
+        repo_path = create_test_repo_with_large_dir()
+        
+        # Test the issue
+        issue_reproduced = test_md5_recomputation_issue(repo_path)
+        
+        return issue_reproduced
+        
+    finally:
+        # Cleanup
+        if repo_path and os.path.exists(repo_path):
+            shutil.rmtree(repo_path)
+            print(f"\nCleaned up test directory: {repo_path}")
+
+
+if __name__ == "__main__":
+    issue_found = main_test()
+    if issue_found:
+        print("\n🔍 Issue successfully reproduced!")
+        exit(1)
+    else:
+        print("\n✅ No issue found")
+        exit(0)

@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""
+Test that the actual fix solves the original problem.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+
+
+def test_original_problem_fixed():
+    """Test that we can now create stores with high nesting levels quickly"""
+    print("=== Testing Original Problem Fix ===")
+    
+    # The original problem: nesting level 2 took ~2 seconds, level 3 took 30+ seconds
+    # With our fix, both should be nearly instantaneous
+    
+    nesting_levels = [1, 2]  # Skip level 3 for now to avoid creating too many directories during actual storage
+    
+    for level in nesting_levels:
+        print(f"\nTesting nesting level {level}:")
+        
+        with tempfile.TemporaryDirectory() as tmpdir:
+            start_time = time.time()
+            
+            # This is the key test - this should now be fast even with precreate_dirs=True (default)
+            backend = PosixFS(Path(tmpdir) / f"store_level_{level}")
+            store = Store(backend=backend, levels={"test": [level]})
+            store.create()  # This used to be slow
+            
+            create_time = time.time() - start_time
+            print(f"  Store creation: {create_time:.6f}s")
+            
+            # Test that we can store data (this is where lazy creation kicks in)
+            start_time = time.time()
+            with store:
+                # Store a few items to trigger directory creation
+                for i in range(3):
+                    key = f"test/{i:08x}"
+                    store.store(key, f"data for item {i}".encode())
+            store_time = time.time() - start_time
+            print(f"  Storing 3 items: {store_time:.6f}s")
+
+
+def test_interactive_use_case():
+    """Test the interactive use case mentioned in the issue"""
+    print("\n=== Testing Interactive Use Case ===")
+    
+    # "repos are often created interactively" - this should now be fast
+    with tempfile.TemporaryDirectory() as tmpdir:
+        start_time = time.time()
+        
+        backend = PosixFS(Path(tmpdir) / "interactive_repo")
+        store = Store(backend=backend, levels={"data": [2], "meta": [1]})  # Typical borg repo config
+        store.create()
+        
+        create_time = time.time() - start_time
+        print(f"Interactive repo creation time: {create_time:.6f}s (should be < 0.1s)")
+        
+        # Simulate initial backup - store some data
+        start_time = time.time()
+        with store:
+            # First backup might be a bit slower due to directory creation, but not dramatically
+            for i in range(5):
+                store.store(f"data/{i:032x}", f"backup data chunk {i}".encode())
+                store.store(f"meta/chunk_{i}", f"metadata for chunk {i}".encode())
+        backup_time = time.time() - start_time
+        print(f"Initial backup (5 data + 5 meta items): {backup_time:.6f}s")
+
+
+if __name__ == "__main__":
+    test_original_problem_fixed()
+    test_interactive_use_case()

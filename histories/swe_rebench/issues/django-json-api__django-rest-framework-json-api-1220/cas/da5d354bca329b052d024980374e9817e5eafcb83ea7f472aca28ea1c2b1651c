@@ -1,0 +1,129 @@
+#!/usr/bin/env python
+"""
+Test to reproduce the REAL issue: browsable API vs direct API behavior difference.
+"""
+
+import os
+import sys
+import django
+
+# Setup Django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+django.setup()
+
+import pytest
+from django.urls import reverse
+from rest_framework.test import APIClient
+
+
+@pytest.mark.urls('tests.test_views')
+@pytest.mark.django_db
+def test_direct_api_with_invalid_include_returns_400():
+    """Test that direct API calls with invalid include return 400 (this should work)"""
+    client = APIClient()
+    
+    # Request JSON API with invalid include parameter
+    url = reverse("foreign-key-source-list")
+    response = client.get(
+        url, 
+        data={"include": "invalid_field"},
+        HTTP_ACCEPT='application/vnd.api+json'  # Request JSON:API response
+    )
+    
+    print(f"Direct API response status: {response.status_code}")
+    print(f"Response headers: {dict(response.items())}")
+    
+    # According to the issue, this SHOULD work and return 400
+    # But we saw it causes infinite recursion in the exception handler
+    if response.status_code == 400:
+        print("SUCCESS: Direct API returned 400 as expected")
+        try:
+            result = response.json()
+            print(f"Response has errors: {'errors' in result}")
+            if 'errors' in result:
+                print(f"First error detail: {result['errors'][0].get('detail', 'N/A')}")
+        except:
+            print("Could not parse JSON response")
+    elif response.status_code == 500:
+        print("ISSUE: Direct API returned 500 (infinite recursion in exception handler)")
+    else:
+        print(f"UNEXPECTED: Direct API returned {response.status_code}")
+    
+    return response.status_code
+
+
+@pytest.mark.urls('tests.test_views')
+@pytest.mark.django_db 
+def test_browsable_api_with_invalid_include_should_not_crash():
+    """Test that browsable API with invalid include doesn't crash (this is the main issue)"""
+    client = APIClient()
+    
+    # Request browsable API with invalid include parameter
+    url = reverse("foreign-key-source-list")
+    response = client.get(
+        url, 
+        data={"include": "invalid_field"},
+        HTTP_ACCEPT='text/html'  # Request browsable API HTML response
+    )
+    
+    print(f"Browsable API response status: {response.status_code}")
+    print(f"Content-Type: {response.get('Content-Type', 'Unknown')}")
+    
+    # According to the issue, this crashes with unhandled exception (500)
+    # After fix, it should either work or return a proper error
+    if response.status_code == 500:
+        print("CONFIRMED ISSUE: Browsable API crashed with 500")
+        # Try to get error content
+        content = response.content.decode('utf-8', errors='ignore')[:500]
+        print(f"Error content preview: {content}")
+    elif response.status_code in [200, 400]:
+        print(f"SUCCESS: Browsable API handled gracefully with status {response.status_code}")
+    else:
+        print(f"UNEXPECTED: Browsable API returned {response.status_code}")
+    
+    return response.status_code
+
+
+def main():
+    """Test both scenarios"""
+    print("Testing the REAL issue: browsable API vs direct API behavior")
+    print("=" * 60)
+    
+    try:
+        direct_status = test_direct_api_with_invalid_include_returns_400()
+        print()
+    except Exception as e:
+        print(f"Direct API test crashed: {e}")
+        direct_status = 500
+    
+    try:
+        browsable_status = test_browsable_api_with_invalid_include_should_not_crash()
+        print()
+    except Exception as e:
+        print(f"Browsable API test crashed: {e}")
+        import traceback
+        traceback.print_exc()
+        browsable_status = 500
+    
+    print("SUMMARY:")
+    print(f"Direct API status: {direct_status}")
+    print(f"Browsable API status: {browsable_status}")
+    
+    if direct_status == 400 and browsable_status == 500:
+        print("✓ CONFIRMED: Issue reproduced - direct works, browsable crashes")
+        return 0
+    elif direct_status == 500 and browsable_status == 500:
+        print("✓ ISSUE: Both direct and browsable APIs crash (exception handler problem)")
+        return 0
+    elif direct_status in [200, 400] and browsable_status in [200, 400]:
+        print("✓ SUCCESS: Both APIs handle the error gracefully")
+        return 0
+    else:
+        print("? UNCLEAR: Unexpected behavior")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

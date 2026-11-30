@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the artifact cleanup fix.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+import os
+
+# Add the source to the path so we can import briefcase
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.update import UpdateCommand
+from briefcase.config import AppConfig
+
+
+class TestUpdateCommand(UpdateCommand):
+    """A test update command that uses a temporary directory"""
+    
+    def __init__(self, base_path):
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        # Create minimal apps dict
+        apps = {
+            'testapp': AppConfig(
+                app_name='testapp',
+                bundle='com.example',
+                version='0.0.1',
+                description='Test app',
+                sources=['src/testapp'],
+                requires=['requests']
+            )
+        }
+        super().__init__(base_path=base_path, apps=apps)
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.dummy'.format(app=app)
+        
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.dummy.bin'.format(app=app)
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+    def verify_tools(self):
+        """Skip tool verification for testing"""
+        pass
+
+
+def test_read_only_files():
+    """Test cleanup with read-only files"""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        print(f"Testing read-only files in: {base_path}")
+        
+        cmd = TestUpdateCommand(base_path=base_path)
+        app = cmd.apps['testapp']
+        
+        # Create bundle path
+        bundle_path = cmd.bundle_path(app)
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Mock the path index
+        cmd._path_index = {app: {'app_packages_path': 'app_packages'}}
+        
+        # Get app packages path
+        app_packages_path = cmd.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        
+        # Create a read-only file
+        readonly_file = app_packages_path / "readonly.so"
+        readonly_file.write_text("read-only content")
+        os.chmod(readonly_file, 0o444)  # Read-only
+        
+        readonly_dir = app_packages_path / "readonly-package.dist-info"
+        readonly_dir.mkdir()
+        (readonly_dir / "METADATA").write_text("Metadata")
+        os.chmod(readonly_dir, 0o555)  # Read and execute only
+        
+        print(f"Created read-only files, total items: {len(list(app_packages_path.iterdir()))}")
+        
+        # Cleanup should handle this gracefully with warnings
+        cmd.cleanup_app_packages(app)
+        
+        # Should have attempted cleanup (may or may not succeed based on OS)
+        print("✓ Read-only file test completed (graceful handling)")
+
+
+def test_nested_directories():
+    """Test cleanup with nested directory structures"""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        print(f"Testing nested directories in: {base_path}")
+        
+        cmd = TestUpdateCommand(base_path=base_path)
+        app = cmd.apps['testapp']
+        
+        # Create bundle path
+        bundle_path = cmd.bundle_path(app)
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Mock the path index
+        cmd._path_index = {app: {'app_packages_path': 'app_packages'}}
+        
+        # Get app packages path
+        app_packages_path = cmd.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        
+        # Create nested structures like real packages have
+        nested_pkg = app_packages_path / "package"
+        nested_pkg.mkdir()
+        (nested_pkg / "__init__.py").write_text("# init")
+        (nested_pkg / "module.py").write_text("# module")
+        
+        deep_nested = nested_pkg / "subpkg"
+        deep_nested.mkdir()
+        (deep_nested / "__init__.py").write_text("# sub init")
+        
+        # Regular files
+        (app_packages_path / "requests-2.25.0.dist-info").mkdir()
+        (app_packages_path / "top_level.py").write_text("# top level")
+        
+        print(f"Created nested structure, total items: {len(list(app_packages_path.iterdir()))}")
+        
+        # Cleanup should remove everything recursively
+        cmd.cleanup_app_packages(app)
+        
+        items_remaining = len(list(app_packages_path.iterdir())) if app_packages_path.exists() else 0
+        print(f"Items remaining after cleanup: {items_remaining}")
+        
+        if items_remaining == 0:
+            print("✓ Nested directory cleanup successful")
+            return True
+        else:
+            print("✗ Nested directory cleanup failed")
+            return False
+
+
+def main():
+    print("Testing edge cases...")
+    
+    try:
+        test_read_only_files()
+    except Exception as e:
+        print(f"Read-only test had issues (expected on some systems): {e}")
+    
+    result = test_nested_directories()
+    
+    if result:
+        print("\n🎉 EDGE CASE TESTS COMPLETED!")
+        return 0
+    else:
+        print("\n❌ EDGE CASE TESTS FAILED!")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

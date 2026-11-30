@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Test collect() directly on original response to avoid buffering layer
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+
+# Import treq collect function
+from treq.content import collect, _BodyCollector
+
+
+def test_direct_collect_with_transport():
+    """Test collect() directly on response with real protocol transport setup"""
+    print("Testing direct collect with transport...")
+    
+    # Create a mock response that behaves more like a real one
+    response = mock.Mock()
+    protocol_instance = None
+    
+    class MockTransport:
+        def __init__(self):
+            self.loseConnection_called = False
+            
+        def loseConnection(self):
+            print("MockTransport.loseConnection() called!")
+            self.loseConnection_called = True
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        # Set up transport like Twisted would
+        transport = MockTransport()
+        protocol.makeConnection(transport)
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Create a collector that throws an exception
+    def faulty_collector(data):
+        print(f"Faulty collector received: {data}")
+        raise ValueError("Test exception - transport should close!")
+    
+    # Call collect directly
+    d = collect(response, faulty_collector)
+    
+    print(f"Protocol instance: {protocol_instance}")
+    print(f"Protocol transport: {getattr(protocol_instance, 'transport', 'No transport')}")
+    
+    print("Delivering body data...")
+    protocol_instance.dataReceived(b'test data')
+    
+    # Check if transport was closed
+    transport = getattr(protocol_instance, 'transport', None)
+    if transport and hasattr(transport, 'loseConnection_called') and transport.loseConnection_called:
+        print("✓ SUCCESS: Transport was closed!")
+        transport_closed = True
+    else:
+        print("✗ FAILURE: Transport was not closed")
+        transport_closed = False
+    
+    # Check deferred
+    if d.called and isinstance(d.result, Failure) and d.result.check(ValueError):
+        print("✓ SUCCESS: Deferred failed with correct exception")
+        deferred_ok = True
+    else:
+        print("✗ FAILURE: Deferred not handled correctly")
+        deferred_ok = False
+    
+    return transport_closed, deferred_ok
+
+
+def test_normal_direct_collect():
+    """Test normal collect behavior"""
+    print("\nTesting normal direct collect...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol_instance = None
+    
+    class MockTransport:
+        def __init__(self):
+            self.loseConnection_called = False
+            
+        def loseConnection(self):
+            print("MockTransport.loseConnection() called!")
+            self.loseConnection_called = True
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        # Set up transport like Twisted would
+        transport = MockTransport()
+        protocol.makeConnection(transport)
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Create a normal collector
+    data_collected = []
+    def normal_collector(data):
+        print(f"Normal collector received: {data}")
+        data_collected.append(data)
+    
+    # Call collect directly
+    d = collect(response, normal_collector)
+    
+    print("Delivering body data...")
+    protocol_instance.dataReceived(b'hello ')
+    protocol_instance.dataReceived(b'world!')
+    
+    # Simulate normal connection close
+    from twisted.python.failure import Failure
+    from twisted.web.client import ResponseDone
+    protocol_instance.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    if d.called and d.result is None:
+        print("✓ SUCCESS: Normal collect worked")
+        print(f"Data collected: {data_collected}")
+        normal_ok = True
+    else:
+        print("✗ FAILURE: Normal collect failed")
+        normal_ok = False
+    
+    # Transport should not be closed in normal case until end
+    transport = getattr(protocol_instance, 'transport', None)
+    if transport and not transport.loseConnection_called:
+        print("✓ SUCCESS: Transport not prematurely closed")
+        transport_ok = True
+    else:
+        print("✗ FAILURE: Transport incorrectly closed")
+        transport_ok = False
+    
+    return normal_ok, transport_ok
+
+
+if __name__ == "__main__":
+    print("Testing direct collect() behavior")
+    print("=" * 40)
+    
+    # Test normal case
+    normal_ok, transport_ok = test_normal_direct_collect()
+    
+    # Test exception case
+    transport_closed, deferred_ok = test_direct_collect_with_transport()
+    
+    print("\n" + "=" * 40)
+    print("SUMMARY:")
+    print(f"Normal collect: {normal_ok}")
+    print(f"Normal transport handling: {transport_ok}")
+    print(f"Exception closes transport: {transport_closed}")
+    print(f"Exception deferred handling: {deferred_ok}")
+    
+    if transport_closed and deferred_ok:
+        print("✓ FIX WORKING: Collector exception properly closes transport!")
+    else:
+        print("✗ FIX INCOMPLETE: Issues remain")

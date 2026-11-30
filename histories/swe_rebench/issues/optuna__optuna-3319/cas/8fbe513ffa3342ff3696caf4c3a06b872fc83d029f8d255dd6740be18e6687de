@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""
+Test to validate the boundary fix for integer distributions.
+"""
+
+import optuna
+from optuna._transform import _untransform_numerical_param
+from optuna.distributions import IntUniformDistribution, IntDistribution
+
+
+def test_integer_boundary_clamping():
+    """Test that integer distributions properly clamp boundary violations."""
+    
+    print("=== Testing integer boundary clamping ===")
+    
+    # Test IntUniformDistribution
+    dist_old = IntUniformDistribution(low=3, high=6, step=1)
+    print(f"Testing {dist_old}")
+    
+    # Test cases that previously caused violations
+    test_cases = [2.5, 2.9, 3.0, 5.5, 6.0, 6.1, 6.5, 7.0]
+    
+    for val in test_cases:
+        result = _untransform_numerical_param(val, dist_old, transform_log=False)
+        in_bounds = dist_old._contains(float(result))
+        print(f"  {val:4.1f} -> {result:2d} (in bounds: {in_bounds})")
+        assert 3 <= result <= 6, f"Result {result} should be within [3, 6]"
+        assert in_bounds, f"Result {result} should be reported as in bounds"
+    
+    # Test IntDistribution (modern)
+    dist_new = IntDistribution(low=3, high=6, step=1)
+    print(f"\nTesting {dist_new}")
+    
+    for val in test_cases:
+        result = _untransform_numerical_param(val, dist_new, transform_log=False)
+        in_bounds = dist_new._contains(float(result))
+        print(f"  {val:4.1f} -> {result:2d} (in bounds: {in_bounds})")
+        assert 3 <= result <= 6, f"Result {result} should be within [3, 6]"
+        assert in_bounds, f"Result {result} should be reported as in bounds"
+    
+    print("✓ All integer boundary tests passed!")
+
+
+def test_integration_with_cmaes():
+    """Test that CmaEsSampler no longer produces boundary violations."""
+    
+    print("\n=== Testing CmaEsSampler integration ===")
+    
+    def objective(trial):
+        # Integer parameters that were problematic
+        base_filter = trial.suggest_int("base_filter_size_ln2", 3, 6, step=1)
+        block_size = trial.suggest_int("block_size", 1, 2, step=1)
+        
+        # Validate bounds manually
+        assert 3 <= base_filter <= 6, f"base_filter {base_filter} out of bounds [3,6]"
+        assert 1 <= block_size <= 2, f"block_size {block_size} out of bounds [1,2]"
+        
+        return base_filter * 0.1 + block_size * 0.2
+    
+    # Test multiple times with different seeds
+    for seed in [42, 123, 456]:
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=seed)
+        )
+        # Run enough trials to trigger potential violations
+        study.optimize(objective, n_trials=30)
+        
+        # Check that all parameters are within bounds
+        for trial in study.trials:
+            if trial.state == optuna.trial.TrialState.COMPLETE:
+                params = trial.params
+                if 'base_filter_size_ln2' in params:
+                    bf_val = params['base_filter_size_ln2']
+                    assert 3 <= bf_val <= 6, f"base_filter_size_ln2 {bf_val} out of bounds"
+                if 'block_size' in params:
+                    bs_val = params['block_size']
+                    assert 1 <= bs_val <= 2, f"block_size {bs_val} out of bounds"
+    
+    print("✓ CmaEsSampler integration tests passed!")
+
+
+if __name__ == "__main__":
+    test_integer_boundary_clamping()
+    test_integration_with_cmaes()
+    print("\n🎉 All tests passed! The boundary fix is working correctly.")

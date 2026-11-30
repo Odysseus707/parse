@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Test the old vs new offset_labels implementation."""
+
+import numpy as np
+
+# Test data
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+size = 3  # Number of groups
+order = 'C'
+
+print("Test data:")
+print("x shape:", x.shape)
+print("group_idx:", group_idx)
+print("axis:", axis)
+print("size:", size)
+print()
+
+# NEW implementation (current)
+def offset_labels_new(group_idx, inshape, axis, order, size):
+    newaxes = tuple(ax for ax in range(len(inshape)) if ax != axis)
+    group_idx_expanded = np.expand_dims(group_idx, newaxes)
+    group_idx_broadcast = np.broadcast_to(group_idx_expanded, inshape)
+    print("NEW: group_idx expanded shape:", group_idx_expanded.shape)
+    print("NEW: group_idx broadcast shape:", group_idx_broadcast.shape)
+    print("NEW: group_idx broadcast:\n", group_idx_broadcast)
+    
+    if axis not in (-1, len(inshape) - 1):
+        group_idx_moved = np.moveaxis(group_idx_broadcast, axis, -1)
+        print("NEW: group_idx moved axis shape:", group_idx_moved.shape)
+        print("NEW: group_idx moved axis:\n", group_idx_moved)
+    else:
+        group_idx_moved = group_idx_broadcast
+        
+    newshape = group_idx_moved.shape
+    offsets = np.arange(np.prod(newshape[:-1]), dtype=int).reshape((*newshape[:-1], -1)) * size
+    print("NEW: offsets shape:", offsets.shape)
+    print("NEW: offsets:\n", offsets)
+    
+    group_idx_final = group_idx_moved + offsets
+    print("NEW: group_idx final shape:", group_idx_final.shape)
+    print("NEW: group_idx final:\n", group_idx_final)
+    
+    if axis not in (-1, len(inshape) - 1):
+        result = np.moveaxis(group_idx_final, -1, axis)
+        print("NEW: result moved back shape:", result.shape)
+        print("NEW: result moved back:\n", result)
+        return result
+    else:
+        return group_idx_final
+
+# OLD implementation
+def offset_labels_old(group_idx, inshape, axis, order, size):
+    if axis not in (-1, len(inshape) - 1):
+        # This line had a bug in the original - it was a generator expression
+        # Let me fix it for proper comparison
+        newshape_list = [s for idx, s in enumerate(inshape) if idx != axis] + [inshape[axis]]
+        newshape = tuple(newshape_list)
+    else:
+        newshape = inshape
+        
+    print("OLD: newshape:", newshape)
+    group_idx_broadcast = np.broadcast_to(group_idx, newshape)
+    print("OLD: group_idx broadcast shape:", group_idx_broadcast.shape)
+    print("OLD: group_idx broadcast:\n", group_idx_broadcast)
+    
+    offsets = np.arange(np.prod(group_idx_broadcast.shape[:-1]), dtype=int).reshape((*group_idx_broadcast.shape[:-1], -1)) * size
+    print("OLD: offsets shape:", offsets.shape)
+    print("OLD: offsets:\n", offsets)
+    
+    group_idx_offset = group_idx_broadcast + offsets
+    print("OLD: group_idx offset shape:", group_idx_offset.shape)
+    print("OLD: group_idx offset:\n", group_idx_offset)
+    
+    return group_idx_offset.reshape(inshape).ravel()
+
+print("=== NEW IMPLEMENTATION ===")
+result_new = offset_labels_new(group_idx, x.shape, axis, order, size)
+print("NEW Final result:", result_new.ravel())
+print()
+
+print("=== OLD IMPLEMENTATION ===") 
+result_old = offset_labels_old(group_idx, x.shape, axis, order, size)
+print("OLD Final result:", result_old)
+print()
+
+print("=== COMPARISON ===")
+print("Results equal?", np.array_equal(result_new.ravel(), result_old))
+print()
+
+# Test with the actual ravel method too
+print("=== RAVEL METHOD (reference) ===")
+def ravel_method(group_idx, a, axis, size, order):
+    ndim_a = a.ndim
+    size_in = size
+    group_idx_in = group_idx
+    group_idx_list = []
+    size_list = []
+    for ii, s in enumerate(a.shape):
+        if ii == axis:
+            ii_idx = group_idx_in
+        else:
+            ii_idx = np.arange(s)
+        ii_shape = [1] * ndim_a
+        ii_shape[ii] = s
+        group_idx_list.append(ii_idx.reshape(ii_shape))
+        size_list.append(size_in if ii == axis else s)
+    
+    result = np.ravel_multi_index(group_idx_list, size_list, order=order, mode='raise')
+    return result
+
+result_ravel = ravel_method(group_idx, x, axis, size, order)
+print("RAVEL Final result:", result_ravel.ravel())
+print()
+
+print("=== CHECK WHICH ONE IS CORRECT ===")
+# Manual calculation of what it SHOULD be
+print("Manual calculation of correct result:")
+# For a (5,2) array with group_idx [1,2,2,0,1]:
+# Element (0,0) should get group 1 -> offset 1
+# Element (0,1) should get group 1 -> offset 1 + 3 = 4  
+# Element (1,0) should get group 2 -> offset 2
+# Element (1,1) should get group 2 -> offset 2 + 3 = 5
+# Element (2,0) should get group 2 -> offset 2
+# Element (2,1) should get group 2 -> offset 2 + 3 = 5
+# Element (3,0) should get group 0 -> offset 0
+# Element (3,1) should get group 0 -> offset 0 + 3 = 3
+# Element (4,0) should get group 1 -> offset 1
+# Element (4,1) should get group 1 -> offset 1 + 3 = 4
+# So result should be [1,4,2,5,2,5,0,3,1,4]
+
+expected = np.array([1,4,2,5,2,5,0,3,1,4])
+print("Expected:", expected)
+print("NEW matches expected?", np.array_equal(result_new.ravel(), expected))
+print("OLD matches expected?", np.array_equal(result_old, expected))
+print("RAVEL matches expected?", np.array_equal(result_ravel.ravel(), expected))

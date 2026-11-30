@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Simple script to reproduce the deadlock issue in AsyncIOThreadSafeScheduler."""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_deadlock():
+    print("Testing deadlock scenario...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    src = Subject()
+    
+    results = []
+    
+    def log_and_push_another_one(msg):
+        print(f"Processing: {msg}")
+        results.append(msg)
+        # Push another item - this creates the recursive scheduling scenario
+        if len(results) < 5:  # Prevent infinite loop in test
+            src.on_next(msg + "0")
+    
+    # Two delays to trigger the disposal deadlock scenario  
+    obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+    obs.subscribe(log_and_push_another_one)
+    
+    # Start the process
+    loop.call_soon(src.on_next, "Start")
+    
+    # Run for a short time to see if it deadlocks
+    def run_loop():
+        try:
+            loop.run_forever()
+        except Exception as e:
+            print(f"Loop error: {e}")
+    
+    loop_thread = threading.Thread(target=run_loop, daemon=True)
+    loop_thread.start()
+    
+    # Wait a bit to see if it completes or hangs
+    time.sleep(3)
+    
+    if loop_thread.is_alive():
+        print("DEADLOCK DETECTED: Loop thread is still running")
+        loop.stop()
+        return True
+    else:
+        print("No deadlock detected")
+        return False
+
+if __name__ == "__main__":
+    deadlock_detected = test_deadlock()
+    exit(1 if deadlock_detected else 0)

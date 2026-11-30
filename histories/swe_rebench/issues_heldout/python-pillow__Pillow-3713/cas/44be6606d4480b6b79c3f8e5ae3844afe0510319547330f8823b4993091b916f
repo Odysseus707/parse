@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+More specific test to trigger the bug by controlling when frames are discovered
+"""
+
+from PIL import Image
+import tempfile
+import os
+
+
+def create_minimal_multipage_tiff():
+    """Create a minimal 3-frame TIFF to test with"""
+    # Create frames with distinct easily recognizable values
+    frames = []
+    for i in range(3):
+        # Use bright colors that are easy to distinguish
+        colors = [(0, 0, 0), (100, 100, 100), (200, 200, 200)]
+        img = Image.new('RGB', (5, 5), colors[i])
+        frames.append(img)
+    
+    # Save as multipage TIFF
+    temp_file = tempfile.NamedTemporaryFile(suffix='.tiff', delete=False)
+    temp_file.close()
+    
+    frames[0].save(temp_file.name, save_all=True, append_images=frames[1:])
+    return temp_file.name
+
+
+def test_with_fresh_discovery():
+    """Test where we don't let it discover all frames upfront"""
+    tiff_path = create_minimal_multipage_tiff()
+    
+    try:
+        im = Image.open(tiff_path)
+        print("Fresh TIFF opened")
+        print(f"  Initial _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        print(f"  n_frames: {im.n_frames}")  # This discovers all frames
+        print(f"  After n_frames _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        
+        # Reset by reopening to avoid pre-discovery
+        del im
+        im = Image.open(tiff_path)
+        print(f"  Fresh reopen _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        
+        # Now test the sequence without discovering all frames first
+        print("\nTesting seek sequence without pre-discovering all frames:")
+        
+        # Sequence: 0 -> 1 -> 0 -> 2
+        expected_colors = [
+            (0, 0, 0),      # Frame 0: black
+            (100, 100, 100), # Frame 1: gray  
+            (0, 0, 0),      # Frame 0: black again
+            (200, 200, 200)  # Frame 2: light gray
+        ]
+        
+        for i, frame_num in enumerate([0, 1, 0, 2]):
+            print(f"\nStep {i+1}: Seeking to frame {frame_num}")
+            print(f"  Before seek - _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+            im.seek(frame_num)
+            print(f"  After seek - _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+            
+            pixel = im.convert('RGB').getpixel((0, 0))
+            print(f"  Pixel (0,0): {pixel}")
+            print(f"  Expected: {expected_colors[i]}")
+            
+            if pixel == expected_colors[i]:
+                print(f"  ✓ CORRECT")
+            else:
+                print(f"  ✗ BUG! Expected {expected_colors[i]}, got {pixel}")
+                
+    finally:
+        os.unlink(tiff_path)
+
+
+def test_with_manual_frame_discovery():
+    """Manually walk through the discovery process"""
+    tiff_path = create_minimal_multipage_tiff()
+    
+    try:
+        im = Image.open(tiff_path)
+        print("Manual discovery test")
+        print(f"  Start - _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+        print(f"  __next: {getattr(im, '_TiffImageFile__next', 'N/A')}")
+        
+        # Manually seek through frames to see the corruption
+        print("\n=== Forward seek: 0 -> 1 ===")
+        im.seek(1)
+        print(f"  After seek(1) - _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+        print(f"  __next: {getattr(im, '_TiffImageFile__next', 'N/A')}")
+        
+        print("\n=== Backward seek: 1 -> 0 ===")
+        im.seek(0)
+        print(f"  After seek(0) - _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+        print(f"  __next: {getattr(im, '_TiffImageFile__next', 'N/A')}")
+        
+        print("\n=== Forward seek: 0 -> 2 (this should trigger the bug) ===")
+        im.seek(2)
+        print(f"  After seek(2) - _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+        print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+        print(f"  __next: {getattr(im, '_TiffImageFile__next', 'N/A')}")
+        
+        pixel = im.convert('RGB').getpixel((0, 0))
+        print(f"  Final pixel (0,0): {pixel}")
+        print(f"  Expected for frame 2: (200, 200, 200)")
+        
+        if pixel == (200, 200, 200):
+            print("  ✓ CORRECT - Got frame 2")
+        else:
+            print("  ✗ BUG! Did not get frame 2")
+            
+    finally:
+        os.unlink(tiff_path)
+
+
+if __name__ == "__main__":
+    print("=== Testing TIFF Seeking Bug ===")
+    test_with_manual_frame_discovery()

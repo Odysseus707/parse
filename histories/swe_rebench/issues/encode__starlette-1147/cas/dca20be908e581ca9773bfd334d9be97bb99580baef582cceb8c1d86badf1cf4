@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test script to verify the session cookie path fix.
+Tests various scenarios including edge cases.
+"""
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+import re
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+async def clear_session(request):
+    request.session.clear()
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    app.add_route("/clear_session", clear_session, methods=["POST"])
+    return app
+
+
+def extract_cookie_path(set_cookie_header):
+    """Extract the path from a Set-Cookie header."""
+    path_match = re.search(r"path=([^;]+)", set_cookie_header)
+    return path_match.group(1) if path_match else None
+
+
+def test_scenario(name, root_path, expected_path):
+    """Test a specific scenario."""
+    print(f"\n{name}:")
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    
+    client = TestClient(app, root_path=root_path)
+    response = client.post("/update_session", json={"test": "data"})
+    
+    print(f"   root_path: '{root_path}'")
+    print(f"   Response status: {response.status_code}")
+    
+    set_cookie = response.headers.get("set-cookie", "")
+    cookie_path = extract_cookie_path(set_cookie)
+    
+    print(f"   Cookie path: {cookie_path}")
+    print(f"   Expected path: {expected_path}")
+    
+    success = cookie_path == expected_path
+    print(f"   {'✓ PASS' if success else '✗ FAIL'}")
+    
+    # Also test clearing session
+    if success:
+        clear_response = client.post("/clear_session")
+        clear_set_cookie = clear_response.headers.get("set-cookie", "")
+        clear_cookie_path = extract_cookie_path(clear_set_cookie)
+        clear_success = clear_cookie_path == expected_path
+        print(f"   Clear session path: {clear_cookie_path}")
+        print(f"   {'✓ CLEAR PASS' if clear_success else '✗ CLEAR FAIL'}")
+        return success and clear_success
+    
+    return success
+
+
+def run_comprehensive_tests():
+    """Run comprehensive tests for various scenarios."""
+    print("=== Comprehensive Session Cookie Path Tests ===")
+    
+    test_cases = [
+        ("Normal app (no root_path)", "", "/"),
+        ("Submounted app with simple path", "/api", "/api"),
+        ("Submounted app with nested path", "/api/v1", "/api/v1"),
+        ("Submounted app with trailing slash", "/app/", "/app/"),
+        ("Root path is just slash", "/", "/"),
+        ("Deeply nested path", "/very/long/path/to/app", "/very/long/path/to/app"),
+    ]
+    
+    results = []
+    for name, root_path, expected_path in test_cases:
+        result = test_scenario(name, root_path, expected_path)
+        results.append((name, result))
+    
+    print(f"\n=== Summary ===")
+    passed = sum(1 for _, result in results if result)
+    total = len(results)
+    
+    for name, result in results:
+        print(f"{'✓' if result else '✗'} {name}")
+    
+    print(f"\nPassed: {passed}/{total}")
+    return passed == total
+
+
+def test_session_functionality():
+    """Ensure session functionality still works correctly."""
+    print(f"\n=== Testing Session Functionality ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1")
+    
+    # Test setting session
+    response = client.post("/update_session", json={"user_id": 123, "name": "John"})
+    assert response.status_code == 200
+    assert response.json()["session"] == {"user_id": 123, "name": "John"}
+    
+    # Test retrieving session
+    response = client.get("/view_session")
+    assert response.status_code == 200
+    assert response.json()["session"] == {"user_id": 123, "name": "John"}
+    
+    # Test clearing session
+    response = client.post("/clear_session")
+    assert response.status_code == 200
+    assert response.json()["session"] == {}
+    
+    # Test session is cleared
+    response = client.get("/view_session")
+    assert response.status_code == 200
+    assert response.json()["session"] == {}
+    
+    print("✓ All session functionality tests passed")
+
+
+if __name__ == "__main__":
+    success = run_comprehensive_tests()
+    test_session_functionality()
+    
+    if success:
+        print(f"\n🎉 All tests passed!")
+    else:
+        print(f"\n❌ Some tests failed!")
+        exit(1)

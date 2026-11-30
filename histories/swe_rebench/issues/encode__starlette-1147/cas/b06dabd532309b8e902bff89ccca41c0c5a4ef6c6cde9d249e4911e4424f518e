@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+
+"""
+Test real mounting scenario to understand the issue better.
+"""
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+from starlette.routing import Mount, Route
+
+
+async def set_session(request):
+    """Endpoint to set a session value"""
+    request.session["test"] = "value"
+    return JSONResponse({"session_set": True})
+
+
+async def get_session(request):
+    """Endpoint to get session values"""
+    return JSONResponse({"session": dict(request.session)})
+
+
+def create_inner_app():
+    """Create the inner application that will be mounted"""
+    app = Starlette()
+    app.add_route("/set", set_session, methods=["POST"])
+    app.add_route("/get", get_session, methods=["GET"])
+    # Add session middleware to the inner app
+    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
+    return app
+
+
+def test_real_mounting():
+    """Test actual mounting scenario"""
+    print("=== Testing Real Mounting Scenario ===")
+    
+    # Create inner app
+    inner_app = create_inner_app()
+    
+    # Create outer app that mounts the inner app
+    routes = [
+        Mount("/api/v1", app=inner_app),
+        # Add a root route to outer app for comparison
+        Route("/health", lambda r: JSONResponse({"status": "ok"}))
+    ]
+    outer_app = Starlette(routes=routes)
+    
+    client = TestClient(outer_app)
+    
+    # Test health check on outer app (should work)
+    print("Testing outer app health check:")
+    response = client.get("/health")
+    print(f"Status: {response.status_code}")
+    print(f"Response: {response.json()}")
+    
+    # Test setting session on mounted app
+    print("\nSetting session on mounted app:")
+    response = client.post("/api/v1/set")
+    print(f"Status: {response.status_code}")
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie: {set_cookie}")
+    
+    # Extract path
+    import re
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    cookie_path = path_match.group(1) if path_match else "None"
+    print(f"Cookie path: {cookie_path}")
+    
+    # Test getting session on mounted app
+    print("\nGetting session on mounted app:")
+    response = client.get("/api/v1/get")
+    print(f"Status: {response.status_code}")
+    print(f"Response: {response.json()}")
+    print(f"Cookies sent: {dict(response.cookies)}")
+
+
+if __name__ == "__main__":
+    test_real_mounting()

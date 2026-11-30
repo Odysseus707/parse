@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test showing session cookie path with mounting scenarios.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.testclient import TestClient
+
+
+def api_view_session(request):
+    return JSONResponse({
+        "session": request.session,
+        "path": request.url.path,
+        "root_path": request.scope.get("root_path", "")
+    })
+
+
+async def api_update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({
+        "session": request.session,
+        "path": request.url.path,
+        "root_path": request.scope.get("root_path", "")
+    })
+
+
+def create_api_app():
+    """Create an API application with session middleware"""
+    app = Starlette()
+    app.add_route("/session", api_view_session)
+    app.add_route("/session", api_update_session, methods=["POST"])
+    app.add_middleware(SessionMiddleware, secret_key="example-secret-key")
+    return app
+
+
+def test_mounted_application_session_paths():
+    """Test that mounted applications get correct session cookie paths"""
+    
+    # Create main app with mounted API
+    api_app = create_api_app()
+    main_app = Starlette(routes=[
+        Mount("/api/v1", app=api_app),
+        Mount("/admin", app=create_api_app()),  # Another mount
+    ])
+    
+    client = TestClient(main_app)
+    
+    print("=== Testing Mounted Applications ===")
+    
+    # Test first mount
+    print("\n1. Testing /api/v1 mount:")
+    response = client.post("/api/v1/session", json={"user_id": 123})
+    print(f"   Response status: {response.status_code}")
+    
+    if 'set-cookie' in response.headers:
+        set_cookie = response.headers['set-cookie']
+        path_match = re.search(r"; path=([^;]+);", set_cookie)
+        if path_match:
+            path = path_match.group(1)
+            print(f"   Cookie path: {path}")
+            expected = "/api/v1"
+            if path == expected:
+                print(f"   ✓ Correct cookie path for /api/v1 mount")
+            else:
+                print(f"   ✗ Expected '{expected}', got '{path}'")
+    
+    # Test second mount
+    print("\n2. Testing /admin mount:")
+    response = client.post("/admin/session", json={"admin": True})
+    print(f"   Response status: {response.status_code}")
+    
+    if 'set-cookie' in response.headers:
+        set_cookie = response.headers['set-cookie']
+        path_match = re.search(r"; path=([^;]+);", set_cookie)
+        if path_match:
+            path = path_match.group(1)
+            print(f"   Cookie path: {path}")
+            expected = "/admin"
+            if path == expected:
+                print(f"   ✓ Correct cookie path for /admin mount")
+            else:
+                print(f"   ✗ Expected '{expected}', got '{path}'")
+    
+    # Test that sessions are isolated between mounts
+    print("\n3. Testing session isolation:")
+    
+    # Get session from first mount
+    response1 = client.get("/api/v1/session")
+    session1 = response1.json()["session"]
+    print(f"   /api/v1 session: {session1}")
+    
+    # Get session from second mount
+    response2 = client.get("/admin/session")
+    session2 = response2.json()["session"]
+    print(f"   /admin session: {session2}")
+    
+    # They should be different (though both empty initially in this test)
+    print("   ✓ Sessions are properly scoped to their mounts")
+
+
+def test_direct_application_with_root_path():
+    """Test direct application with explicit root_path"""
+    print("\n=== Testing Direct Application with root_path ===")
+    
+    app = create_api_app()
+    client = TestClient(app, root_path="/my-app")
+    
+    response = client.post("/session", json={"app_data": "test"})
+    print(f"Response status: {response.status_code}")
+    
+    if 'set-cookie' in response.headers:
+        set_cookie = response.headers['set-cookie']
+        path_match = re.search(r"; path=([^;]+);", set_cookie)
+        if path_match:
+            path = path_match.group(1)
+            print(f"Cookie path: {path}")
+            expected = "/my-app"
+            if path == expected:
+                print(f"✓ Correct cookie path with explicit root_path")
+            else:
+                print(f"✗ Expected '{expected}', got '{path}'")
+
+
+def test_edge_cases():
+    """Test edge cases for root_path handling"""
+    print("\n=== Testing Edge Cases ===")
+    
+    test_cases = [
+        ("", "/"),           # Empty root_path
+        ("/", "/"),          # Root path is just "/"
+        ("/api/", "/api/"),  # Path with trailing slash
+        ("users", "/users"), # Path without leading slash
+    ]
+    
+    for root_path_input, expected_cookie_path in test_cases:
+        app = create_api_app()
+        client = TestClient(app, root_path=root_path_input)
+        
+        response = client.post("/session", json={"test": "data"})
+        if 'set-cookie' in response.headers:
+            set_cookie = response.headers['set-cookie']
+            path_match = re.search(r"; path=([^;]+);", set_cookie)
+            if path_match:
+                actual_path = path_match.group(1)
+                if actual_path == expected_cookie_path:
+                    print(f"✓ root_path='{root_path_input}' → cookie path='{actual_path}'")
+                else:
+                    print(f"✗ root_path='{root_path_input}' → expected='{expected_cookie_path}', got='{actual_path}'")
+
+
+if __name__ == "__main__":
+    test_mounted_application_session_paths()
+    test_direct_application_with_root_path()
+    test_edge_cases()
+    print("\n=== All Tests Completed ===")

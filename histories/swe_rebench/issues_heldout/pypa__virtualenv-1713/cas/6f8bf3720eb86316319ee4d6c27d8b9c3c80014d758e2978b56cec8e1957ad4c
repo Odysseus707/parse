@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the --no-pip, --no-wheel, --no-setuptools fix.
+"""
+
+import os
+import tempfile
+import subprocess
+import shutil
+import sys
+from pathlib import Path
+
+
+def run_command(cmd, cwd=None, capture_output=True):
+    """Run a command and return result."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, cwd=cwd, capture_output=capture_output, text=True)
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr and result.stderr.strip():
+        print(f"STDERR:\n{result.stderr}")
+    print(f"Return code: {result.returncode}")
+    return result
+
+
+def test_flag(env_python, flag_name, check_cmd, check_import=None):
+    """Test a specific --no-* flag."""
+    print(f"\n=== Testing {flag_name} ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        env_name = temp_path / f"test_{flag_name.replace('--', '').replace('-', '_')}"
+        
+        # Create environment with the flag
+        virtualenv_cmd = [
+            str(env_python), 
+            "-m", "virtualenv", 
+            str(env_name), 
+            flag_name,
+            "-v"
+        ]
+        result = run_command(virtualenv_cmd)
+        if result.returncode != 0:
+            print(f"Failed to create environment with {flag_name}")
+            return False
+            
+        # Check if the package was properly excluded
+        if check_import:
+            # Test by trying to import
+            result = run_command([str(env_name / "bin" / "python"), "-c", check_import])
+            if result.returncode == 0:
+                print(f"❌ BUG: {flag_name} was ignored - package still installed!")
+                return False
+            else:
+                print(f"✅ GOOD: {flag_name} worked - package not installed")
+                return True
+        else:
+            # Test by trying to run the command
+            result = run_command(check_cmd.replace("{PYTHON}", str(env_name / "bin" / "python")).split())
+            if result.returncode == 0:
+                print(f"❌ BUG: {flag_name} was ignored - package still installed!")
+                return False
+            else:
+                print(f"✅ GOOD: {flag_name} worked - package not installed")
+                return True
+
+
+def main():
+    """Main test function."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in temporary directory: {temp_dir}")
+        
+        # Step 1: Create first environment
+        print("\n=== Step 1: Create first environment ===")
+        env_one = temp_path / "one"
+        result = run_command([sys.executable, "-m", "virtualenv", str(env_one)])
+        if result.returncode != 0:
+            print("Failed to create first environment")
+            return False
+            
+        # Step 2: Install virtualenv in first environment
+        print("\n=== Step 2: Install virtualenv in first environment ===")
+        pip_cmd = [str(env_one / "bin" / "python"), "-m", "pip", "install", "."]
+        result = run_command(pip_cmd, cwd=os.getcwd())
+        if result.returncode != 0:
+            print("Failed to install virtualenv in first environment")
+            return False
+            
+        env_python = env_one / "bin" / "python"
+        
+        # Test all three flags
+        results = []
+        
+        # Test --no-pip
+        results.append(test_flag(
+            env_python, 
+            "--no-pip", 
+            "{PYTHON} -m pip --version"
+        ))
+        
+        # Test --no-setuptools
+        results.append(test_flag(
+            env_python,
+            "--no-setuptools",
+            "",  # We'll use import check instead
+            "import setuptools; print(setuptools.__version__)"
+        ))
+        
+        # Test --no-wheel
+        results.append(test_flag(
+            env_python,
+            "--no-wheel",
+            "",  # We'll use import check instead
+            "import wheel; print('wheel imported')"
+        ))
+        
+        # Summary
+        print(f"\n=== SUMMARY ===")
+        passed = sum(results)
+        total = len(results)
+        print(f"Tests passed: {passed}/{total}")
+        
+        if passed == total:
+            print("🎉 All tests passed! The fix works correctly.")
+            return True
+        else:
+            print("❌ Some tests failed.")
+            return False
+
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

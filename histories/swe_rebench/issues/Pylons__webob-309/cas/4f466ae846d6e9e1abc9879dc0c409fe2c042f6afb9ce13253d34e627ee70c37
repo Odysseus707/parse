@@ -1,0 +1,109 @@
+#!/usr/bin/env python
+"""
+Simple debug script to reproduce the exact error.
+"""
+
+import io
+from webob.request import Request
+
+# Temporarily disable the assertion to reach the decode error
+import webob.request
+
+# Save original function
+original_encode = webob.request._encode_multipart
+
+# Patch it by removing the assertion
+def patched_encode(*args, **kwargs):
+    # We'll monkey patch the function to bypass the assertion
+    # by temporarily replacing the line that causes the assertion
+    import types
+    import inspect
+    
+    # Get source lines
+    lines = inspect.getsource(original_encode).split('\n')
+    
+    # Find and remove the assertion line
+    new_lines = []
+    for line in lines:
+        if 'assert name is not None' in line:
+            # Skip this line
+            continue
+        elif 'wt(\'Content-Disposition: form-data; name="%s"\' % name)' in line:
+            # Modify this line to handle None names
+            new_lines.append('        if name is not None:')
+            new_lines.append('            wt(\'Content-Disposition: form-data; name="%s"\' % name)')
+            new_lines.append('        else:')
+            new_lines.append('            wt(\'Content-Disposition: form-data\')')
+        else:
+            new_lines.append(line)
+    
+    # Reconstruct the function
+    new_source = '\n'.join(new_lines)
+    
+    # Execute in the context of webob.request
+    exec_globals = webob.request.__dict__.copy()
+    exec(new_source, exec_globals)
+    
+    # Get the newly defined function
+    patched_func = exec_globals['_encode_multipart']
+    
+    # Call it with our arguments
+    return patched_func(*args, **kwargs)
+
+def test_reproduce_decode_error():
+    """Test that reproduces the decode error."""
+    
+    # Patch the encode function
+    webob.request._encode_multipart = patched_encode
+    
+    try:
+        # Create a multipart body with a field that has no name attribute
+        body = b'''\
+--FOO\r
+Content-Disposition: form-data\r
+\r
+123\r
+--FOO--\r
+'''
+
+        environ = {
+            'REQUEST_METHOD': 'POST',
+            'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+            'CONTENT_LENGTH': str(len(body)),
+            'wsgi.input': io.BytesIO(body),
+        }
+        
+        print("Testing to reproduce the decode error...")
+        request = Request(environ)
+        
+        try:
+            decoded_request = request.decode('latin1')
+            print("SUCCESS: No error occurred!")
+        except AttributeError as e:
+            if "'NoneType' object has no attribute 'decode'" in str(e):
+                print(f"TARGET ERROR REPRODUCED: {e}")
+                import traceback
+                traceback.print_exc()
+                return True
+            else:
+                print(f"DIFFERENT ATTRIBUTE ERROR: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+        except Exception as e:
+            print(f"OTHER ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+    finally:
+        # Restore original function
+        webob.request._encode_multipart = original_encode
+    
+    return False
+
+if __name__ == '__main__':
+    success = test_reproduce_decode_error()
+    if success:
+        print("\nSuccessfully reproduced the target error!")
+    else:
+        print("\nCould not reproduce the target error.")

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for edge cases with the new timestamp handling.
+"""
+
+import stix2.datastore
+import stix2.datastore.memory
+import stix2.v21
+from stix2.utils import deduplicate, _get_comparison_timestamp
+
+
+def test_mixed_objects():
+    """Test handling of mixed versioned and non-versioned objects."""
+    print("=== Testing Mixed Objects ===")
+    
+    # Create various object types
+    software = stix2.v21.Software(name="test_software")
+    indicator = stix2.v21.Indicator(
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    url = stix2.v21.URL(value="http://example.com")
+    
+    print(f"Software has modified: {'modified' in software}")
+    print(f"Indicator has modified: {'modified' in indicator}")
+    print(f"URL has modified: {'modified' in url}")
+    
+    # Test deduplication with mixed objects
+    mixed_list = [software, indicator, url, software]  # Duplicate software
+    deduped = deduplicate(mixed_list)
+    print(f"Deduplicated from {len(mixed_list)} to {len(deduped)} objects")
+    
+    # Test sorting with mixed objects
+    sorted_objects = sorted(mixed_list, key=_get_comparison_timestamp, reverse=True)
+    print(f"Sorted objects by timestamp: {[obj['type'] for obj in sorted_objects]}")
+    
+    print("✓ Mixed objects handled successfully")
+
+
+def test_multiple_software_versions():
+    """Test that SCOs are treated as having the same 'version' for deduplication."""
+    print("\n=== Testing Multiple SCOs with Same ID ===")
+    
+    # Since SCOs have deterministic IDs, creating the same one twice should yield same ID
+    sw1 = stix2.v21.Software(name="apache")
+    sw2 = stix2.v21.Software(name="apache") 
+    
+    print(f"SW1 ID: {sw1.id}")
+    print(f"SW2 ID: {sw2.id}")
+    print(f"Same ID: {sw1.id == sw2.id}")
+    
+    # Test deduplication
+    if sw1.id == sw2.id:
+        deduped = deduplicate([sw1, sw2])
+        print(f"Deduplicated same-ID SCOs: {len(deduped)} objects (expected: 1)")
+        assert len(deduped) == 1
+    else:
+        # Different properties = different IDs = keep both
+        deduped = deduplicate([sw1, sw2])
+        print(f"Deduplicated different-ID SCOs: {len(deduped)} objects (expected: 2)")
+        assert len(deduped) == 2
+    
+    print("✓ SCO deduplication works correctly")
+
+
+def test_composite_datastore_with_scos():
+    """Test CompositeDataSource with various object types including SCOs."""
+    print("\n=== Testing CompositeDataSource with SCOs ===")
+    
+    # Setup
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    composite = stix2.datastore.CompositeDataSource()
+    composite.add_data_sources([m1.source, m2.source])
+    
+    # Create objects
+    software = stix2.v21.Software(name="nginx")
+    url = stix2.v21.URL(value="https://example.com")
+    indicator = stix2.v21.Indicator(
+        pattern="[url:value = 'https://example.com']",
+        pattern_type="stix"
+    )
+    
+    # Add to different stores
+    m1.add(software)
+    m2.add(url)
+    m1.add(indicator)
+    m2.add(indicator)  # Add duplicate to test deduplication
+    
+    # Test retrieval
+    sw_result = composite.get(software.id)
+    url_result = composite.get(url.id)
+    ind_result = composite.get(indicator.id)
+    
+    print(f"Retrieved software: {sw_result is not None}")
+    print(f"Retrieved URL: {url_result is not None}")
+    print(f"Retrieved indicator: {ind_result is not None}")
+    
+    assert sw_result is not None
+    assert url_result is not None
+    assert ind_result is not None
+    
+    print("✓ CompositeDataSource works with SCOs")
+
+
+def test_timestamp_helper_edge_cases():
+    """Test the timestamp helper with various edge cases."""
+    print("\n=== Testing Timestamp Helper Edge Cases ===")
+    
+    # Test object with only created
+    obj_created_only = {
+        'id': 'test--123',
+        'created': '2020-01-01T00:00:00Z'
+    }
+    
+    # Test object with only modified
+    obj_modified_only = {
+        'id': 'test--456', 
+        'modified': '2020-01-02T00:00:00Z'
+    }
+    
+    # Test object with both
+    obj_both = {
+        'id': 'test--789',
+        'created': '2020-01-01T00:00:00Z',
+        'modified': '2020-01-03T00:00:00Z'  # Later than created
+    }
+    
+    # Test object with neither
+    obj_neither = {
+        'id': 'test--000',
+        'name': 'test'
+    }
+    
+    ts1 = _get_comparison_timestamp(obj_created_only)
+    ts2 = _get_comparison_timestamp(obj_modified_only)
+    ts3 = _get_comparison_timestamp(obj_both)
+    ts4 = _get_comparison_timestamp(obj_neither)
+    
+    print(f"Created-only timestamp: {ts1}")
+    print(f"Modified-only timestamp: {ts2}")
+    print(f"Both timestamps: {ts3}")
+    print(f"Neither timestamp (fallback): {ts4}")
+    
+    # Modified should be preferred over created when both exist
+    assert ts3 == _get_comparison_timestamp({'modified': '2020-01-03T00:00:00Z'})
+    
+    # Fallback should be epoch time
+    import datetime as dt
+    import pytz
+    epoch = dt.datetime.fromtimestamp(0, pytz.UTC)
+    assert ts4 == epoch
+    
+    print("✓ Timestamp helper handles all edge cases")
+
+
+if __name__ == "__main__":
+    print("Running comprehensive edge case tests...\n")
+    
+    test_mixed_objects()
+    test_multiple_software_versions()
+    test_composite_datastore_with_scos()
+    test_timestamp_helper_edge_cases()
+    
+    print("\n🎉 All edge case tests passed!")

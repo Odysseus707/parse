@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""
+Test script to simulate what happens in the server context when ParserError occurs.
+"""
+
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.entry_collections import EntryCollection
+from optimade.server.query_params import EntryListingQueryParams
+from optimade.server.exceptions import BadRequest
+
+app = FastAPI()
+
+# Mock entry collection that mimics the real behavior
+class MockEntryCollection:
+    def __init__(self):
+        self.parser = LarkParser(version=(1, 0, 0))
+        
+    def find(self, params):
+        """Simulate the problematic parsing behavior"""
+        if getattr(params, "filter", False):
+            # This is where the ParserError gets raised and should become 400, not 500
+            tree = self.parser.parse(params.filter)
+            # In real implementation, this would continue with transformation
+        return [], 0, False, set()
+
+mock_collection = MockEntryCollection()
+
+@app.get("/test")
+def test_endpoint(filter: str = None):
+    """Endpoint that simulates filter parsing"""
+    params = EntryListingQueryParams()
+    params.filter = filter
+    
+    try:
+        # This mimics what happens in entry_collections.py line 255
+        results, data_returned, more_data_available, fields = mock_collection.find(params)
+        return {"results": results}
+    except ParserError as e:
+        # Currently ParserError falls through to general exception handler -> 500
+        # But it should be treated as BadRequest -> 400
+        raise BadRequest(detail=str(e))
+    except Exception as e:
+        # This is what currently happens - ParserError becomes 500
+        raise e
+
+# Add exception handlers similar to the real server
+from optimade.server.exception_handlers import OPTIMADE_EXCEPTIONS
+for exception, handler in OPTIMADE_EXCEPTIONS:
+    app.add_exception_handler(exception, handler)
+
+client = TestClient(app)
+
+def test_current_behavior():
+    """Test what currently happens with ParserError"""
+    print("Testing current behavior with malformed filter...")
+    
+    response = client.get("/test", params={"filter": "bad filter syntax"})
+    print(f"Status code: {response.status_code}")
+    print(f"Response: {response.json()}")
+    
+    # This should be 400 but currently becomes 500
+    if response.status_code == 500:
+        print("CONFIRMED: ParserError results in 500 status code (the bug)")
+    elif response.status_code == 400:
+        print("FIXED: ParserError now results in 400 status code")
+    else:
+        print(f"UNEXPECTED: Got status code {response.status_code}")
+
+def test_explicit_bad_request():
+    """Test explicit BadRequest for comparison"""
+    print("\nTesting explicit BadRequest for comparison...")
+    
+    @app.get("/test-bad-request")
+    def test_bad_request():
+        raise BadRequest(detail="This is a test bad request")
+    
+    response = client.get("/test-bad-request")
+    print(f"Status code: {response.status_code}")
+    print(f"Response: {response.json()}")
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_explicit_bad_request()

@@ -1,0 +1,83 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the multipart field names None issue.
+This version properly simulates the conditions to reproduce the error.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Request, Transcoder
+from webob.compat import PY2
+
+# Store the original method
+from webob.request import Transcoder
+original_transcode_fs = Transcoder.transcode_fs
+
+def patched_transcode_fs(self, fs, content_type):
+    # Force Python 2 behavior even in Python 3 for reproduction
+    def decode(b):
+        # Simulate the Python 2 decode function that fails on None
+        return b.decode(self.charset, self.errors)
+
+    data = []
+    for field in fs.list or ():
+        print(f"Processing field: name={repr(field.name)}, value={repr(field.value)}")
+        try:
+            field.name = decode(field.name)  # This should fail if field.name is None
+        except AttributeError as e:
+            if "'NoneType' object has no attribute 'decode'" in str(e):
+                print("REPRODUCED THE TARGET ERROR!")
+                raise
+            else:
+                raise
+        if field.filename:
+            field.filename = decode(field.filename)
+            data.append((field.name, field))
+        else:
+            data.append((field.name, decode(field.value)))
+
+    # Dummy return to satisfy function signature
+    return BytesIO()
+
+# Apply the patch
+Transcoder.transcode_fs = patched_transcode_fs
+
+try:
+    # Create a dummy Transcoder and call transcode_fs directly
+    t = Transcoder('latin1')
+    
+    # Manually create a mock FieldStorage-like object with None name
+    class MockField:
+        def __init__(self, name, value):
+            self.name = name
+            self.value = value
+            self.filename = None
+    
+    class MockFS:
+        def __init__(self):
+            # Use None for the name to reproduce the issue
+            self.list = [MockField(None, 'value2')]
+    
+    mock_fs = MockFS()
+    
+    # This should now trigger the original decode error
+    print("Testing with patched transcode_fs to reproduce the error...")
+    result = t.transcode_fs(mock_fs, 'multipart/form-data; boundary=FOO')
+    print("SUCCESS: No error occurred")
+    
+except AttributeError as e:
+    if "'NoneType' object has no attribute 'decode'" in str(e):
+        print("SUCCESSFULLY REPRODUCED THE ORIGINAL ERROR:", str(e))
+        import traceback
+        traceback.print_exc()
+    else:
+        print("DIFFERENT ERROR:", str(e))
+        import traceback
+        traceback.print_exc()
+except Exception as e:
+    print("OTHER ERROR:", str(e))
+    import traceback
+    traceback.print_exc()
+finally:
+    # Restore the original method
+    Transcoder.transcode_fs = original_transcode_fs

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand validation intervals calculation.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def debug_validation_calculation():
+    """Debug what happens in validation calculation."""
+    print("=== Debug Validation Calculation ===")
+    
+    lb = np.array([-2])
+    ub = np.array([5])
+    
+    # Training data: objective centered at 0
+    training_objective = create_quadratic_objective(0)
+    problem_training = pypesto.Problem(training_objective, lb, ub)
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt_train = result_training.optimize_result.get_for_key('x')[0]
+    fval_train_opt = result_training.optimize_result.get_for_key('fval')[0]
+    print(f"Training optimum: {x_opt_train}, fval: {fval_train_opt}")
+    
+    # Large deviation case: training (centered at 0) + validation (centered at 5)
+    deviation = 5.0
+    print(f"\nTesting deviation: {deviation}")
+    
+    full_objective = pypesto.objective.AggregatedObjective([
+        create_quadratic_objective(0),           # training
+        create_quadratic_objective(deviation)    # validation (different model)
+    ])
+    problem_full = pypesto.Problem(full_objective, lb, ub)
+    
+    # Fit full data
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    x_opt_full = result_full.optimize_result.get_for_key('x')[0]
+    fval_full_opt = result_full.optimize_result.get_for_key('fval')[0]
+    print(f"Full data optimum: {x_opt_full}, fval: {fval_full_opt}")
+    
+    # Manual calculation of what should happen
+    # nllh_new = fval at full data optimum
+    nllh_new = fval_full_opt
+    print(f"nllh_new (full data at its optimum): {nllh_new}")
+    
+    # nllh_old = fval of training data when evaluated at training optimum 
+    # But evaluated using the FULL problem objective (training + validation)
+    nllh_old = problem_full.objective(problem_full.get_reduced_vector(x_opt_train))
+    print(f"nllh_old (training optimum evaluated on full data): {nllh_old}")
+    
+    diff = nllh_new - nllh_old
+    print(f"Difference: {diff}")
+    
+    # Compute significance manually
+    significance_manual = chi2.sf(2 * diff, 1)
+    print(f"Manual significance calculation: chi2.sf(2 * {diff}, 1) = {significance_manual}")
+    
+    # Compare with library function
+    significance_lib = profile.validation_profile_significance(
+        problem_full_data=problem_full,
+        result_training_data=result_training,
+        result_full_data=result_full
+    )
+    print(f"Library significance: {significance_lib}")
+    
+    # Let's also check what the individual objectives give
+    train_obj = create_quadratic_objective(0)
+    val_obj = create_quadratic_objective(deviation)
+    
+    train_fval_at_train_opt = train_obj([x_opt_train[0]])
+    val_fval_at_train_opt = val_obj([x_opt_train[0]])
+    print(f"Training obj at train opt: {train_fval_at_train_opt}")
+    print(f"Validation obj at train opt: {val_fval_at_train_opt}")
+    print(f"Sum (should equal nllh_old): {train_fval_at_train_opt + val_fval_at_train_opt}")
+    
+    train_fval_at_full_opt = train_obj([x_opt_full[0]])
+    val_fval_at_full_opt = val_obj([x_opt_full[0]])
+    print(f"Training obj at full opt: {train_fval_at_full_opt}")
+    print(f"Validation obj at full opt: {val_fval_at_full_opt}")
+    print(f"Sum (should equal nllh_new): {train_fval_at_full_opt + val_fval_at_full_opt}")
+
+
+def create_quadratic_objective(center):
+    """Create a quadratic objective function (x - center)^2."""
+    def fun(x):
+        return np.sum((x[0] - center)**2)
+    
+    def grad(x):
+        return np.array([2 * (x[0] - center)])
+    
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+if __name__ == "__main__":
+    debug_validation_calculation()

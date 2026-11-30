@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the installation_type fix.
+"""
+
+import os
+import sys
+import django
+from unittest import mock
+
+# Set up Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'kolibri.deployment.default.settings.base')
+django.setup()
+
+from kolibri.utils import server
+
+
+def test_env_var_precedence():
+    """Test that KOLIBRI_INSTALLATION_TYPE takes precedence over DEVELOPER_MODE"""
+    print("=== Testing Environment Variable Precedence ===")
+    
+    with mock.patch("django.conf.settings.DEVELOPER_MODE", True, create=True):
+        with mock.patch.dict(os.environ, {"KOLIBRI_INSTALLATION_TYPE": "custom_installer"}):
+            result = server.installation_type()
+            print(f"With KOLIBRI_INSTALLATION_TYPE set in dev mode: '{result}'")
+            # The env var should take precedence
+            if result == "custom_installer":
+                print("✓ SUCCESS: Environment variable takes precedence")
+            else:
+                print("✗ FAILURE: Environment variable ignored")
+                
+    # Test that it works normally when env var is not set
+    with mock.patch("django.conf.settings.DEVELOPER_MODE", True, create=True):
+        # Remove the env var if it exists
+        env_copy = os.environ.copy()
+        if "KOLIBRI_INSTALLATION_TYPE" in env_copy:
+            del env_copy["KOLIBRI_INSTALLATION_TYPE"]
+            
+        with mock.patch.dict(os.environ, env_copy, clear=True):
+            result = server.installation_type()
+            print(f"Without KOLIBRI_INSTALLATION_TYPE in dev mode: '{result}'")
+            if result == "devserver":
+                print("✓ SUCCESS: Falls back to devserver detection")
+            else:
+                print("✗ FAILURE: Incorrect fallback behavior")
+
+
+def test_settings_unavailable():
+    """Test behavior when Django settings are not available"""
+    print("\n=== Testing Settings Unavailable Cases ===")
+    
+    def mock_import_error(name, *args, **kwargs):
+        if name == "django.conf":
+            raise ImportError("Settings not available")
+        return mock.DEFAULT
+    
+    # Test when django.conf can't be imported
+    original_import = __import__
+    
+    def custom_import(name, *args, **kwargs):
+        if name == "django.conf":
+            raise ImportError("Settings not available")
+        return original_import(name, *args, **kwargs)
+    
+    # We'll test this by mocking getattr to raise an exception
+    def mock_getattr_error(obj, name, default=None):
+        if hasattr(obj, '__name__') and 'settings' in str(obj) and name == "DEVELOPER_MODE":
+            raise AttributeError("Settings not accessible")
+        return getattr(obj, name, default)
+    
+    with mock.patch("builtins.getattr", side_effect=mock_getattr_error):
+        with mock.patch("sys.argv", ["/usr/local/bin/kolibri", "start"]):
+            result = server.installation_type()
+            print(f"When settings unavailable: '{result}'")
+            # Should fall back to normal detection
+            if result in ["whl"]:
+                print("✓ SUCCESS: Falls back to normal detection when settings unavailable")
+            else:
+                print("✗ FAILURE: Incorrect behavior when settings unavailable")
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for installation_type fix...")
+    test_env_var_precedence()
+    test_settings_unavailable()
+    print("\nEdge case testing complete!")

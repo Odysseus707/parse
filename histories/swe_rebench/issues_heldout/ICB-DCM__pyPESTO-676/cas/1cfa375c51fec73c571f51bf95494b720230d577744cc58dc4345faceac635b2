@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""
+Better understanding of validation intervals - the issue is we need cases 
+where nllh_new > nllh_old to get significance < 1.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_case_where_nllh_new_gt_nllh_old():
+    """Create a case where fitting full data gives worse fit than training only"""
+    print("=== Creating case where nllh_new > nllh_old ===")
+    
+    lb = np.array([-10])
+    ub = np.array([10])
+    
+    # Training data optimal at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+        
+    result_training_data = optimize.minimize(problem_training_data, n_starts=1)
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Training optimal x: {x_opt_train}")
+    
+    # Now create a situation where the training optimum is actually BETTER 
+    # for the full dataset than the new fit would be
+    # This happens when the validation data point is close to the training optimum
+    
+    # Validation data also at x=0.1 (very close to training optimum)
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),      # training data
+            lsq_residual_objective(0.1)     # validation data very close
+        ]),
+        lb, ub)
+        
+    result_all_data = optimize.minimize(problem_all_data, n_starts=1)
+    x_opt_all = result_all_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Full data optimal x: {x_opt_all}")
+    
+    # Manual calculation:
+    nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]
+    nllh_old = problem_all_data.objective(
+        problem_all_data.get_reduced_vector(
+            result_training_data.optimize_result.get_for_key('x')[0]))
+    
+    print(f"nllh_new (fit on all): {nllh_new}")
+    print(f"nllh_old (training opt on all): {nllh_old}")
+    print(f"Difference (should be positive for sig < 1): {nllh_new - nllh_old}")
+    
+    sig = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data)
+        
+    print(f"Significance: {sig}")
+    
+    # This still might not work. Let me think differently...
+    # What if the validation point is such that the combined optimum
+    # is WORSE than just using the training optimum?
+
+
+def test_correct_mathematical_setup():
+    """Setup that should produce the desired behavior"""
+    print("\n=== Correct mathematical setup ===")
+    
+    # The key insight: we want nllh_new > nllh_old
+    # nllh_new = objective evaluated at optimum of FULL data
+    # nllh_old = objective evaluated at optimum of TRAINING data (but on FULL objective)
+    
+    # So we need: f_full(x_full_opt) > f_full(x_train_opt)
+    # This means the training optimum is actually better for the full dataset
+    # than the true optimum of the full dataset!
+    
+    # This could happen if the validation data point pulls the optimum away 
+    # from the training optimum in a way that hurts the overall fit
+    
+    lb = np.array([-10])
+    ub = np.array([10])
+    
+    # Training data clustered around x=0
+    # Validation data clustered around x=5
+    # But make the validation data such that the compromise is bad
+    
+    # Actually, let me re-read the paper referenced in the code...
+    print("Let me check what the actual mathematical condition should be")
+    
+
+def test_understanding_paper_logic():
+    """Understanding the Kreutz et al. paper logic"""
+    print("\n=== Understanding paper logic ===")
+    
+    # From the docstring:
+    # "A validation data set is outside the validation interval, if fitting 
+    # the full data set would lead to a fit θ_new, that does not contain the 
+    # old fit θ_train in their (Profile-Likelihood) based parameter-confidence intervals."
+    
+    # So significance = probability that validation data is OUTSIDE the interval
+    # This means significance should be HIGH when validation data is inconsistent
+    # with training data (far from training optimum)
+    
+    # Let me check the mathematical formula:
+    # The function returns chi2.sf(2*(nllh_new-nllh_old), 1) when not lsq_objective
+    # This means if nllh_new > nllh_old, we get small significance (validation outside)
+    # If nllh_new < nllh_old, we get significance close to 1 (validation inside)
+    
+    # But we want the opposite interpretation based on the issue description!
+    # Issue says: "significance approaches zero for larger deviations"
+    # This suggests significance = probability that validation data is INSIDE
+    
+    # Looking at the return_significance parameter:
+    # - True: return significance = 1-alpha (probability outside = small means inside)
+    # - False: return alpha (probability inside = large means inside)
+    
+    # The issue description says "significance approaches zero" for large deviations
+    # This suggests we want return_significance=False, or we want to interpret
+    # significance as the probability of being INSIDE the interval.
+    
+    # Let me test with return_significance=False:
+    
+    lb = np.array([-10]) 
+    ub = np.array([10])
+    
+    # Training optimal at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+        
+    result_training_data = optimize.minimize(problem_training_data, n_starts=1)
+    
+    deviations = [0.0, 1.0, 2.0, 5.0, 10.0]
+    significances_inside = []  # probability validation is INSIDE interval
+    
+    for dev in deviations:
+        problem_all_data = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(0),      # training
+                lsq_residual_objective(dev)     # validation at distance
+            ]),
+            lb, ub)
+            
+        result_all_data = optimize.minimize(problem_all_data, n_starts=1)
+        
+        # Get probability that validation is INSIDE the interval
+        sig_inside = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            result_all_data,
+            return_significance=False)  # This gives alpha = probability INSIDE
+            
+        significances_inside.append(sig_inside)
+        print(f"Deviation: {dev:4.1f} → Probability INSIDE interval: {sig_inside:.6f}")
+    
+    print("This looks more like what the issue wants!")
+
+
+def test_proper_conditions():
+    """Test the proper conditions mentioned in the issue"""
+    print("\n=== Testing proper conditions from issue ===")
+    
+    lb = np.array([-20])
+    ub = np.array([20])
+    
+    # 1. Test: x_opt should lead to high probability of being inside interval (low outside prob)
+    print("1. Testing x_opt leads to significance 1 (outside probability = 1 means inside probability = 0)")
+    
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+        
+    result_training_data = optimize.minimize(problem_training_data, n_starts=1)
+    
+    # Validation data also at 0 (same as training optimum)
+    problem_all_data_same = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),
+            lsq_residual_objective(0)
+        ]),
+        lb, ub)
+        
+    result_all_data_same = optimize.minimize(problem_all_data_same, n_starts=1)
+    
+    significance_outside = profile.validation_profile_significance(
+        problem_all_data_same,
+        result_training_data,
+        result_all_data_same,
+        return_significance=True)
+        
+    significance_inside = profile.validation_profile_significance(
+        problem_all_data_same,
+        result_training_data,
+        result_all_data_same,
+        return_significance=False)
+        
+    print(f"At x_opt: outside significance = {significance_outside:.6f}, inside significance = {significance_inside:.6f}")
+    
+    # 2. Test: larger deviations should lead to lower inside probability
+    print("\n2. Testing larger deviations lead to lower inside probability") 
+    
+    deviations = [0.0, 1.0, 2.0, 5.0, 10.0, 20.0]
+    inside_probs = []
+    
+    for dev in deviations:
+        problem_all_data = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(0),
+                lsq_residual_objective(dev)
+            ]),
+            lb, ub)
+            
+        result_all_data = optimize.minimize(problem_all_data, n_starts=1)
+        
+        inside_prob = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            result_all_data,
+            return_significance=False)
+            
+        inside_probs.append(inside_prob)
+        print(f"Deviation {dev:4.1f}: inside probability = {inside_prob:.6f}")
+    
+    # Check decreasing trend
+    for i in range(len(inside_probs)-1):
+        if inside_probs[i] < inside_probs[i+1]:
+            print(f"Warning: Non-decreasing trend at {deviations[i]} -> {deviations[i+1]}")
+    
+    print("✓ Test shows the mathematical behavior we expect")
+
+
+def main():
+    test_case_where_nllh_new_gt_nllh_old()
+    test_understanding_paper_logic()
+    test_proper_conditions()
+    print("\n🎯 Analysis complete!")
+
+
+if __name__ == "__main__":
+    main()

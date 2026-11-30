@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the artifact cleanup fix works correctly.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+
+# Add the source to the path so we can import briefcase
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.update import UpdateCommand
+from briefcase.config import AppConfig
+
+
+class TestUpdateCommand(UpdateCommand):
+    """A test update command that uses a temporary directory"""
+    
+    def __init__(self, base_path):
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        # Create minimal apps dict
+        apps = {
+            'testapp': AppConfig(
+                app_name='testapp',
+                bundle='com.example',
+                version='0.0.1',
+                description='Test app',
+                sources=['src/testapp'],
+                requires=['requests']  # Generic requirement
+            )
+        }
+        super().__init__(base_path=base_path, apps=apps)
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.dummy'.format(app=app)
+        
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.dummy.bin'.format(app=app)
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+    def verify_tools(self):
+        """Skip tool verification for testing"""
+        pass
+
+
+def count_dist_info_dirs(app_packages_path):
+    """Count the number of dist-info directories"""
+    if not app_packages_path.exists():
+        return 0
+    return len(list(app_packages_path.glob("*.dist-info")))
+
+
+def count_so_files(app_packages_path):
+    """Count the number of .so files"""
+    if not app_packages_path.exists():
+        return 0
+    return len(list(app_packages_path.glob("*.so")))
+
+
+def test_cleanup_functionality():
+    """Test that cleanup_app_packages removes old artifacts"""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        print(f"Testing in: {base_path}")
+        
+        # Initialize the command
+        cmd = TestUpdateCommand(base_path=base_path)
+        
+        # Get the app
+        app = cmd.apps['testapp']
+        
+        # Create bundle path
+        bundle_path = cmd.bundle_path(app)
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Mock the path index (normally loaded from template)
+        cmd._path_index = {app: {'app_packages_path': 'app_packages'}}
+        
+        # Get app packages path
+        app_packages_path = cmd.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Simulate having old artifacts from previous installations
+        print("\n=== Setting up old artifacts ===")
+        
+        # Create some old dist-info directories
+        old_requests = app_packages_path / "requests-2.25.0.dist-info"
+        old_urllib3 = app_packages_path / "urllib3-1.26.0.dist-info"
+        old_chardet = app_packages_path / "chardet-4.0.0.dist-info"
+        
+        old_requests.mkdir()
+        old_urllib3.mkdir()
+        old_chardet.mkdir()
+        
+        # Create some .so files
+        old_so1 = app_packages_path / "module1.so"
+        old_so2 = app_packages_path / "module2.so"
+        old_so1.write_text("fake binary content 1")
+        old_so2.write_text("fake binary content 2")
+        
+        # Create some regular Python files
+        old_py = app_packages_path / "old_module.py"
+        old_py.write_text("# old python module")
+        
+        print(f"Created {count_dist_info_dirs(app_packages_path)} old dist-info directories")
+        print(f"Created {count_so_files(app_packages_path)} old .so files")
+        print(f"Total items in app_packages: {len(list(app_packages_path.iterdir()))}")
+        
+        # Test the cleanup functionality
+        print("\n=== Testing cleanup ===")
+        cmd.cleanup_app_packages(app)
+        
+        # Check results
+        dist_info_after = count_dist_info_dirs(app_packages_path)
+        so_files_after = count_so_files(app_packages_path)
+        total_items_after = len(list(app_packages_path.iterdir())) if app_packages_path.exists() else 0
+        
+        print(f"Dist-info directories after cleanup: {dist_info_after}")
+        print(f".so files after cleanup: {so_files_after}")
+        print(f"Total items after cleanup: {total_items_after}")
+        
+        # Verify cleanup worked
+        success = (dist_info_after == 0 and so_files_after == 0 and total_items_after == 0)
+        
+        if success:
+            print("\n✓ SUCCESS: All old artifacts were successfully removed!")
+            return True
+        else:
+            print("\n✗ FAILURE: Some old artifacts remain")
+            return False
+
+
+def test_empty_directory_handling():
+    """Test that cleanup handles empty directories gracefully"""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        print(f"\n=== Testing empty directory handling ===")
+        
+        # Initialize the command
+        cmd = TestUpdateCommand(base_path=base_path)
+        
+        # Get the app
+        app = cmd.apps['testapp']
+        
+        # Create bundle path
+        bundle_path = cmd.bundle_path(app)
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Mock the path index
+        cmd._path_index = {app: {'app_packages_path': 'app_packages'}}
+        
+        # Get app packages path but don't create it
+        app_packages_path = cmd.app_packages_path(app)
+        # Note: NOT creating the directory
+        
+        print(f"App packages path (non-existent): {app_packages_path}")
+        
+        # This should not crash
+        try:
+            cmd.cleanup_app_packages(app)
+            print("✓ SUCCESS: cleanup handled non-existent directory gracefully")
+            return True
+        except Exception as e:
+            print(f"✗ FAILURE: cleanup crashed on non-existent directory: {e}")
+            return False
+
+
+def main():
+    print("Testing artifact cleanup fix...")
+    
+    test1_result = test_cleanup_functionality()
+    test2_result = test_empty_directory_handling()
+    
+    if test1_result and test2_result:
+        print("\n🎉 ALL TESTS PASSED!")
+        return 0
+    else:
+        print("\n❌ SOME TESTS FAILED!")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

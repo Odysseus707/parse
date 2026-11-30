@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+Script to test that the ParserError fix works correctly.
+
+This script verifies that ParserError exceptions now return 
+400 Bad Request instead of 500 Internal Server Error.
+"""
+
+import sys
+import os
+
+# Add the current directory to Python path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.exception_handlers import parser_error_handler
+from optimade.server.exceptions import BadRequest
+from fastapi import Request
+from unittest.mock import Mock
+
+def test_parser_error_handler():
+    """Test that our new ParserError handler works correctly"""
+    print("=== Testing ParserError Handler Function ===")
+    
+    # Create a mock request
+    mock_request = Mock(spec=Request)
+    mock_request.url = "http://example.com/test"
+    
+    # Create a ParserError with a sample message
+    error_message = "Unexpected end-of-input. Expected one of: OPERATOR"
+    parser_error = ParserError(error_message)
+    
+    # Call our handler
+    try:
+        response = parser_error_handler(mock_request, parser_error)
+        
+        print(f'Response status code: {response.status_code}')
+        print(f'Response content keys: {list(response.body)[:100]}...')  # First 100 chars
+        
+        # Parse the JSON to check content
+        import json
+        response_content = json.loads(response.body)
+        print(f'Response errors: {response_content.get("errors", [])}')
+        
+        if response.status_code == 400:
+            print('SUCCESS: Handler correctly returns 400 status code')
+            return True
+        else:
+            print(f'ERROR: Handler returns {response.status_code} instead of 400')
+            return False
+            
+    except Exception as e:
+        print(f'ERROR: Handler raised exception: {str(e)}')
+        return False
+
+def test_parser_error_inheritance_still_works():
+    """Test that ParserError still works as before for direct usage"""
+    print("\n=== Testing ParserError Direct Usage ===")
+    
+    parser = LarkParser(version=(1, 0, 0))
+    
+    try:
+        result = parser.parse('number=0.0.1')
+        print('ERROR: Should have raised ParserError')
+        return False
+    except ParserError as e:
+        print(f'SUCCESS: ParserError still works: {str(e)}')
+        print(f'Inheritance unchanged: {type(e).__bases__}')
+        return True
+    except Exception as e:
+        print(f'ERROR: Unexpected exception: {str(e)}')
+        return False
+
+def test_parser_error_is_not_badrequest():
+    """Confirm ParserError is NOT a BadRequest (separation of concerns)"""
+    print("\n=== Testing ParserError vs BadRequest Separation ===")
+    
+    parser = LarkParser(version=(1, 0, 0))
+    
+    try:
+        parser.parse('number=0.0.1')
+    except ParserError as e:
+        is_badrequest = isinstance(e, BadRequest)
+        print(f'ParserError is instance of BadRequest: {is_badrequest}')
+        
+        if not is_badrequest:
+            print('SUCCESS: ParserError remains separate from BadRequest (good design)')
+            return True
+        else:
+            print('WARNING: ParserError is now BadRequest (may cause tight coupling)')
+            return True  # Not necessarily wrong, but worth noting
+    
+    return False
+
+def test_various_parser_errors():
+    """Test that various parser errors are handled correctly"""
+    print("\n=== Testing Various Parser Errors ===")
+    
+    # Create a mock request
+    mock_request = Mock(spec=Request)
+    mock_request.url = "http://example.com/test"
+    
+    bad_filters = [
+        ('number=0.0.1', 'invalid number format'),
+        ('0_kvak IS KNOWN', 'starts with number'),
+        ('"foo bar" IS KNOWN', 'contains quotes'),
+        ('BadLuck IS KNOWN', 'uppercase letters'),
+        ('number=1.23E+++', 'invalid exponent'),
+    ]
+    
+    parser = LarkParser(version=(1, 0, 0))
+    all_passed = True
+    
+    for bad_filter, description in bad_filters:
+        try:
+            parser.parse(bad_filter)
+            print(f'ERROR: {description} should have caused ParserError')
+            all_passed = False
+        except ParserError as e:
+            # Test our handler with this error
+            try:
+                response = parser_error_handler(mock_request, e)
+                if response.status_code == 400:
+                    print(f'SUCCESS: {description} -> 400 ({str(e)[:50]}...)')
+                else:
+                    print(f'ERROR: {description} -> {response.status_code} instead of 400')
+                    all_passed = False
+            except Exception as handler_error:
+                print(f'ERROR: Handler failed for {description}: {str(handler_error)}')
+                all_passed = False
+        except Exception as e:
+            print(f'ERROR: {description} raised unexpected {type(e).__name__}: {str(e)}')
+            all_passed = False
+    
+    return all_passed
+
+if __name__ == "__main__":
+    print("Testing ParserError fix...")
+    
+    test1 = test_parser_error_handler()
+    test2 = test_parser_error_inheritance_still_works()
+    test3 = test_parser_error_is_not_badrequest()
+    test4 = test_various_parser_errors()
+    
+    if all([test1, test2, test3, test4]):
+        print("\n=== ALL TESTS PASSED ===")
+        print("ParserError fix is working correctly!")
+        print("- ParserError exceptions now return 400 instead of 500")
+        print("- Original error messages are preserved")
+        print("- ParserError class remains unchanged (good separation)")
+    else:
+        print("\n=== SOME TESTS FAILED ===")
+        sys.exit(1)

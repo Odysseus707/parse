@@ -1,0 +1,150 @@
+"""
+Test for the fix to issue: Cannot match request with `data=filehandle`
+
+This test ensures that when file handles are passed as data to requests,
+the matchers receive the file contents rather than the file handle object.
+"""
+
+from __future__ import annotations
+from pathlib import Path
+import tempfile
+import requests
+import responses
+from io import BytesIO, StringIO
+
+
+class TestFileHandleMatching:
+    """Tests for matching requests with file handle data."""
+
+    def test_post_with_file_handle(self):
+        """Test matching request body when passing a file handle."""
+        CONTENT = b"This is test file content.\n"
+
+        def match_body(req: requests.PreparedRequest) -> tuple[bool, str]:
+            if req.body == CONTENT:
+                return (True, "")
+            else:
+                return (False, f"Request body doesn't match: {req.body!r}")
+
+        with responses.RequestsMock() as rsps:
+            rsps.post(
+                "http://example.com/upload",
+                status=200,
+                json={"result": "success"},
+                match=[match_body],
+            )
+            
+            # Create temporary file
+            with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                tmp.write(CONTENT)
+                filepath = tmp.name
+            
+            try:
+                with open(filepath, "rb") as fp:
+                    result = requests.post("http://example.com/upload", data=fp)
+                    assert result.json() == {"result": "success"}
+            finally:
+                import os
+                os.unlink(filepath)
+
+    def test_post_with_bytesio(self):
+        """Test matching request body when passing a BytesIO object."""
+        CONTENT = b"This is BytesIO content.\n"
+
+        def match_body(req: requests.PreparedRequest) -> tuple[bool, str]:
+            if req.body == CONTENT:
+                return (True, "")
+            else:
+                return (False, f"Request body doesn't match: {req.body!r}")
+
+        with responses.RequestsMock() as rsps:
+            rsps.post(
+                "http://example.com/upload",
+                status=200,
+                json={"result": "success"},
+                match=[match_body],
+            )
+            
+            bio = BytesIO(CONTENT)
+            result = requests.post("http://example.com/upload", data=bio)
+            assert result.json() == {"result": "success"}
+
+    def test_post_with_stringio(self):
+        """Test matching request body when passing a StringIO object."""
+        CONTENT = "This is StringIO content.\n"
+        EXPECTED_BYTES = CONTENT.encode('utf-8')
+
+        def match_body(req: requests.PreparedRequest) -> tuple[bool, str]:
+            if req.body == EXPECTED_BYTES:
+                return (True, "")
+            else:
+                return (False, f"Request body doesn't match: {req.body!r}")
+
+        with responses.RequestsMock() as rsps:
+            rsps.post(
+                "http://example.com/upload",
+                status=200,
+                json={"result": "success"},
+                match=[match_body],
+            )
+            
+            sio = StringIO(CONTENT)
+            result = requests.post("http://example.com/upload", data=sio)
+            assert result.json() == {"result": "success"}
+
+    def test_file_handle_position_preserved(self):
+        """Test that file handle position is preserved after matching."""
+        CONTENT = b"0123456789abcdefghij"
+        # After reading first 5 chars, remaining should be matched
+        EXPECTED_REMAINING = b"56789abcdefghij"
+
+        def match_body(req: requests.PreparedRequest) -> tuple[bool, str]:
+            if req.body == EXPECTED_REMAINING:
+                return (True, "")
+            else:
+                return (False, f"Request body doesn't match: {req.body!r}")
+
+        with responses.RequestsMock() as rsps:
+            rsps.post(
+                "http://example.com/upload",
+                status=200,
+                json={"result": "success"},
+                match=[match_body],
+            )
+            
+            with tempfile.NamedTemporaryFile(delete=False) as tmp:
+                tmp.write(CONTENT)
+                filepath = tmp.name
+            
+            try:
+                with open(filepath, "rb") as fp:
+                    # Read some data first to change file position
+                    first_part = fp.read(5)
+                    assert first_part == b"01234"
+                    
+                    # The remaining content should be matched
+                    result = requests.post("http://example.com/upload", data=fp)
+                    assert result.json() == {"result": "success"}
+                    
+                    # File should still be readable from current position
+                    # (though in practice it would be at EOF after the request)
+            finally:
+                import os
+                os.unlink(filepath)
+
+
+if __name__ == "__main__":
+    test_instance = TestFileHandleMatching()
+    test_instance.test_post_with_file_handle()
+    print("✓ File handle test passed")
+    
+    test_instance.test_post_with_bytesio()
+    print("✓ BytesIO test passed")
+    
+    test_instance.test_post_with_stringio()
+    print("✓ StringIO test passed")
+    
+    test_instance.test_file_handle_position_preserved()
+    print("✓ File position preservation test passed")
+    
+    print("All file handle matching tests passed!")

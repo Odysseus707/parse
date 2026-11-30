@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test script for server_default functionality.
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+from unittest.mock import patch, MagicMock
+from crate.client.cursor import Cursor
+
+# Mock the cursor to capture SQL statements
+fake_cursor = MagicMock(name='fake_cursor')
+FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+FakeCursor.return_value = fake_cursor
+
+
+def test_various_defaults():
+    """Test various types of server defaults."""
+    print("=== Testing Various Server Defaults ===")
+    
+    test_cases = [
+        ("text_function", sa.DateTime, sa.text("NOW()"), "NOW()"),
+        ("string_literal", sa.String, "default_value", "'default_value'"),
+        ("numeric_literal", sa.Integer, "42", "'42'"),
+        ("null_default", sa.String, sa.text("NULL"), "NULL"),
+    ]
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        engine = sa.create_engine('crate://')
+        
+        for test_name, col_type, default_value, expected_fragment in test_cases:
+            print(f"\n--- Testing {test_name} ---")
+            Base = declarative_base()
+            
+            class TestTable(Base):
+                __tablename__ = f'test_{test_name}'
+                id = sa.Column(sa.Integer, primary_key=True)
+                test_col = sa.Column(col_type, server_default=default_value)
+                
+            # Clear previous calls
+            fake_cursor.reset_mock()
+            
+            # Create the table
+            Base.metadata.create_all(bind=engine)
+            
+            # Check what SQL was generated
+            call_args = fake_cursor.execute.call_args
+            if call_args:
+                sql_statement = call_args[0][0]
+                print(f"Generated SQL: {sql_statement.strip()}")
+                
+                # Check if DEFAULT clause is present with expected value
+                if f"DEFAULT {expected_fragment}" in sql_statement:
+                    print(f"✓ Correct DEFAULT clause found: DEFAULT {expected_fragment}")
+                else:
+                    print(f"✗ Expected DEFAULT {expected_fragment} not found")
+                    # Show what DEFAULT clauses exist
+                    import re
+                    defaults = re.findall(r'DEFAULT\s+([^,\n\r]+)', sql_statement)
+                    if defaults:
+                        print(f"  Found DEFAULTS: {defaults}")
+            else:
+                print("✗ No SQL execution captured")
+
+
+def test_default_with_other_constraints():
+    """Test server_default combined with other column constraints."""
+    print("\n\n=== Testing Default with Other Constraints ===")
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        engine = sa.create_engine('crate://')
+        Base = declarative_base()
+        
+        class TestTable(Base):
+            __tablename__ = 'test_combined'
+            id = sa.Column(sa.Integer, primary_key=True)
+            # Test default with NOT NULL
+            name = sa.Column(sa.String, server_default="unknown", nullable=False)
+            # Test default with nullable 
+            description = sa.Column(sa.String, server_default="no description", nullable=True)
+            
+        # Clear previous calls
+        fake_cursor.reset_mock()
+        
+        # Create the table
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_statement = call_args[0][0]
+            print("Generated SQL:")
+            print(sql_statement)
+            
+            # Check constraints
+            checks = [
+                ("name STRING DEFAULT 'unknown' NOT NULL", "name column with default and NOT NULL"),
+                ("description STRING DEFAULT 'no description'", "description column with default"),
+            ]
+            
+            for expected, description in checks:
+                if expected in sql_statement:
+                    print(f"✓ {description}")
+                else:
+                    print(f"✗ {description} - not found")
+
+
+def test_no_default():
+    """Test that columns without server_default don't get DEFAULT clause."""
+    print("\n\n=== Testing Columns Without Default ===")
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        engine = sa.create_engine('crate://')
+        Base = declarative_base()
+        
+        class TestTable(Base):
+            __tablename__ = 'test_no_default'
+            id = sa.Column(sa.Integer, primary_key=True)
+            name = sa.Column(sa.String)  # No server_default
+            age = sa.Column(sa.Integer, nullable=True)  # No server_default
+            
+        # Clear previous calls
+        fake_cursor.reset_mock()
+        
+        # Create the table
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_statement = call_args[0][0]
+            print("Generated SQL:")
+            print(sql_statement)
+            
+            # Should NOT have DEFAULT clauses
+            if "DEFAULT" not in sql_statement:
+                print("✓ No DEFAULT clauses found (as expected)")
+            else:
+                print("✗ Unexpected DEFAULT clauses found")
+                # Show what DEFAULT clauses exist
+                import re
+                defaults = re.findall(r'DEFAULT\s+([^,\n\r]+)', sql_statement)
+                if defaults:
+                    print(f"  Found DEFAULTS: {defaults}")
+
+
+if __name__ == "__main__":
+    test_various_defaults()
+    test_default_with_other_constraints()
+    test_no_default()

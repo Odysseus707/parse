@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates that when sending multiple messages with the same 
+Matrix notification instance, only the first message succeeds and subsequent
+messages are treated as duplicates due to the hardcoded transaction ID '0'.
+"""
+
+import sys
+from unittest import mock
+from json import dumps
+import requests
+from apprise.plugins.matrix import NotifyMatrix, MatrixVersion
+
+def test_transaction_id_issue():
+    """Test that demonstrates the transaction ID duplication issue"""
+    
+    print("Testing Matrix v3 transaction ID issue...")
+    
+    # Mock response objects
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#abc123:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+    }
+    
+    request = mock.Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests to see transaction IDs"""
+        called_urls.append(url)
+        print(f"PUT request to: {url}")
+        return request
+        
+    def track_post(url, *args, **kwargs):
+        """Track POST requests"""
+        print(f"POST request to: {url}")
+        return request
+    
+    # Apply mocks
+    with mock.patch('requests.put', side_effect=track_put) as mock_put, \
+         mock.patch('requests.post', side_effect=track_post) as mock_post, \
+         mock.patch('requests.get', return_value=request) as mock_get:
+        
+        # Create Matrix notification instance (v3 by default)
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='!abc123:localhost',
+            version=MatrixVersion.V3
+        )
+        
+        print("\nSending first message...")
+        result1 = obj.send(body="First message")
+        print(f"First message result: {result1}")
+        
+        print("\nSending second message...")
+        result2 = obj.send(body="Second message")  
+        print(f"Second message result: {result2}")
+        
+        print("\nSending third message...")
+        result3 = obj.send(body="Third message")
+        print(f"Third message result: {result3}")
+        
+        # Analyze the URLs called
+        txn_ids = []
+        for url in called_urls:
+            if '/send/m.room.message/' in url:
+                # Extract transaction ID from URL
+                txn_id = url.split('/send/m.room.message/')[-1]
+                txn_ids.append(txn_id)
+                print(f"Found transaction ID: {txn_id}")
+                
+        print(f"\nAll transaction IDs used: {txn_ids}")
+        
+        # Check if all transaction IDs are the same (the bug)
+        if len(set(txn_ids)) == 1:
+            print("❌ BUG CONFIRMED: All transaction IDs are identical!")
+            print("This means subsequent messages will be treated as duplicates.")
+            return False
+        else:
+            print("✅ GOOD: Transaction IDs are unique")
+            return True
+
+if __name__ == '__main__':
+    success = test_transaction_id_issue()
+    sys.exit(0 if success else 1)

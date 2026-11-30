@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the transport closing fix.
+"""
+
+from unittest import mock
+from twisted.internet.testing import StringTransport
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+
+
+def test_no_transport_attribute():
+    """Test case where protocol doesn't have transport attribute yet."""
+    print("Testing case where transport is not yet set...")
+    
+    from treq.content import _BodyCollector
+    
+    finished = defer.Deferred()
+    
+    def throwing_collector(data):
+        raise ValueError("Error")
+    
+    collector = _BodyCollector(finished, throwing_collector)
+    # NOT calling makeConnection, so no transport attribute
+    
+    try:
+        collector.dataReceived(b'test')
+        print("ERROR: Should have thrown exception")
+        return False
+    except ValueError:
+        print("Exception handled correctly even without transport")
+        return True
+
+
+def test_none_transport():
+    """Test case where transport is None.""" 
+    print("Testing case where transport is None...")
+    
+    from treq.content import _BodyCollector
+    
+    finished = defer.Deferred()
+    
+    def throwing_collector(data):
+        raise ValueError("Error")
+    
+    collector = _BodyCollector(finished, throwing_collector)
+    collector.transport = None  # Explicitly set to None
+    
+    try:
+        collector.dataReceived(b'test')
+        print("ERROR: Should have thrown exception")
+        return False
+    except ValueError:
+        print("Exception handled correctly with None transport")
+        return True
+
+
+def test_multiple_exceptions():
+    """Test that multiple exceptions are handled correctly."""
+    print("Testing multiple exceptions...")
+    
+    from treq.content import _BodyCollector
+    
+    finished = defer.Deferred()
+    results = []
+    finished.addBoth(results.append)
+    
+    call_count = 0
+    def throwing_collector(data):
+        nonlocal call_count
+        call_count += 1
+        raise ValueError(f"Error #{call_count}")
+    
+    collector = _BodyCollector(finished, throwing_collector)
+    transport = StringTransport()
+    collector.makeConnection(transport)
+    
+    # First exception
+    try:
+        collector.dataReceived(b'test1')
+    except ValueError as e:
+        print(f"First exception: {e}")
+    
+    # Check transport was closed
+    if not transport.disconnecting:
+        print("ERROR: Transport not closed after first exception")
+        return False
+        
+    # Second exception - transport already closed, but should still work
+    try:
+        collector.dataReceived(b'test2')
+    except ValueError as e:
+        print(f"Second exception: {e}")
+    
+    # Should have only one result (from first exception)
+    if len(results) != 1:
+        print(f"ERROR: Expected 1 result, got {len(results)}")
+        return False
+        
+    if not isinstance(results[0], Failure) or not results[0].check(ValueError):
+        print("ERROR: Wrong result type")
+        return False
+        
+    print("Multiple exceptions handled correctly")
+    return True
+
+
+def test_exception_in_connection_lost():
+    """Test what happens if connectionLost itself has issues."""
+    print("Testing exception handling in connectionLost...")
+    
+    from treq.content import _BodyCollector
+    
+    finished = defer.Deferred()
+    
+    def normal_collector(data):
+        pass
+    
+    collector = _BodyCollector(finished, normal_collector)
+    
+    # Call connectionLost with ResponseDone - should work normally
+    collector.connectionLost(Failure(ResponseDone()))
+    
+    # Call it again - should not crash
+    collector.connectionLost(Failure(ResponseDone()))
+    
+    print("connectionLost handled multiple calls safely")
+    return True
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for transport closing fix")
+    print("=" * 50)
+    
+    test1 = test_no_transport_attribute()
+    test2 = test_none_transport() 
+    test3 = test_multiple_exceptions()
+    test4 = test_exception_in_connection_lost()
+    
+    print(f"\nResults:")
+    print(f"No transport test: {'PASS' if test1 else 'FAIL'}")
+    print(f"None transport test: {'PASS' if test2 else 'FAIL'}")
+    print(f"Multiple exceptions test: {'PASS' if test3 else 'FAIL'}")
+    print(f"ConnectionLost safety test: {'PASS' if test4 else 'FAIL'}")
+    
+    if all([test1, test2, test3, test4]):
+        print("\n🎉 All edge case tests PASSED!")
+    else:
+        print("\n❌ Some edge case tests FAILED!")

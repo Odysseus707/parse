@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Demonstrate the core issue with nesting directory pre-creation.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def demonstrate_the_problem():
+    """Show why the current approach is problematic."""
+    
+    print("=== Demonstrating the Core Issue ===")
+    print("With nesting level 2, we create 2^(2*8) = 65,536 directories")
+    print("With nesting level 3, we create 2^(3*8) = 16,777,216 directories")
+    print("This makes store creation extremely slow!\n")
+    
+    # Test with nesting level 1 (256 directories) - reasonable
+    print("--- Testing nesting level 1 (256 directories) ---")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        backend = PosixFS(tmp_path / "store")
+        backend.precreate_dirs = True
+        
+        start_time = time.time()
+        store = Store(backend=backend, levels={"test/": [1]})
+        store.create()
+        creation_time = time.time() - start_time
+        print(f"Store creation time (level 1): {creation_time:.4f}s")
+        
+        store.destroy()
+    
+    # Test with nesting level 2 (65,536 directories) - slow
+    print("\n--- Testing nesting level 2 (65,536 directories) ---")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        backend = PosixFS(tmp_path / "store")
+        backend.precreate_dirs = True
+        
+        start_time = time.time()
+        store = Store(backend=backend, levels={"test/": [2]})
+        try:
+            store.create()
+            creation_time = time.time() - start_time
+            print(f"Store creation time (level 2): {creation_time:.4f}s")
+            store.destroy()
+        except KeyboardInterrupt:
+            print("Creation took too long, interrupted!")
+            # Clean up anyway
+            try:
+                store.destroy()
+            except:
+                pass
+
+
+def show_proposed_solution_approach():
+    """Show how the proposed solution would work conceptually."""
+    
+    print("\n=== Proposed Solution Approach ===")
+    print("Instead of pre-creating ALL directories at store creation time:")
+    print("1. Store creation is fast (no pre-creation)")
+    print("2. When storing, try direct write first")
+    print("3. If directory missing, create it and retry")
+    print("4. Over time, most directories get created naturally")
+    print("")
+    
+    # Demonstrate the concept with manual simulation
+    with tempfile.TemporaryDirectory() as tmpdir:
+        base_path = Path(tmpdir) / "demo"
+        base_path.mkdir()
+        
+        # Simulate "try first approach" - successful case (directory exists)
+        start_time = time.time()
+        for i in range(100):
+            key = f"{i:04x}"  # 4 hex digits
+            dir_path = base_path / key[0:2] / key[2:4]
+            # Assume directory already exists (common case after initial stores)
+            dir_path.mkdir(parents=True, exist_ok=True)  # Simulate it exists
+            file_path = dir_path / key
+            file_path.write_bytes(b"data")
+        fast_time = time.time() - start_time
+        print(f"Fast path (dirs exist): {fast_time:.4f}s for 100 operations")
+        
+        # Simulate "try first approach" - slow case (need to create directory)  
+        base_path2 = Path(tmpdir) / "demo2"
+        base_path2.mkdir()
+        
+        start_time = time.time()
+        for i in range(100):
+            key = f"{i+1000:04x}"  # Different keys
+            dir_path = base_path2 / key[0:2] / key[2:4]
+            # Directory doesn't exist yet - need to create
+            dir_path.mkdir(parents=True, exist_ok=True)
+            file_path = dir_path / key
+            file_path.write_bytes(b"data")
+        slow_time = time.time() - start_time
+        print(f"Slow path (create dirs): {slow_time:.4f}s for 100 operations")
+        
+        print(f"Performance ratio: {slow_time/fast_time:.1f}x slower when creating dirs")
+
+
+if __name__ == "__main__":
+    demonstrate_the_problem()
+    show_proposed_solution_approach()

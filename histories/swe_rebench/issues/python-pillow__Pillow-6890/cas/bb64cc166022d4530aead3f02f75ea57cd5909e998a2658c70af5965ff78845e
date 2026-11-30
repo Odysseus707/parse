@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix for IFDRational len() bug.
+"""
+
+from PIL import Image, ImageOps, TiffImagePlugin
+from PIL.TiffImagePlugin import IFDRational, ImageFileDirectory_v2
+from PIL import TiffTags
+
+def test_original_issue_scenario():
+    """Test the exact scenario from the original bug report."""
+    print("=== Testing Original Issue Scenario ===")
+    
+    # Create the problematic EXIF structure
+    outer_ifd = ImageFileDirectory_v2()
+    
+    # GPSInfo with IFDRational values (matching the bug report)
+    gps_data = {
+        5: IFDRational(2.2),  # GPSAltitude - but stored with wrong tag type
+        6: IFDRational(0.0),  # GPSAltitudeRef - but stored with wrong tag type
+    }
+    
+    outer_ifd[34853] = gps_data  # GPSInfo
+    outer_ifd.tagtype[34853] = TiffTags.LONG
+    
+    # Add orientation to trigger exif_transpose
+    outer_ifd[274] = 6  # Rotate 270 CW
+    outer_ifd.tagtype[274] = TiffTags.SHORT
+    
+    try:
+        # This should not raise TypeError anymore
+        data = outer_ifd.tobytes()
+        print("✓ Outer IFD serialization successful")
+        
+        # Test with actual EXIF object
+        img = Image.new('RGB', (10, 10))
+        exif = img.getexif()
+        
+        # Recreate the GPS data structure
+        exif[34853] = gps_data
+        exif[274] = 6
+        
+        exif_bytes = exif.tobytes()
+        print("✓ EXIF object serialization successful")
+        
+        # Test exif_transpose - the main reported issue
+        img.info['exif'] = exif_bytes
+        transposed = ImageOps.exif_transpose(img)
+        print("✓ exif_transpose successful")
+        
+        return True
+        
+    except TypeError as e:
+        if "object of type 'IFDRational' has no len()" in str(e):
+            print(f"✗ ORIGINAL BUG STILL EXISTS: {e}")
+            return False
+        else:
+            print(f"✗ Different TypeError: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ Unexpected error: {e}")
+        return False
+
+def test_edge_cases():
+    """Test various edge cases with IFDRational values."""
+    print("\n=== Testing Edge Cases ===")
+    
+    test_cases = [
+        # Various IFDRational values that could cause issues
+        IFDRational(0),
+        IFDRational(1), 
+        IFDRational(255),
+        IFDRational(2.5),
+        IFDRational(-1),
+        IFDRational(0, 0),  # NaN case
+    ]
+    
+    success_count = 0
+    
+    for i, ifd_rational in enumerate(test_cases):
+        try:
+            ifd = ImageFileDirectory_v2()
+            ifd[1] = ifd_rational  # Store in BYTE tag
+            ifd.tagtype[1] = TiffTags.BYTE
+            
+            data = ifd.tobytes()
+            print(f"✓ Test case {i+1}: IFDRational({ifd_rational}) -> {data}")
+            success_count += 1
+            
+        except Exception as e:
+            print(f"✗ Test case {i+1}: IFDRational({ifd_rational}) failed: {e}")
+    
+    print(f"Edge case success rate: {success_count}/{len(test_cases)}")
+    return success_count == len(test_cases)
+
+def test_rational_types_still_work():
+    """Ensure RATIONAL type tags still work correctly."""
+    print("\n=== Testing RATIONAL Types Still Work ===")
+    
+    try:
+        ifd = ImageFileDirectory_v2()
+        ifd[1] = IFDRational(2.2)  # Store in RATIONAL tag
+        ifd.tagtype[1] = TiffTags.RATIONAL
+        
+        data = ifd.tobytes()
+        print(f"✓ RATIONAL tag with IFDRational: {len(data)} bytes")
+        
+        # Verify it's proper TIFF RATIONAL format (8 bytes per rational)
+        # Should be header + tag entry + data = at least 20+ bytes
+        assert len(data) > 16, f"Expected substantial data, got {len(data)} bytes"
+        print("✓ RATIONAL format verified")
+        
+        return True
+    except Exception as e:
+        print(f"✗ RATIONAL type test failed: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Testing fix for IFDRational len() bug...\n")
+    
+    test1 = test_original_issue_scenario()
+    test2 = test_edge_cases() 
+    test3 = test_rational_types_still_work()
+    
+    if test1 and test2 and test3:
+        print("\n🎉 ALL TESTS PASSED - Bug fix verified!")
+        exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED")
+        exit(1)

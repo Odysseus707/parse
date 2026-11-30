@@ -1,0 +1,90 @@
+edit r2/poetry_plugin_mono_repo_deps/plugin.py
+- def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
++ def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
+
+
+def modify_dependencies_in_toml(toml_data: dict[str, Any], config: Config, locked_repository: LockfileRepository) -> None:
+    """Modify dependencies in pyproject.toml data to replace path dependencies with named dependencies."""
+    poetry_section = toml_data.get("tool", {}).get("poetry", {})
+    if not poetry_section:
+        return
+        
+    dependencies_sections = [
+        ("dependencies", poetry_section.get("dependencies", {})),
+        ("group", poetry_section.get("group", {}))
+    ]
+    
+    # Handle dev dependencies if they exist at the top level (older format)
+    if "dev-dependencies" in poetry_section:
+        dependencies_sections.append(("dev-dependencies", poetry_section["dev-dependencies"]))
+    
+    for section_name, section_data in dependencies_sections:
+        if section_name == "group":
+            # Handle grouped dependencies (new format)
+            for group_name, group_data in section_data.items():
+                if isinstance(group_data, dict) and "dependencies" in group_data:
+                    _modify_section_dependencies(group_data["dependencies"], config, locked_repository)
+        else:
+            # Handle regular dependencies sections
+            _modify_section_dependencies(section_data, config, locked_repository)
+
+
+def _modify_section_dependencies(dependencies: dict[str, Any], config: Config, locked_repository: LockfileRepository) -> None:
+    """Modify dependencies in a specific section."""
+    for dep_name, dep_data in list(dependencies.items()):
+        # Check if this is a path dependency that should be replaced
+        if isinstance(dep_data, dict) and "path" in dep_data:
+            # Create a temporary Dependency object to check if it should be replaced
+            temp_dep = Dependency(dep_name, "*")
+            temp_dep._source_type = "directory" if "develop" in dep_data else "file"
+            if "develop" in dep_data:
+                temp_dep._develop = dep_data["develop"]
+                
+            if is_to_be_replaced_dependency(config, temp_dep):
+                # Find the locked package to get the version
+                package = find_package(locked_repository, dep_name)
+                if package is not None:
+                    # Replace with named dependency
+                    version_constraint = config.constraint + package.version.text
+                    dependencies[dep_name] = version_constraint
+
+
+@contextmanager
+def modified_pyproject_toml(poetry: Poetry, config: Config):
+    """Context manager to temporarily modify pyproject.toml during build."""
+    pyproject_path = poetry.pyproject_path
+    original_content = None
+    
+    try:
+        # Read original content
+        if pyproject_path.exists():
+            original_content = pyproject_path.read_text()
+            
+        # Parse the TOML
+        import tomlkit
+        toml_data = tomlkit.parse(original_content or "")
+        
+        # Modify dependencies
+        locked_repository = poetry._locker.locked_repository()
+        modify_dependencies_in_toml(toml_data, config, locked_repository)
+        
+        # Write modified content
+        pyproject_path.write_text(tomlkit.dumps(toml_data))
+        
+        yield
+        
+    finally:
+        # Restore original content
+        if original_content is not None and pyproject_path.exists():
+            pyproject_path.write_text(original_content)
+        elif pyproject_path.exists():
+            # If there was no original content, remove the file we created
+            pyproject_path.unlink(missing_ok=True)

@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Test to verify that my fix correctly addresses the package_version method bug.
+"""
+
+import sys
+import os
+sys.path.insert(0, '/workspace/pypa__virtualenv__20.0/src')
+
+from unittest.mock import MagicMock
+from virtualenv.seed.via_app_data.via_app_data import FromAppData
+
+
+class MockOptions:
+    def __init__(self, **kwargs):
+        # Default values
+        self.no_seed = False
+        self.download = False
+        self.extra_search_dir = []
+        self.pip = "latest"
+        self.setuptools = "latest" 
+        self.wheel = "latest"
+        self.no_pip = False
+        self.no_setuptools = False
+        self.no_wheel = False
+        self.symlink_app_data = False
+        
+        # Override with provided values
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+            
+        # Mock app_data
+        class AppDataMock:
+            class FolderMock:
+                def __init__(self):
+                    self.path = "/tmp/mock"
+                def __truediv__(self, other):
+                    return self
+            def __init__(self):
+                self.folder = self.FolderMock()
+        self.app_data = AppDataMock()
+
+
+def test_package_version_before_fix():
+    """Test what package_version would return before the fix."""
+    # Simulate the OLD behavior (buggy)
+    options = MockOptions()
+    seeder = FromAppData(options)
+    
+    # Old behavior: return all packages regardless of no_* flags
+    old_result = {"pip": "latest", "setuptools": "latest", "wheel": "latest"}
+    print(f"Old behavior (BUGGY): {old_result}")
+    
+    # With --no-pip, old behavior would still return pip
+    options_no_pip = MockOptions(no_pip=True)
+    seeder_no_pip = FromAppData(options_no_pip)
+    old_result_no_pip = {"pip": "latest", "setuptools": "latest", "wheel": "latest"}
+    print(f"Old behavior with --no-pip (BUGGY): {old_result_no_pip}")
+    
+
+def test_package_version_after_fix():
+    """Test what package_version returns after the fix."""
+    # New behavior: respect no_* flags
+    options = MockOptions()
+    seeder = FromAppData(options)
+    new_result = seeder.package_version()
+    expected = {"pip": "latest", "setuptools": "latest", "wheel": "latest"}
+    assert new_result == expected, f"Expected {expected}, got {new_result}"
+    print(f"New behavior (CORRECT): {new_result}")
+    
+    # With --no-pip, new behavior should exclude pip
+    options_no_pip = MockOptions(no_pip=True)
+    seeder_no_pip = FromAppData(options_no_pip)
+    new_result_no_pip = seeder_no_pip.package_version()
+    expected_no_pip = {"setuptools": "latest", "wheel": "latest"}
+    assert new_result_no_pip == expected_no_pip, f"Expected {expected_no_pip}, got {new_result_no_pip}"
+    print(f"New behavior with --no-pip (CORRECT): {new_result_no_pip}")
+    
+    # With --no-setuptools, new behavior should exclude setuptools
+    options_no_setuptools = MockOptions(no_setuptools=True)
+    seeder_no_setuptools = FromAppData(options_no_setuptools)
+    new_result_no_setuptools = seeder_no_setuptools.package_version()
+    expected_no_setuptools = {"pip": "latest", "wheel": "latest"}
+    assert new_result_no_setuptools == expected_no_setuptools, f"Expected {expected_no_setuptools}, got {new_result_no_setuptools}"
+    print(f"New behavior with --no-setuptools (CORRECT): {new_result_no_setuptools}")
+    
+    # With --no-wheel, new behavior should exclude wheel
+    options_no_wheel = MockOptions(no_wheel=True)
+    seeder_no_wheel = FromAppData(options_no_wheel)
+    new_result_no_wheel = seeder_no_wheel.package_version()
+    expected_no_wheel = {"pip": "latest", "setuptools": "latest"}
+    assert new_result_no_wheel == expected_no_wheel, f"Expected {expected_no_wheel}, got {new_result_no_wheel}"
+    print(f"New behavior with --no-wheel (CORRECT): {new_result_no_wheel}")
+    
+    # With all flags, new behavior should return empty dict
+    options_all_disabled = MockOptions(no_pip=True, no_setuptools=True, no_wheel=True)
+    seeder_all_disabled = FromAppData(options_all_disabled)
+    new_result_all_disabled = seeder_all_disabled.package_version()
+    expected_all_disabled = {}
+    assert new_result_all_disabled == expected_all_disabled, f"Expected {expected_all_disabled}, got {new_result_all_disabled}"
+    print(f"New behavior with all --no-* flags (CORRECT): {new_result_all_disabled}")
+
+
+def test_thread_creation_bug():
+    """Test that the thread creation in _get_seed_wheels respects the filtered packages."""
+    # This simulates the bug in the original code:
+    # Line 80 in via_app_data.py: threads = list(Thread(target=_get, args=(pkg, v)) for pkg, v in self.package_version().items())
+    
+    options_no_pip = MockOptions(no_pip=True)
+    seeder = FromAppData(options_no_pip)
+    
+    # Get the packages that should be processed
+    packages_to_process = seeder.package_version()
+    print(f"Packages to process with --no-pip: {list(packages_to_process.keys())}")
+    
+    # Create mock threads (simulating the buggy code)
+    mock_threads = []
+    for pkg, version in packages_to_process.items():
+        mock_thread = MagicMock()
+        mock_thread.pkg = pkg
+        mock_thread.version = version
+        mock_threads.append(mock_thread)
+    
+    # Verify that pip is NOT in the threads to be created
+    thread_packages = [t.pkg for t in mock_threads]
+    assert "pip" not in thread_packages, f"pip should not be in {thread_packages}"
+    assert "setuptools" in thread_packages, "setuptools should be in threads"
+    assert "wheel" in thread_packages, "wheel should be in threads"
+    print(f"✅ Thread creation correctly excludes pip: {thread_packages}")
+
+
+if __name__ == "__main__":
+    print("Testing package_version behavior...")
+    print("=" * 50)
+    
+    print("\n1. Demonstrating old vs new behavior:")
+    test_package_version_before_fix()
+    test_package_version_after_fix()
+    
+    print("\n2. Testing thread creation bug fix:")
+    test_thread_creation_bug()
+    
+    print("\n🎉 All tests passed! The fix correctly addresses the bug.")

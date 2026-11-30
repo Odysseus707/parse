@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+Test specifically for the recursion fix.
+"""
+
+import tempfile
+import os
+from pathlib import Path
+import pytest
+from pip._internal.req.req_file import parse_requirements
+from pip._internal.network.session import PipSession
+from pip._internal.exceptions import RequirementsFileParseError
+
+def test_direct_recursion_detection():
+    """Test that direct recursion (file includes itself) is detected"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        req_file = Path(tmpdir) / "requirements.txt"
+        req_file.write_text("-r requirements.txt")
+        
+        old_cwd = os.getcwd()
+        os.chdir(tmpdir)
+        
+        try:
+            session = PipSession()
+            with pytest.raises(RequirementsFileParseError) as excinfo:
+                list(parse_requirements("requirements.txt", session))
+            
+            error_msg = str(excinfo.value)
+            assert "recursively references itself" in error_msg
+            assert "requirements.txt" in error_msg
+            
+        finally:
+            os.chdir(old_cwd)
+
+def test_indirect_recursion_detection():
+    """Test that indirect recursion (A -> B -> A) is detected"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        req_a = Path(tmpdir) / "req_a.txt"
+        req_b = Path(tmpdir) / "req_b.txt"
+        
+        req_a.write_text("-r req_b.txt")
+        req_b.write_text("-r req_a.txt")
+        
+        old_cwd = os.getcwd()
+        os.chdir(tmpdir)
+        
+        try:
+            session = PipSession()
+            with pytest.raises(RequirementsFileParseError) as excinfo:
+                list(parse_requirements("req_a.txt", session))
+            
+            error_msg = str(excinfo.value)
+            assert "recursively references itself" in error_msg
+            # Should mention the file that caused the cycle detection
+            assert "req_b.txt" in error_msg
+            
+        finally:
+            os.chdir(old_cwd)
+
+def test_three_level_recursion_detection():
+    """Test that three-level recursion (A -> B -> C -> A) is detected"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        req_a = Path(tmpdir) / "req_a.txt"
+        req_b = Path(tmpdir) / "req_b.txt"
+        req_c = Path(tmpdir) / "req_c.txt"
+        
+        req_a.write_text("-r req_b.txt")
+        req_b.write_text("-r req_c.txt")
+        req_c.write_text("-r req_a.txt")
+        
+        old_cwd = os.getcwd()
+        os.chdir(tmpdir)
+        
+        try:
+            session = PipSession()
+            with pytest.raises(RequirementsFileParseError) as excinfo:
+                list(parse_requirements("req_a.txt", session))
+            
+            error_msg = str(excinfo.value)
+            assert "recursively references itself" in error_msg
+            
+        finally:
+            os.chdir(old_cwd)
+
+def test_no_false_positives():
+    """Test that valid nested structures don't trigger false positives"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        req_parent = Path(tmpdir) / "requirements.txt"
+        req_child = Path(tmpdir) / "child.txt"
+        req_grandchild = Path(tmpdir) / "grandchild.txt"
+        
+        req_parent.write_text("-r child.txt\nparent_package")
+        req_child.write_text("-r grandchild.txt\nchild_package")
+        req_grandchild.write_text("grandchild_package")
+        
+        old_cwd = os.getcwd()
+        os.chdir(tmpdir)
+        
+        try:
+            session = PipSession()
+            # This should work without raising an exception
+            reqs = list(parse_requirements("requirements.txt", session))
+            # Should have 3 requirements
+            assert len(reqs) == 3
+            
+        finally:
+            os.chdir(old_cwd)
+
+if __name__ == "__main__":
+    # Run tests manually if not using pytest
+    tests = [
+        test_direct_recursion_detection,
+        test_indirect_recursion_detection,
+        test_three_level_recursion_detection,
+        test_no_false_positives,
+    ]
+    
+    passed = 0
+    for test in tests:
+        try:
+            test()
+            print(f"✓ {test.__name__}")
+            passed += 1
+        except Exception as e:
+            print(f"✗ {test.__name__}: {e}")
+    
+    print(f"\n{passed}/{len(tests)} tests passed")

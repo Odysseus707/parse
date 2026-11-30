@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Test script to verify the Unisphere 8.4 fix works correctly"""
+
+import sys
+import os
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+# Initialize configuration
+from delfin import context
+from delfin.common import config # noqa
+from delfin import cryptor
+
+from delfin.drivers.dell_emc.vmax.vmax import VMAXStorageDriver
+from delfin.drivers.dell_emc.vmax.rest import VMaxRest
+
+# Test configuration similar to existing tests but with Unisphere 8.4 version
+VMAX_STORAGE_CONF_84 = {
+    "storage_id": "12345",
+    "vendor": "dell_emc",
+    "model": "vmax",
+    "rest": {
+        "host": "10.0.0.1",
+        "port": 8443,
+        "username": "user",
+        "password": "cGFzc3dvcmQ="
+    },
+    "extra_attributes": {
+        "array_id": "00112233"
+    }
+}
+
+class TestUnisphere84Support(unittest.TestCase):
+    
+    @mock.patch.object(VMaxRest, 'get_array_detail')
+    @mock.patch.object(VMaxRest, 'get_uni_version')
+    @mock.patch.object(VMaxRest, 'get_unisphere_version')
+    def test_init_with_unisphere_84(self, mock_unisphere_version,
+                                   mock_version, mock_array):
+        """Test that driver initializes correctly with Unisphere 8.4"""
+        kwargs = VMAX_STORAGE_CONF_84
+
+        # Mock Unisphere 8.4 version detection
+        mock_version.return_value = ['V8.4.0.16', '84']
+        mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+
+        driver = VMAXStorageDriver(**kwargs)
+        self.assertEqual(driver.client.uni_version, '84')
+        self.assertEqual(driver.storage_id, "12345")
+        self.assertEqual(driver.client.array_id, "00112233")
+        print("✓ Driver initialization with Unisphere 8.4 works correctly")
+
+    @mock.patch.object(VMaxRest, 'get_array_performance_metrics')
+    @mock.patch.object(VMaxRest, 'get_default_srps')
+    @mock.patch.object(VMaxRest, 'get_volume_list')
+    @mock.patch.object(VMaxRest, 'get_volume')
+    @mock.patch.object(VMaxRest, 'get_storage_group')
+    @mock.patch.object(VMaxRest, 'get_srp_by_name')
+    @mock.patch.object(VMaxRest, 'get_system_capacity')
+    @mock.patch.object(VMaxRest, 'get_vmax_array_details')
+    @mock.patch.object(VMaxRest, 'get_array_detail')
+    @mock.patch.object(VMaxRest, 'get_uni_version')
+    @mock.patch.object(VMaxRest, 'get_unisphere_version')
+    def test_api_calls_use_correct_version(self, mock_unisphere_version,
+                                         mock_version, mock_array,
+                                         mock_array_details, mock_capacity,
+                                         mock_srp, mock_sg, mock_vol,
+                                         mock_vols, mock_default_srps,
+                                         mock_perf_metrics):
+        """Test that all API calls use the detected version (84 for Unisphere 8.4)"""
+        kwargs = VMAX_STORAGE_CONF_84
+
+        # Mock Unisphere 8.4
+        mock_version.return_value = ['V8.4.0.16', '84']
+        mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+        
+        # Mock return values for various API calls
+        mock_array_details.return_value = {
+            'model': 'VMAX250F',
+            'ucode': '5978.221.221',
+            'display_name': 'VMAX250F-00112233'}
+        mock_capacity.return_value = {
+            'system_capacity': {
+                'usable_total_tb': 100,
+                'usable_used_tb': 75,
+                'subscribed_total_tb': 200
+            },
+            'physicalCapacity': {'total_capacity_gb': 1500},
+            'default_fba_srp': 'SRP_1',
+            'default_ckd_srp': 'SRP_2'
+        }
+        mock_srp.side_effect = [
+            {'srpId': ['SRP_1']}, 
+            {'srp_capacity': {
+                'usable_total_tb': 100,
+                'usable_used_tb': 75,
+                'subscribed_total_tb': 200
+            }, 'srpId': 'SRP_1'}
+        ]
+        mock_vols.return_value = ['volume_1']
+        mock_vol.return_value = {
+            'volumeId': '00001',
+            'cap_mb': 100,
+            'allocated_percent': 10,
+            'status': 'Ready',
+            'type': 'TDEV',
+            'wwn': 'wwn123',
+            'num_of_storage_groups': 1,
+            'storageGroupId': ['SG_001'],
+            'emulation': 'FBA'
+        }
+        mock_sg.return_value = {
+            'srp': 'SRP_1',
+            'compression': True
+        }
+        mock_default_srps.return_value = {
+            'FBA': 'SRP_1',
+            'CKD': 'SRP_2'
+        }
+        mock_perf_metrics.return_value = {
+            "expirationTime": 1600172441701,
+            "count": 1,
+            "maxPageSize": 1000,
+            "id": "test_id",
+            "resultList": {
+                "result": [{
+                    "HostIOs": 100.0,
+                    "HostMBWritten": 1.0,
+                    "ReadResponseTime": 2.0,
+                    "HostMBReads": 1.0,
+                    "HostReads": 50.0,
+                    "HostWrites": 50.0,
+                    "WriteResponseTime": 2.0,
+                    "timestamp": 1598875800000
+                }]
+            }
+        }
+
+        driver = VMAXStorageDriver(**kwargs)
+        
+        # Test that API calls are made with the correct version
+        driver.get_storage(context)
+        # Verify get_vmax_array_details was called with version='84'
+        mock_array_details.assert_called_with(version='84', array='00112233')
+        
+        driver.list_storage_pools(context)
+        # Verify get_srp_by_name was called with version='84'
+        mock_srp.assert_any_call('00112233', '84', srp='')
+        
+        driver.list_volumes(context)
+        # Verify various methods were called with version='84'
+        mock_default_srps.assert_called_with('00112233', version='84')
+        mock_vols.assert_called_with('00112233', version='84', params={'data_volume': 'false'})
+        mock_vol.assert_called_with('00112233', '84', 'volume_1')
+        
+        driver.collect_array_metrics(context, "12345", 300, False)
+        # Verify get_array_performance_metrics was called with version='84'
+        mock_perf_metrics.assert_called_with('00112233', 300, version='84')
+        
+        print("✓ All API calls use the correct Unisphere version (84)")
+
+if __name__ == "__main__":
+    print("Testing Unisphere 8.4 support fix...")
+    print("=" * 50)
+    
+    unittest.main(verbosity=2)

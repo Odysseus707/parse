@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the nested import path resolution fix.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from opera.parser import tosca
+from opera.error import ParseError
+
+
+def create_complex_nested_structure():
+    """Create a complex nested import structure to test the fix."""
+    
+    # Create temporary directory
+    test_dir = Path(tempfile.mkdtemp(prefix="opera_nested_fixed_test_"))
+    print(f"Created test directory: {test_dir}")
+    
+    # Create main TOSCA file with multiple nested imports
+    main_yaml_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - components/component_a/main.yaml
+  - components/component_b/main.yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: tosca.nodes.Root
+"""
+    
+    # Create components directory structure
+    comp_a_dir = test_dir / "components" / "component_a"
+    comp_a_dir.mkdir(parents=True)
+    
+    comp_b_dir = test_dir / "components" / "component_b" 
+    comp_b_dir.mkdir(parents=True)
+    
+    # Component A main file with nested import
+    comp_a_main_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - submodules/helper.yaml
+
+node_types:
+  component.a.type:
+    derived_from: tosca.nodes.Root
+"""
+    
+    # Component A submodule
+    submodules_dir = comp_a_dir / "submodules"
+    submodules_dir.mkdir()
+    
+    helper_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+# Helper types
+node_types:
+  helper.type:
+    derived_from: tosca.nodes.Root
+"""
+    
+    # Component B main file
+    comp_b_main_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  component.b.type:
+    derived_from: tosca.nodes.Root
+"""
+    
+    # Write all files
+    main_file = test_dir / "main.yaml"
+    main_file.write_text(main_yaml_content)
+    
+    comp_a_main_file = comp_a_dir / "main.yaml"
+    comp_a_main_file.write_text(comp_a_main_content)
+    
+    helper_file = submodules_dir / "helper.yaml"
+    helper_file.write_text(helper_content)
+    
+    comp_b_main_file = comp_b_dir / "main.yaml"
+    comp_b_main_file.write_text(comp_b_main_content)
+    
+    return test_dir, main_file
+
+
+def test_nested_imports_different_directory():
+    """Test nested imports from a completely different directory."""
+    print("Testing complex nested imports from different directory...")
+    
+    test_dir, main_file = create_complex_nested_structure()
+    
+    try:
+        # Change to system root directory
+        original_cwd = os.getcwd()
+        os.chdir("/")
+        
+        print(f"Current working directory: {os.getcwd()}")
+        print(f"Main file path: {main_file}")
+        print(f"Test directory: {test_dir}")
+        
+        # Try to load the TOSCA file from root directory
+        base_path = test_dir
+        template_name = Path("main.yaml")
+        
+        print(f"Loading TOSCA from base_path: {base_path}, template: {template_name}")
+        
+        ast = tosca.load(base_path, template_name)
+        print("SUCCESS: Complex nested TOSCA imports loaded successfully!")
+        
+        # Verify that all imports were processed by checking node types
+        # This ensures the path resolution worked correctly for all levels
+        template = ast.get_template({})
+        print("SUCCESS: Template retrieved successfully!")
+        return True
+        
+    except ParseError as e:
+        print(f"ParseError: {e}")
+        if "does not exist" in str(e):
+            print("FAILURE: Path resolution issue still exists!")
+        return False
+    except Exception as e:
+        print(f"Other error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        # Clean up
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir)
+
+
+def test_edge_cases():
+    """Test edge cases for path resolution."""
+    print("\nTesting edge cases...")
+    
+    # Test with main file in subdirectory
+    test_dir = Path(tempfile.mkdtemp(prefix="opera_edge_test_"))
+    
+    try:
+        # Create subdirectory structure
+        subdir = test_dir / "deep" / "nested" / "structure"
+        subdir.mkdir(parents=True)
+        
+        # Main file in deep nested structure
+        main_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - sibling.yaml
+  - ../near_sibling.yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: tosca.nodes.Root
+"""
+        
+        sibling_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  sibling.type:
+    derived_from: tosca.nodes.Root
+"""
+        
+        near_sibling_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  near.sibling.type:
+    derived_from: tosca.nodes.Root
+"""
+        
+        main_file = subdir / "main.yaml"
+        main_file.write_text(main_content)
+        
+        sibling_file = subdir / "sibling.yaml"
+        sibling_file.write_text(sibling_content)
+        
+        near_sibling_file = subdir.parent / "near_sibling.yaml"
+        near_sibling_file.write_text(near_sibling_content)
+        
+        # Test from different directory
+        original_cwd = os.getcwd()
+        os.chdir("/")
+        
+        base_path = test_dir
+        template_name = Path("deep/nested/structure/main.yaml")
+        
+        print(f"Testing deep nested structure from {os.getcwd()}")
+        ast = tosca.load(base_path, template_name)
+        print("SUCCESS: Deep nested structure works!")
+        return True
+        
+    except Exception as e:
+        print(f"Edge case failed: {e}")
+        return False
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir)
+
+
+if __name__ == "__main__":
+    print("Comprehensive test for nested import path resolution fix...")
+    
+    # Test 1: Complex nested imports
+    success1 = test_nested_imports_different_directory()
+    
+    # Test 2: Edge cases
+    success2 = test_edge_cases()
+    
+    print(f"\nResults:")
+    print(f"Complex nested imports test: {'PASS' if success1 else 'FAIL'}")
+    print(f"Edge cases test: {'PASS' if success2 else 'FAIL'}")
+    
+    if success1 and success2:
+        print("\nAll tests passed! The fix works correctly.")
+    else:
+        print("\nSome tests failed. The fix may need adjustment.")

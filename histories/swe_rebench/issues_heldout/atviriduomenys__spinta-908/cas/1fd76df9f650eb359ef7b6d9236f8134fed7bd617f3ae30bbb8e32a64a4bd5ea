@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+
+"""
+Reproduction script for the XSD -> DSA post_process_refs issue.
+
+This script creates an XSD schema with cross-references and tests that 
+the post_process_refs method properly resolves references between models.
+"""
+
+from spinta.manifests.xsd2.helpers import XSDReader
+from lxml import etree
+
+
+def test_post_process_refs_issue():
+    """
+    Test case to reproduce the issue where properties with xsd_ref_to or xsd_type_to
+    don't get their ref_model properly linked during post-processing.
+    """
+    
+    # Create an XSD schema with cross-references
+    xsd_schema = """
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <!-- Top-level element that will become a model -->
+        <xs:element name="Person" type="PersonType"/>
+        
+        <!-- Top-level complexType that will become a model -->
+        <xs:complexType name="PersonType">
+            <xs:sequence>
+                <xs:element name="name" type="xs:string"/>
+                <xs:element name="address" type="AddressType"/>  <!-- Reference to complexType -->
+                <xs:element ref="Company"/>  <!-- Reference to element -->
+            </xs:sequence>
+        </xs:complexType>
+        
+        <!-- Another top-level complexType -->
+        <xs:complexType name="AddressType">
+            <xs:sequence>
+                <xs:element name="street" type="xs:string"/>
+                <xs:element name="city" type="xs:string"/>
+            </xs:sequence>
+        </xs:complexType>
+        
+        <!-- Another top-level element -->
+        <xs:element name="Company">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="companyName" type="xs:string"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>
+    """
+    
+    # Save the schema to a temporary file
+    with open('/tmp/test_schema.xsd', 'w') as f:
+        f.write(xsd_schema)
+    
+    # Process the schema
+    reader = XSDReader('/tmp/test_schema.xsd', 'test_dataset')
+    reader.start()
+    
+    print("=== Models Created ===")
+    for i, model in enumerate(reader.models):
+        print(f"Model {i}: {model.name} (xsd_name: {model.xsd_name})")
+        print(f"  Properties:")
+        for prop_name, prop in model.properties.items():
+            print(f"    {prop_name}: type={prop.type.name}")
+            if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to:
+                print(f"      xsd_ref_to: {prop.xsd_ref_to}")
+            if hasattr(prop, 'xsd_type_to') and prop.xsd_type_to:
+                print(f"      xsd_type_to: {prop.xsd_type_to}")
+            if hasattr(prop, 'ref_model') and prop.ref_model:
+                print(f"      ref_model: {prop.ref_model.name}")
+            elif prop.type.name in ('ref', 'backref'):
+                print(f"      ref_model: None (THIS IS THE ISSUE!)")
+    
+    print("\n=== Top Level Element Models ===")
+    for name, model in reader.top_level_element_models.items():
+        print(f"  {name}: {model.name}")
+    
+    print("\n=== Top Level Complex Type Models ===")
+    for name, model in reader.top_level_complex_type_models.items():
+        print(f"  {name}: {model.name}")
+    
+    # Check if references were properly resolved
+    person_model = None
+    for model in reader.models:
+        if model.xsd_name == "Person":
+            person_model = model
+            break
+    
+    if person_model:
+        print(f"\n=== Checking Person Model Properties ===")
+        for prop_name, prop in person_model.properties.items():
+            print(f"Property '{prop_name}':")
+            print(f"  Type: {prop.type.name}")
+            if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to:
+                print(f"  xsd_ref_to: {prop.xsd_ref_to}")
+                print(f"  ref_model: {getattr(prop, 'ref_model', 'Not set')}")
+                if not prop.ref_model:
+                    print("  *** ISSUE: ref_model is None but should be linked!")
+            if hasattr(prop, 'xsd_type_to') and prop.xsd_type_to:
+                print(f"  xsd_type_to: {prop.xsd_type_to}")
+                print(f"  ref_model: {getattr(prop, 'ref_model', 'Not set')}")
+                if not prop.ref_model:
+                    print("  *** ISSUE: ref_model is None but should be linked!")
+    
+    return reader
+
+
+if __name__ == "__main__":
+    test_post_process_refs_issue()

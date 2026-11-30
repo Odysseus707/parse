@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Reproduce the issue: ReBench should fail when reporting to ReBenchDB but source info is missing."""
+
+import os
+import sys
+import tempfile
+import subprocess
+from pathlib import Path
+
+# Add the rebench module to path
+sys.path.insert(0, '/workspace/smarr__ReBench__1.0')
+
+def create_test_config_with_rebenchdb(tmp_dir):
+    """Create a test configuration file that enables ReBenchDB reporting."""
+    config_content = """
+# Test config with ReBenchDB reporting enabled
+default_experiment: Test
+default_data_file: 'test.data'
+
+reporting:
+  rebenchdb:
+    db_url: http://localhost:12345/rebenchdb
+    project_name: TestProject
+    record_all: true
+
+benchmark_suites:
+  TestSuite:
+    invocations: 1
+    iterations: 1
+    min_iteration_time: 1
+    gauge_adapter: Time
+    command: echo "Test output for %(benchmark)s"
+    benchmarks:
+      - TestBench
+
+executors:
+  TestExecutor:
+    path: .
+    executable: echo
+    cores: [1]
+
+experiments:
+  Test:
+    suites:
+      - TestSuite
+    executions:
+      - TestExecutor
+"""
+    
+    config_file = tmp_dir / "test.conf"
+    config_file.write_text(config_content)
+    return config_file
+
+def test_rebench_with_missing_source_info():
+    """Test that ReBench fails when source info is missing but ReBenchDB reporting is enabled."""
+    print("=== Testing ReBench behavior with missing source info ===")
+    
+    with tempfile.TemporaryDirectory() as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        print(f"Working in temporary directory: {tmp_dir}")
+        
+        # Create test configuration
+        config_file = create_test_config_with_rebenchdb(tmp_dir)
+        print(f"Created config file: {config_file}")
+        
+        # Change to the temporary directory (which is NOT a git repo)
+        original_cwd = os.getcwd()
+        os.chdir(tmp_dir)
+        
+        try:
+            print("Current directory (should NOT be a git repo):", os.getcwd())
+            
+            # Test source details in this directory
+            from rebench.environment import determine_source_details
+            details = determine_source_details()
+            print("Source details in non-git repo:", details)
+            
+            # Check if all are None (expected for non-git repo)
+            all_none = all(v is None for v in details.values())
+            print(f"All source details are None: {all_none}")
+            
+            # Now try to run ReBench with this config (should fail according to the issue)
+            rebench_cmd = [
+                sys.executable, '-m', 'rebench.rebench',
+                '--experiment', 'test-exp',
+                str(config_file)
+            ]
+            
+            print(f"Running command: {' '.join(rebench_cmd)}")
+            
+            # Run ReBench and capture output
+            result = subprocess.run(
+                rebench_cmd,
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+            
+            print(f"Exit code: {result.returncode}")
+            print(f"STDOUT:\n{result.stdout}")
+            print(f"STDERR:\n{result.stderr}")
+            
+            # According to the issue, ReBench should FAIL when source info is missing
+            # but reporting to ReBenchDB is enabled
+            if all_none and result.returncode == 0:
+                print("❌ ISSUE CONFIRMED: ReBench succeeded despite missing source info!")
+                print("   It should have failed when reporting to ReBenchDB but source info is missing.")
+                return True  # Issue reproduced
+            elif all_none and result.returncode != 0:
+                print("✅ ReBench correctly failed due to missing source info")
+                return False  # Issue not present
+            else:
+                print("? Unexpected state")
+                return False
+                
+        finally:
+            os.chdir(original_cwd)
+
+if __name__ == "__main__":
+    issue_reproduced = test_rebench_with_missing_source_info()
+    if issue_reproduced:
+        print("\n🎯 Issue successfully reproduced!")
+        sys.exit(1)  # Exit with error to indicate issue found
+    else:
+        print("\n✅ Issue not present - ReBench behaves correctly")
+        sys.exit(0)

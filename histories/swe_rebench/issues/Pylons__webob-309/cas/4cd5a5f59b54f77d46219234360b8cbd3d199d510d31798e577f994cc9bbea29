@@ -1,0 +1,181 @@
+#!/usr/bin/env python
+"""
+Debug script to understand the multipart field names None issue better.
+"""
+
+import io
+import cgi
+from webob.request import Request
+
+def debug_fieldstorage():
+    """Debug what FieldStorage does with None field names."""
+    
+    # Create a multipart body with a field that has no name attribute
+    body = b'''\
+--FOO\r
+Content-Disposition: form-data\r
+\r
+123\r
+--FOO--\r
+'''
+
+    # Create environ dict to simulate WSGI environment
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+        'wsgi.input': io.BytesIO(body),
+    }
+    
+    print("Testing raw cgi.FieldStorage...")
+    fp = io.BytesIO(body)
+    fs = cgi.FieldStorage(fp=fp, environ=environ, keep_blank_values=True)
+    print('Number of fields:', len(fs.list or []))
+    for i, field in enumerate(fs.list or []):
+        print(f'Field {i}: name={repr(field.name)}, value={repr(field.value)}')
+
+def test_with_assertion_disabled():
+    """Test with the assertion temporarily disabled."""
+    # First let's patch the _encode_multipart function to remove the assertion
+    
+    import webob.request as req_module
+    
+    # Save original function
+    original_encode = req_module._encode_multipart
+    
+    # Create patched version
+    def patched_encode_multipart(vars, content_type, fout=None):
+        # Remove the assertion that prevents None names
+        # Just skip the assertion line and keep the rest the same
+        import binascii
+        import os
+        from webob.compat import (
+            PY2,
+            bytes_,
+            native_,
+            quote_bytes,
+            StringIO,
+            text_type,
+        )
+        from webob.request import CRLF
+        
+        # Extract boundary
+        boundary = None
+        if 'boundary=' in content_type:
+            boundary = content_type.split('boundary=')[1].split(';')[0].strip('"')
+            
+        if not boundary:
+            boundary = native_(binascii.hexlify(os.urandom(10)))
+            content_type += ('; boundary=%s' % boundary)
+            
+        # Write to buffer
+        buf = StringIO()
+        w = buf.write
+        wt = lambda t: w(text_type(t))
+        
+        for name, value in vars:
+            w('--')
+            wt(boundary)
+            w(CRLF)
+            # Removed assertion: assert name is not None, 'Value associated with no name: %r' % value
+            if name is not None:
+                wt('Content-Disposition: form-data; name="%s"' % name)
+            else:
+                wt('Content-Disposition: form-data')  # No name parameter
+            filename = None
+            if getattr(value, 'filename', None):
+                filename = value.filename
+            elif isinstance(value, (list, tuple)):
+                filename, value = value
+                if hasattr(value, 'read'):
+                    value = value.read()
+            if filename:
+                wt('; filename="%s"' % filename)
+            w(CRLF)
+            if isinstance(value, str):
+                value = bytes_(value, 'utf8')
+            if getattr(value, 'type', None):
+                wt('Content-type: %s' % value.type)
+                if value.type_options.get('charset'):
+                    wt('; charset="%s"' % value.type_options['charset'])
+                other_opts = [
+                    '%s="%s"' % (k, v)
+                    for k, v in value.type_options.items()
+                    if k != 'charset'
+                ]
+                if other_opts:
+                    wt(';' + '; '.join(other_opts))
+                w(CRLF)
+                w(CRLF)
+                if hasattr(value, 'value'):
+                    w(bytes_(value.value))
+                elif hasattr(value, 'file') and hasattr(value.file, 'read'):
+                    value.file.seek(0)
+                    w(bytes_(value.file.read()))
+                else:
+                    w(bytes_(value))
+            else:
+                w(CRLF)
+                if value:
+                    w(bytes_(value))
+            w(CRLF)
+        w('--')
+        wt(boundary)
+        w('--')
+        w(CRLF)
+        
+        if fout is None:
+            from io import BytesIO
+            fout = BytesIO()
+        data = bytes_(buf.getvalue())
+        fout.write(data)
+        fout.seek(0)
+        return content_type, fout
+    
+    # Monkey patch
+    req_module._encode_multipart = patched_encode_multipart
+    
+    try:
+        # Now test the original issue
+        body = b'''\
+--FOO\r
+Content-Disposition: form-data\r
+\r
+123\r
+--FOO--\r
+'''
+
+        environ = {
+            'REQUEST_METHOD': 'POST',
+            'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+            'CONTENT_LENGTH': str(len(body)),
+            'wsgi.input': io.BytesIO(body),
+        }
+        
+        print("Testing with patched _encode_multipart...")
+        request = Request(environ)
+        
+        try:
+            decoded_request = request.decode('latin1')
+            print("SUCCESS: No error occurred!")
+        except AttributeError as e:
+            if "'NoneType' object has no attribute 'decode'" in str(e):
+                print(f"TARGET ERROR REPRODUCED: {e}")
+                import traceback
+                traceback.print_exc()
+            else:
+                print(f"DIFFERENT ATTRIBUTE ERROR: {e}")
+                import traceback
+                traceback.print_exc()
+        except Exception as e:
+            print(f"OTHER ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+    finally:
+        # Restore original function
+        req_module._encode_multipart = original_encode
+
+if __name__ == '__main__':
+    debug_fieldstorage()
+    print()
+    test_with_assertion_disabled()

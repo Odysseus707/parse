@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify that the app_packages cleaning fix works correctly.
+This test directly verifies that shutil.rmtree is called when the directory exists.
+"""
+
+import tempfile
+import shutil
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+import sys
+
+# Add src to path so we can import briefcase
+sys.path.insert(0, 'src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """A mock create command for testing purposes"""
+    platform = 'linux'
+    output_format = 'appimage'
+    description = 'Test create command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        self.subprocess = MagicMock()
+        # Mock shutil to track rmtree calls
+        self.shutil = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+    @property
+    def python_version_tag(self):
+        return '3.9'
+
+
+def setup_test_environment():
+    """Set up a temporary test environment"""
+    import toml
+    
+    temp_dir = Path(tempfile.mkdtemp())
+    
+    # Create the bundle directory structure  
+    bundle_path = temp_dir / 'linux' / 'test_app.bundle'
+    bundle_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create the directory structure that would normally exist
+    app_path = bundle_path / 'app'
+    app_path.mkdir(parents=True, exist_ok=True)
+    
+    app_packages_path = bundle_path / 'app_packages'
+    app_packages_path.mkdir(parents=True, exist_ok=True)
+    
+    support_path = bundle_path / 'support'
+    support_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create the briefcase.toml file that maps paths
+    index = {
+        'paths': {
+            'app_path': 'app',
+            'app_packages_path': 'app_packages',
+            'support_path': 'support',
+        }
+    }
+    with (bundle_path / 'briefcase.toml').open('w') as f:
+        toml.dump(index, f)
+    
+    return temp_dir, bundle_path, app_packages_path
+
+
+def test_directory_cleaning_when_exists():
+    """Test that rmtree is called when app_packages directory exists"""
+    print("=== Testing directory cleaning when directory exists ===")
+    
+    # Set up test environment
+    temp_dir, bundle_path, app_packages_path = setup_test_environment()
+    
+    try:
+        # Create a mock app with requirements
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        
+        # Create command instance with mocked shutil
+        command = MockCreateCommand(base_path=temp_dir, apps={'test_app': app})
+        
+        # Add some files to the app_packages directory to simulate existing content
+        (app_packages_path / 'old_file.py').touch()
+        (app_packages_path / 'old_module.so').touch()
+        old_dist_info = app_packages_path / 'old_package-1.0.dist-info'
+        old_dist_info.mkdir()
+        (old_dist_info / 'METADATA').touch()
+        
+        print(f"Created {len(list(app_packages_path.iterdir()))} old artifacts")
+        
+        # Verify directory exists and has content before calling install_app_dependencies
+        assert app_packages_path.exists(), "app_packages directory should exist"
+        assert len(list(app_packages_path.iterdir())) > 0, "Directory should have content"
+        
+        # Call install_app_dependencies
+        command.install_app_dependencies(app)
+        
+        # Verify that shutil.rmtree was called with the correct path
+        command.shutil.rmtree.assert_called_once_with(app_packages_path)
+        
+        # Verify that mkdir was called to recreate the directory
+        # Note: We can't easily check this since mkdir is not mocked, but the subprocess
+        # call should succeed which indicates the directory exists
+        
+        # Verify that subprocess.run was called for pip install
+        command.subprocess.run.assert_called_once()
+        
+        print("✓ shutil.rmtree was called with correct path")
+        print("✓ subprocess.run was called for pip install")
+        print("✓ Directory cleaning logic executed correctly")
+        
+        return True
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+
+
+def test_no_cleaning_when_no_requirements():
+    """Test that no cleaning occurs when there are no requirements"""
+    print("\n=== Testing no cleaning when no requirements ===")
+    
+    # Set up test environment
+    temp_dir, bundle_path, app_packages_path = setup_test_environment()
+    
+    try:
+        # Create a mock app WITHOUT requirements
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=[]  # Empty requirements
+        )
+        
+        # Create command instance with mocked shutil
+        command = MockCreateCommand(base_path=temp_dir, apps={'test_app': app})
+        
+        # Add some files to the app_packages directory
+        (app_packages_path / 'old_file.py').touch()
+        old_count = len(list(app_packages_path.iterdir()))
+        print(f"Directory has {old_count} items before install_app_dependencies")
+        
+        # Call install_app_dependencies
+        command.install_app_dependencies(app)
+        
+        # Verify that shutil.rmtree was NOT called
+        command.shutil.rmtree.assert_not_called()
+        
+        # Verify that subprocess.run was NOT called
+        command.subprocess.run.assert_not_called()
+        
+        # Directory should still have the same content
+        new_count = len(list(app_packages_path.iterdir()))
+        assert new_count == old_count, "Directory content should not change"
+        
+        print("✓ shutil.rmtree was NOT called (correct behavior)")
+        print("✓ subprocess.run was NOT called (correct behavior)")
+        print("✓ No unnecessary cleaning when no requirements")
+        
+        return True
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+
+
+def test_no_cleaning_when_directory_does_not_exist():
+    """Test behavior when app_packages directory doesn't exist yet"""
+    print("\n=== Testing behavior when directory doesn't exist ===")
+    
+    # Set up test environment
+    temp_dir, bundle_path, app_packages_path = setup_test_environment()
+    
+    try:
+        # Create a mock app with requirements
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        
+        # Create command instance with mocked shutil
+        command = MockCreateCommand(base_path=temp_dir, apps={'test_app': app})
+        
+        # Remove the app_packages directory to simulate it not existing
+        if app_packages_path.exists():
+            shutil.rmtree(app_packages_path)
+        
+        print("app_packages directory removed (simulating non-existent state)")
+        assert not app_packages_path.exists(), "Directory should not exist"
+        
+        # Call install_app_dependencies
+        command.install_app_dependencies(app)
+        
+        # Verify that shutil.rmtree was NOT called (since directory doesn't exist)
+        command.shutil.rmtree.assert_not_called()
+        
+        # Verify that subprocess.run was called for pip install
+        command.subprocess.run.assert_called_once()
+        
+        # The directory should now exist (created by our mkdir call)
+        # Note: Since we mocked shutil, mkdir wasn't actually called, but in real usage
+        # it would have been. The subprocess call succeeding indicates the directory exists.
+        
+        print("✓ shutil.rmtree was NOT called (correct - directory didn't exist)")
+        print("✓ subprocess.run was called for pip install")
+        print("✓ Correct handling of non-existent directory")
+        
+        return True
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def main():
+    print("Running comprehensive tests for app_packages cleaning fix...\n")
+    
+    test1_passed = test_directory_cleaning_when_exists()
+    test2_passed = test_no_cleaning_when_no_requirements() 
+    test3_passed = test_no_cleaning_when_directory_does_not_exist()
+    
+    print(f"\n=== Test Results ===")
+    print(f"Directory cleaning test: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"No requirements test: {'PASS' if test2_passed else 'FAIL'}")
+    print(f"Non-existent directory test: {'PASS' if test3_passed else 'FAIL'}")
+    
+    if test1_passed and test2_passed and test3_passed:
+        print("\n✓ ALL TESTS PASSED! The fix is working correctly.")
+        return 0
+    else:
+        print("\n✗ SOME TESTS FAILED!")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

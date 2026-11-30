@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+
+"""
+Test that specifically targets integer boundary violations.
+"""
+
+import optuna
+from io import StringIO
+import sys
+
+
+def objective(trial):
+    """Objective focusing on integer parameters that were problematic."""
+    # These are the integer parameters from the original issue that caused problems
+    base_filter_size_ln2 = trial.suggest_int("base_filter_size_ln2", 3, 6)
+    block_size = trial.suggest_int("block_size", 1, 2)
+    bottleneck_size = trial.suggest_int("bottleneck_size", 10, 150, step=10)
+    num_blocks = trial.suggest_int("num_blocks", 2, 5)
+    num_downsampling_steps = trial.suggest_int("num_downsampling_steps", 3, 7)
+    number_of_epochs = trial.suggest_int("number_of_epochs", 500, 1000, step=100)
+    return base_filter_size_ln2 + block_size + bottleneck_size + num_blocks + num_downsampling_steps + number_of_epochs
+
+
+def test_integer_boundary_fix():
+    """Test that integer parameters stay within bounds."""
+    print("Testing integer boundary fix...")
+    
+    # Capture stderr to catch logger warnings
+    old_stderr = sys.stderr
+    sys.stderr = captured_stderr = StringIO()
+    
+    try:
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        
+        # Create study with CmaEsSampler
+        study = optuna.create_study(sampler=optuna.samplers.CmaEsSampler(seed=42))
+        
+        # Run enough trials to trigger potential boundary violations
+        study.optimize(objective, n_trials=100)
+        
+        # Get captured output
+        stderr_output = captured_stderr.getvalue()
+        
+        print(f"Total trials: {len(study.trials)}")
+        print(f"Captured stderr length: {len(stderr_output)} characters")
+        
+        # Count independent sampling warnings
+        independent_warnings = stderr_output.count("sampled independently")
+        integer_warnings = 0
+        for line in stderr_output.split('\n'):
+            if "sampled independently" in line and any(param in line for param in [
+                "base_filter_size_ln2", "block_size", "bottleneck_size", 
+                "num_blocks", "num_downsampling_steps", "number_of_epochs"
+            ]):
+                integer_warnings += 1
+                print(f"Integer parameter warning: {line.strip()}")
+        
+        print(f"Total independent sampling warnings: {independent_warnings}")
+        print(f"Integer parameter warnings: {integer_warnings}")
+        
+        if integer_warnings > 0:
+            print("❌ Integer boundary violations still occur!")
+            return False
+        else:
+            print("✅ No integer boundary violations detected!")
+            return True
+            
+    finally:
+        sys.stderr = old_stderr
+
+
+def validate_trial_parameters(study):
+    """Validate that all trial parameters are within bounds."""
+    print("\nValidating all trial parameters...")
+    
+    violations = []
+    
+    for trial in study.trials:
+        if trial.state == optuna.trial.TrialState.COMPLETE:
+            for param_name, param_value in trial.params.items():
+                if param_name in ["base_filter_size_ln2", "block_size", "bottleneck_size", 
+                                "num_blocks", "num_downsampling_steps", "number_of_epochs"]:
+                    # Get the distribution for this parameter
+                    distributions = trial.distributions
+                    if param_name in distributions:
+                        dist = distributions[param_name]
+                        internal_repr = dist.to_internal_repr(param_value)
+                        is_contained = dist._contains(internal_repr)
+                        if not is_contained:
+                            violations.append({
+                                'trial': trial.number,
+                                'param': param_name,
+                                'value': param_value,
+                                'bounds': f"[{dist.low}, {dist.high}]"
+                            })
+    
+    if violations:
+        print(f"Found {len(violations)} parameter boundary violations:")
+        for v in violations[:5]:  # Show first 5
+            print(f"  Trial {v['trial']}: {v['param']}={v['value']} (bounds: {v['bounds']})")
+        return False
+    else:
+        print("✅ All parameters are within bounds!")
+        return True
+
+
+if __name__ == "__main__":
+    success1 = test_integer_boundary_fix()
+    print()
+    
+    # Also test with a fresh study to validate parameters
+    optuna.logging.set_verbosity(optuna.logging.ERROR)  # Suppress warnings for validation
+    study = optuna.create_study(sampler=optuna.samplers.CmaEsSampler(seed=123))
+    study.optimize(objective, n_trials=50)
+    success2 = validate_trial_parameters(study)
+    
+    if success1 and success2:
+        print("\n🎉 SUCCESS: Integer boundary fix is working!")
+    else:
+        print("\n❌ FAILURE: Issues remain.")

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Final verification that exactly replicates the issue from the bug report.
+"""
+
+import tempfile
+import subprocess
+import sys
+from pathlib import Path
+
+
+def replicate_exact_bug_report():
+    """Replicate the exact steps from the bug report."""
+    print("Replicating exact steps from bug report")
+    print("=" * 50)
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Step 1: python3 -m virtualenv one
+        print("Step 1: Creating first environment")
+        one_env = temp_path / "one"
+        result = subprocess.run([
+            sys.executable, "-m", "virtualenv", str(one_env)
+        ], capture_output=True, text=True)
+        
+        if result.returncode != 0:
+            print(f"❌ Failed to create first environment: {result.stderr}")
+            return False
+        print("✅ First environment created")
+        
+        # Step 2: one/bin/python -m pip install virtualenv
+        print("Step 2: Installing virtualenv in first environment")
+        pip_path = one_env / "bin" / "python"
+        if not pip_path.exists():
+            pip_path = one_env / "Scripts" / "python.exe"
+            
+        result = subprocess.run([
+            str(pip_path), "-m", "pip", "install", "virtualenv"
+        ], capture_output=True, text=True)
+        
+        if result.returncode != 0:
+            print(f"❌ Failed to install virtualenv: {result.stderr}")
+            return False
+        print("✅ virtualenv installed in first environment")
+        
+        # Step 3: one/bin/python -m virtualenv two --no-pip
+        print("Step 3: Creating second environment with --no-pip")
+        two_env = temp_path / "two"
+        virtualenv_script = one_env / "bin" / "python"
+        if not virtualenv_script.exists():
+            virtualenv_script = one_env / "Scripts" / "python.exe"
+            
+        result = subprocess.run([
+            str(virtualenv_script), "-m", "virtualenv", str(two_env), "--no-pip", "-v"
+        ], capture_output=True, text=True)
+        
+        if result.returncode != 0:
+            print(f"❌ Failed to create second environment: {result.stderr}")
+            return False
+            
+        output = result.stdout
+        print("✅ Second environment created with --no-pip")
+        print("\nVerbose output:")
+        print(output)
+        
+        # VERIFY THE FIX
+        print("\n" + "=" * 50)
+        print("VERIFICATION")
+        print("=" * 50)
+        
+        # Check 1: Verbose output should NOT show pip being seeded
+        seeder_lines = [line for line in output.split('\n') if 'seeder FromAppData' in line]
+        if seeder_lines:
+            seeder_line = seeder_lines[0]
+            print(f"Seeder line: {seeder_line.strip()}")
+            if 'pip=' in seeder_line:
+                print("❌ BUG: pip still mentioned in seeder despite --no-pip!")
+                return False
+            else:
+                print("✅ GOOD: pip not mentioned in seeder line")
+        else:
+            print("⚠️  No seeder line found")
+            
+        # Check 2: pip should NOT be installed
+        pip_binary = two_env / "bin" / "pip"
+        if not pip_binary.exists():
+            pip_binary = two_env / "Scripts" / "pip.exe"
+            
+        if pip_binary.exists():
+            print("❌ BUG: pip binary exists despite --no-pip!")
+            
+            # Try to run pip to double-check
+            try:
+                result = subprocess.run([
+                    str(two_env / "bin" / "python"), "-m", "pip", "--version"
+                ], capture_output=True, text=True)
+                
+                if result.returncode == 0:
+                    print("❌ BUG CONFIRMED: pip is functional!")
+                    return False
+                else:
+                    print("✅ Pip exists but is not functional")
+            except:
+                print("✅ Pip exists but failed to run")
+            return False
+        else:
+            print("✅ GOOD: pip binary does not exist")
+            
+        # Check 3: Other packages should still be installed
+        setuptools_binary = two_env / "bin" / "easy_install"
+        wheel_binary = two_env / "bin" / "wheel"
+        
+        if not setuptools_binary.exists():
+            setuptools_binary = two_env / "Scripts" / "easy_install.exe"
+        if not wheel_binary.exists():
+            wheel_binary = two_env / "Scripts" / "wheel.exe"
+            
+        if setuptools_binary.exists() and wheel_binary.exists():
+            print("✅ GOOD: setuptools and wheel are still installed")
+        else:
+            print("⚠️  setuptools or wheel missing (this might be OK)")
+            
+        # Check 4: Try to import pip to make sure it's really not there
+        print("Step 4: Checking that pip cannot be imported")
+        result = subprocess.run([
+            str(two_env / "bin" / "python"), "-c", "import pip; print('ERROR: pip imported')"
+        ], capture_output=True, text=True)
+        
+        if result.returncode == 0:
+            print("❌ BUG: pip module can be imported!")
+            return False
+        else:
+            print("✅ GOOD: pip module cannot be imported")
+            
+        return True
+
+
+def main():
+    """Main test function."""
+    print("FINAL VERIFICATION - Exact Bug Report Replication")
+    print("=" * 60)
+    
+    success = replicate_exact_bug_report()
+    
+    if success:
+        print("\n🎉 SUCCESS: Issue has been FIXED!")
+        print("✅ --no-pip flag is now properly respected")
+        print("✅ No packages are installed when excluded via --no-* flags")
+        print("✅ Verbose output correctly reflects what's being installed")
+        return 0
+    else:
+        print("\n❌ FAILURE: Issue still exists!")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+
+"""
+Exact reproduction of the issue code pattern.
+"""
+
+from stellar_sdk import scval, xdr as stellar_xdr
+from stellar_sdk import TransactionBuilder, Keypair
+from stellar_sdk.network import Network
+from stellar_sdk.account import Account
+
+def exact_reproduction():
+    """Reproduce the exact pattern from the issue."""
+    
+    # Exact parameters from the issue
+    SOURCE_SECRET = "SDF...AMU"
+    CONTRACT_ID = "CA3BDS2ME2F4SFMRWWHITPQXQL5DDA35SEVOETK7BDDEJRAJQJDFUSDO"
+    NETWORK_PASSPHRASE = "Test SDF Network ; September 2015"
+    BASE_FEE = 300000
+
+    price_list = []
+    price_struct = scval.to_struct(
+        {
+            "source": scval.to_uint32(999),
+            "asset": scval.to_enum("Other", scval.to_symbol("TEST")),
+            "price": scval.to_int128(1),
+            "timestamp": scval.to_uint64(1699779449),
+        }
+    )
+    price_list.append(price_struct)
+    price_vec = scval.to_vec(price_list)
+    parameters = [price_vec]
+
+    # Create transaction exactly as in issue
+    source_kp = Keypair.from_secret(SOURCE_SECRET)
+    
+    # Mock source account (we won't actually submit)
+    source_account = Account(source_kp.public_key, 123456)
+    
+    tx = (
+        TransactionBuilder(
+            source_account,
+            NETWORK_PASSPHRASE,
+            base_fee=BASE_FEE,
+        )
+        .set_timeout(30)
+        .append_invoke_contract_function_op(
+            CONTRACT_ID,
+            "add_prices",
+            parameters,
+        )
+        .build()
+    )
+
+    print("Transaction built successfully!")
+    print(f"XDR Length: {len(tx.to_xdr())}")
+    
+    # Analyze the operation
+    op = tx.transaction.operations[0]
+    print(f"Operation type: {op.body.type}")
+    
+    host_func = op.body.invoke_host_function_op.host_function
+    invoke_args = host_func.invoke_contract
+    
+    print(f"Contract function: {invoke_args.function_name.sc_symbol.decode('utf-8')}")
+    print(f"Number of arguments: {len(invoke_args.args)}")
+    
+    for i, arg in enumerate(invoke_args.args):
+        print(f"  Arg {i}: type={arg.type}")
+        if arg.type == stellar_xdr.SCValType.SCV_VEC and arg.vec:
+            print(f"    Vector with {len(arg.vec.sc_vec)} elements")
+            if arg.vec.sc_vec:
+                first_elem = arg.vec.sc_vec[0]
+                if first_elem.type == stellar_xdr.SCValType.SCV_MAP and first_elem.map:
+                    print(f"    First element is map with {len(first_elem.map.sc_map)} entries")
+                    for j, entry in enumerate(first_elem.map.sc_map):
+                        key_str = entry.key.sym.sc_symbol.decode('utf-8')
+                        print(f"      Entry {j}: {key_str} (type {entry.val.type})")
+                        
+                        # Special handling for the asset enum
+                        if key_str == "asset" and entry.val.type == stellar_xdr.SCValType.SCV_VEC:
+                            print(f"        Asset is vector with {len(entry.val.vec.sc_vec)} elements")
+                            for k, elem in enumerate(entry.val.vec.sc_vec):
+                                if elem.type == stellar_xdr.SCValType.SCV_SYMBOL:
+                                    symbol_str = elem.sym.sc_symbol.decode('utf-8')
+                                    print(f"          Element {k}: Symbol('{symbol_str}')")
+
+def analyze_scval_structure():
+    """Analyze the SCVal structure in detail."""
+    print("\n" + "="*50)
+    print("Detailed SCVal Structure Analysis")
+    print("="*50)
+    
+    # Create the exact same structure
+    price_struct = scval.to_struct(
+        {
+            "source": scval.to_uint32(999),
+            "asset": scval.to_enum("Other", scval.to_symbol("TEST")),
+            "price": scval.to_int128(1),
+            "timestamp": scval.to_uint64(1699779449),
+        }
+    )
+    
+    price_vec = scval.to_vec([price_struct])
+    
+    print("Root SCVal:")
+    print(f"  Type: {price_vec.type} (SCV_VEC)")
+    print(f"  Vector length: {len(price_vec.vec.sc_vec)}")
+    
+    struct_scval = price_vec.vec.sc_vec[0]
+    print(f"  First element type: {struct_scval.type} (SCV_MAP)")
+    print(f"  Map entries: {len(struct_scval.map.sc_map)}")
+    
+    for i, entry in enumerate(struct_scval.map.sc_map):
+        key_str = entry.key.sym.sc_symbol.decode('utf-8')
+        print(f"    Entry {i}: '{key_str}' -> type {entry.val.type}")
+        
+        # Deep dive into the asset enum
+        if key_str == "asset":
+            asset_val = entry.val
+            print(f"      Asset SCVal: {asset_val}")
+            if asset_val.type == stellar_xdr.SCValType.SCV_VEC and asset_val.vec:
+                print(f"      Asset vector length: {len(asset_val.vec.sc_vec)}")
+                for j, vec_elem in enumerate(asset_val.vec.sc_vec):
+                    print(f"        Element {j}: type={vec_elem.type}")
+                    if vec_elem.type == stellar_xdr.SCValType.SCV_SYMBOL and vec_elem.sym:
+                        symbol_str = vec_elem.sym.sc_symbol.decode('utf-8')
+                        print(f"          Symbol: '{symbol_str}'")
+
+if __name__ == "__main__":
+    exact_reproduction()
+    analyze_scval_structure()

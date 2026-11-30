@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""
+Verification script to confirm the tests are working correctly.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def main():
+    print("=== Verifying Test Behavior ===")
+    
+    # Setup identical to test
+    lb = np.array([-1])
+    ub = np.array([5])
+
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),
+            lsq_residual_objective(2)]),
+        lb, ub)
+
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0][0]
+    x_opt_all = result_all_data.optimize_result.get_for_key('x')[0][0]
+    
+    print(f"Training optimum: {x_opt_train}")
+    print(f"All data optimum: {x_opt_all}")
+    
+    # Test 1: Optimal parameters should give significance = 1
+    significance = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"\nSignificance for optimal parameters: {significance}")
+    print(f"Expected: 1.0, Got: {significance}, Test passes: {significance == 1.0}")
+    
+    # Test 2: Complement should give 0
+    significance_complement = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data,
+        return_significance=False
+    )
+    print(f"Complement significance: {significance_complement}")
+    print(f"Expected: 0.0, Got: {significance_complement}, Test passes: {significance_complement == 0.0}")
+    
+    # Test 3: Deviated parameters should also give significance = 1
+    print(f"\nTesting parameter deviations:")
+    test_params = [0.0, 1.0, 2.0, 5.0]
+    for param in test_params:
+        class DummyResult:
+            class OptimizeResult:
+                def get_for_key(self, key):
+                    if key == 'x':
+                        return [np.array([param])]
+                    elif key == 'fval':
+                        return [param**2]
+            optimize_result = OptimizeResult()
+        
+        dummy_result = DummyResult()
+        sig = profile.validation_profile_significance(
+            problem_all_data, dummy_result, result_all_data
+        )
+        print(f"  Param {param}: significance = {sig} (expected 1.0)")
+
+
+if __name__ == "__main__":
+    main()

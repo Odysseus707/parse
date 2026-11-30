@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix works in realistic scenarios
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred, inlineCallbacks
+from twisted.web.client import ResponseDone
+from twisted.internet import reactor
+from twisted.internet.task import deferLater
+
+from treq.content import collect
+from treq.client import _BufferedResponse
+
+
+def test_buffered_response_collector_exception():
+    """Test that collector exception closes transport even with buffered response"""
+    print("Testing buffered response collector exception...")
+    
+    # Mock the underlying response
+    underlying_response = mock.Mock()
+    body_protocol = None
+    
+    # Mock transport that tracks loseConnection calls
+    class TrackingTransport:
+        def __init__(self):
+            self.loseConnection_called = False
+            self.loseConnection_call_count = 0
+            
+        def loseConnection(self):
+            print("Transport.loseConnection() called!")
+            self.loseConnection_called = True
+            self.loseConnection_call_count += 1
+    
+    transport = TrackingTransport()
+    
+    def deliverBody(protocol):
+        nonlocal body_protocol
+        body_protocol = protocol
+        # Simulate Twisted's protocol connection
+        protocol.makeConnection(transport)
+        
+    underlying_response.deliverBody.side_effect = deliverBody
+    underlying_response.length = 100
+    
+    # Wrap in buffered response (this is what treq actually uses)
+    buffered_response = _BufferedResponse(underlying_response)
+    
+    # Create a collector that throws an exception
+    call_count = 0
+    def faulty_collector(data):
+        nonlocal call_count
+        call_count += 1
+        print(f"Faulty collector call #{call_count} received: {data}")
+        if call_count == 1:
+            raise ValueError("First chunk causes failure - transport should close!")
+        # This shouldn't be called after the first exception
+    
+    # Call collect
+    d = collect(buffered_response, faulty_collector)
+    
+    print("Delivering first chunk of body data...")
+    # This should trigger the exception and close the transport
+    body_protocol.dataReceived(b'first chunk')
+    
+    print("Attempting to deliver second chunk (should not reach collector)...")
+    try:
+        body_protocol.dataReceived(b'second chunk')
+        print("Second chunk processed (this might be expected depending on buffering)")
+    except Exception as e:
+        print(f"Exception on second chunk: {e}")
+    
+    # Check results
+    success_checks = []
+    
+    # Check 1: Transport should be closed
+    if transport.loseConnection_called:
+        print("✓ SUCCESS: Transport was closed")
+        success_checks.append(True)
+    else:
+        print("✗ FAILURE: Transport was not closed")
+        success_checks.append(False)
+    
+    # Check 2: Deferred should have failed with the correct exception
+    if d.called:
+        if isinstance(d.result, Failure) and d.result.check(ValueError):
+            print("✓ SUCCESS: Deferred failed with correct exception")
+            success_checks.append(True)
+        else:
+            print(f"✗ FAILURE: Deferred failed with wrong exception: {d.result}")
+            success_checks.append(False)
+    else:
+        print("? Deferred not yet called")
+        success_checks.append(None)
+    
+    # Check 3: Collector should have been called exactly once
+    if call_count == 1:
+        print("✓ SUCCESS: Collector was called exactly once")
+        success_checks.append(True)
+    else:
+        print(f"✗ FAILURE: Collector was called {call_count} times")
+        success_checks.append(False)
+    
+    return success_checks
+
+
+def test_normal_buffered_response():
+    """Test normal behavior with buffered response for comparison"""
+    print("\nTesting normal buffered response behavior...")
+    
+    # Mock the underlying response
+    underlying_response = mock.Mock()
+    body_protocol = None
+    
+    # Mock transport that tracks loseConnection calls
+    class TrackingTransport:
+        def __init__(self):
+            self.loseConnection_called = False
+            
+        def loseConnection(self):
+            print("Transport.loseConnection() called!")
+            self.loseConnection_called = True
+    
+    transport = TrackingTransport()
+    
+    def deliverBody(protocol):
+        nonlocal body_protocol
+        body_protocol = protocol
+        # Simulate Twisted's protocol connection
+        protocol.makeConnection(transport)
+        
+    underlying_response.deliverBody.side_effect = deliverBody
+    underlying_response.length = 100
+    
+    # Wrap in buffered response
+    buffered_response = _BufferedResponse(underlying_response)
+    
+    # Create a normal collector
+    data_collected = []
+    def normal_collector(data):
+        print(f"Normal collector received: {data}")
+        data_collected.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    print("Delivering body data...")
+    body_protocol.dataReceived(b'chunk 1')
+    body_protocol.dataReceived(b'chunk 2')
+    
+    # Simulate normal connection completion
+    body_protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    success_checks = []
+    
+    # Check 1: Data should be collected correctly
+    if data_collected == [b'chunk 1', b'chunk 2']:
+        print("✓ SUCCESS: Data collected correctly")
+        success_checks.append(True)
+    else:
+        print(f"✗ FAILURE: Wrong data collected: {data_collected}")
+        success_checks.append(False)
+    
+    # Check 2: Deferred should succeed
+    if d.called and d.result is None:
+        print("✓ SUCCESS: Deferred succeeded")
+        success_checks.append(True)
+    else:
+        print(f"✗ FAILURE: Deferred result: {d.result}")
+        success_checks.append(False)
+    
+    # Check 3: Transport should not be prematurely closed
+    if not transport.loseConnection_called:
+        print("✓ SUCCESS: Transport not prematurely closed")
+        success_checks.append(True)
+    else:
+        print("✗ FAILURE: Transport was closed prematurely")
+        success_checks.append(False)
+    
+    return success_checks
+
+
+if __name__ == "__main__":
+    print("Comprehensive test of treq.collect() fix")
+    print("=" * 50)
+    
+    # Test normal case
+    normal_results = test_normal_buffered_response()
+    
+    # Test exception case
+    exception_results = test_buffered_response_collector_exception()
+    
+    print("\n" + "=" * 50)
+    print("COMPREHENSIVE TEST RESULTS:")
+    print("Normal behavior tests:", normal_results)
+    print("Exception behavior tests:", exception_results)
+    
+    # Count successes
+    normal_successes = sum(1 for r in normal_results if r is True)
+    exception_successes = sum(1 for r in exception_results if r is True)
+    total_tests = len(normal_results) + len(exception_results)
+    total_successes = normal_successes + exception_successes
+    
+    print(f"\nOverall: {total_successes}/{total_tests} tests passed")
+    
+    if total_successes == total_tests:
+        print("🎉 ALL TESTS PASSED - FIX IS WORKING CORRECTLY!")
+    else:
+        print("❌ SOME TESTS FAILED - NEEDS MORE WORK")

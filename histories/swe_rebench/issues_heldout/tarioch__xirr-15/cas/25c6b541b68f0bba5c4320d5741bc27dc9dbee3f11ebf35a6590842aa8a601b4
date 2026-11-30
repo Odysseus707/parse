@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+
+"""
+Debug the fix logic.
+"""
+
+from datetime import date
+import scipy.optimize
+from xirr.math import xnpv
+
+def debug_find_xirr_with_adaptive_bounds(valuesPerDate):
+    """Debug version of the adaptive bounds function."""
+    print("Debug: Starting adaptive bounds search...")
+    
+    # Try to find a bracketing interval by expanding search range
+    func = lambda r: xnpv(valuesPerDate, r)
+    
+    # Start with reasonable bounds
+    a, b = -1.5, 1.5
+    fa, fb = func(a), func(b)
+    
+    print(f"Initial bounds: a={a}, b={b}, fa={fa}, fb={fb}")
+    
+    # If we already have a sign change, use brentq
+    if fa * fb < 0:
+        print("Found immediate sign change!")
+        return scipy.optimize.brentq(func, a, b)
+    
+    # Check if both values have the same sign and are positive
+    # This indicates the NPV is always positive, so no positive root exists
+    if fa > 0 and fb > 0:
+        print("Both values positive - trying minimization approach")
+        # First, try to find the rate that minimizes |NPV| - this is often what users want
+        # when there's no true mathematical root
+        try:
+            result = scipy.optimize.minimize_scalar(lambda r: abs(func(r)), bounds=(0, 100), method='bounded')
+            print(f"Minimization result: success={result.success}, x={result.x}, fun={result.fun}")
+            if result.success:
+                return result.x
+        except Exception as e:
+            print(f"Minimization failed: {e}")
+            pass
+    
+    print("Minimization didn't work, continuing with bracket search...")
+    
+    # If minimizing didn't work or user might want the mathematical root near -1,
+    # search for that as a fallback
+    # Expand search to the left to look for negative roots
+    original_a, original_fa = a, fa
+    left_search_limit = 10
+    expansion_count = 0
+    
+    while fa > 0 and expansion_count < left_search_limit:
+        a *= 1.6
+        print(f"Left expansion {expansion_count}: a={a}, checking for sign change")
+        if a <= -1.0:  # Prevent going beyond valid range
+            a = -1.0 + 1e-10
+            try:
+                fa = func(a)
+                print(f"At a={a}, fa={fa}")
+                if fa < 0:
+                    # Found sign change
+                    print("Found sign change on left side!")
+                    return scipy.optimize.brentq(func, a, original_a)
+            except Exception as e:
+                print(f"Function evaluation failed: {e}")
+                break
+            break
+        
+        try:
+            fa = func(a)
+            print(f"At a={a}, fa={fa}")
+            if fa < 0:
+                # Found sign change
+                print("Found sign change on left side!")
+                return scipy.optimize.brentq(func, a, original_a)
+        except Exception as e:
+            print(f"Function evaluation failed: {e}")
+            break
+            
+        expansion_count += 1
+
+    print("Expanding search range more broadly...")
+    # Expand search range more broadly to find any sign change
+    a, b = original_a, original_b = -1.5, 1.5
+    fa, fb = func(a), func(b)
+    max_expansions = 20
+    expansion_count = 0
+    
+    while fa * fb >= 0 and expansion_count < max_expansions:
+        # Expand in the direction where |f| is larger
+        if abs(fa) > abs(fb):
+            # Expand left side
+            a *= 1.6
+            print(f"Expanding left: a={a}")
+            if a <= -1.0:  # Prevent going beyond valid range
+                a = -1.0 + 1e-10
+            try:
+                fa = func(a)
+                print(f"New fa={fa}")
+            except Exception as e:
+                print(f"Function eval failed: {e}")
+                fa = float('inf') if a < -1.0 else float('-inf')
+        else:
+            # Expand right side
+            b *= 1.6
+            print(f"Expanding right: b={b}")
+            try:
+                fb = func(b)
+                print(f"New fb={fb}")
+            except Exception as e:
+                print(f"Function eval failed: {e}")
+                fb = 0.0
+        
+        expansion_count += 1
+        print(f"Expansion {expansion_count}: a={a}, b={b}, fa={fa}, fb={fb}")
+        
+        # Check for sign change
+        if fa * fb < 0:
+            print("Found final sign change!")
+            return scipy.optimize.brentq(func, a, b)
+    
+    print("No sign change found, trying final minimization...")
+    # Last resort: return the rate that minimizes |NPV|
+    try:
+        result = scipy.optimize.minimize_scalar(lambda r: abs(func(r)), bounds=(0, 1000), method='bounded')
+        print(f"Final minimization: success={result.success}, x={result.x}")
+        if result.success:
+            return result.x
+        else:
+            return None
+    except Exception as e:
+        print(f"Final minimization failed: {e}")
+        return None
+
+def main():
+    print("Debugging the fix approach...")
+    
+    values = [5046.0, 5037.299999999999, 4995.25, 5795.5, -1085.6, 4998.0, 4557.8, 4815.0, 4928.0, -2197.05, 5424.0, -2565.0, -2872.8, 10085.0, 9500.0, 9976.8, 14880.000000000002, -6094.7, 19522.359999999997, 18035.0, 10477.44]
+    dates_str = [
+        '2015-08-03',
+        '2015-10-20',
+        '2016-01-11',
+        '2016-04-06',
+        '2016-04-26',
+        '2016-07-19',
+        '2016-10-11',
+        '2017-01-11',
+        '2017-04-11',
+        '2017-04-25',
+        '2017-10-12',
+        '2018-04-24',
+        '2019-04-23',
+        '2020-02-25',
+        '2020-03-03',
+        '2020-03-09',
+        '2020-04-06',
+        '2020-04-23',
+        '2020-06-05',
+        '2020-08-05',
+        '2020-08-19'
+    ]
+    
+    dates = [date.fromisoformat(d) for d in dates_str]
+    valuesPerDate = dict(zip(dates, values))
+    
+    result = debug_find_xirr_with_adaptive_bounds(valuesPerDate)
+    print(f"\nFinal result: {result}")
+
+if __name__ == "__main__":
+    main()

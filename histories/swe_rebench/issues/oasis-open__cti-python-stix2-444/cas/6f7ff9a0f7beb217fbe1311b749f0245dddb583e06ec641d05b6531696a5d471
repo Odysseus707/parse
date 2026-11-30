@@ -1,0 +1,157 @@
+edit r9/stix2/versioning.py
+- """STIX2 core versioning methods."""
+
+import copy
+import datetime as dt
+import itertools
+import uuid
+
+import six
+from six.moves.collections_abc import Mapping
+
+import stix2.base
+from stix2.utils import get_timestamp, parse_into_datetime
+import stix2.v20
+
+from .exceptions import (
+    InvalidValueError, RevokeError, UnmodifiablePropertyError,
+)
+
+# STIX object properties that cannot be modified
+STIX_UNMOD_PROPERTIES = ['created', 'created_by_ref', 'id', 'type']
+_VERSIONING_PROPERTIES = {"created", "modified", "revoked"}
++ """STIX2 core versioning methods."""
+
+import copy
+import datetime as dt
+import itertools
+import uuid
+
+import six
+from six.moves.collections_abc import Mapping
+
+import stix2.base
+from stix2.utils import get_timestamp, parse_into_datetime
+import stix2.v20
+
+from .exceptions import (
+    InvalidValueError, RevokeError, UnmodifiablePropertyError,
+)
+
+# STIX object properties that cannot be modified
+STIX_UNMOD_PROPERTIES = ['created', 'created_by_ref', 'id', 'type']
+_VERSIONING_PROPERTIES = {"created", "modified", "revoked"}
+
+
+def get_version_string(stix_object):
+    """
+    Get a version string for a STIX object. For objects with version fields,
+    this returns the 'modified' timestamp if present, otherwise the 'created'
+    timestamp. For objects without version fields, returns None.
+
+    Args:
+        stix_object: A STIX object (dict or _STIXBase instance)
+
+    Returns:
+        str or None: The version timestamp string, or None if no version fields
+    """
+    if 'modified' in stix_object:
+        return stix_object['modified']
+    elif 'created' in stix_object:
+        return stix_object['created']
+    else:
+        return None
+
+
+def has_version(stix_object):
+    """
+    Check if a STIX object has version fields.
+
+    Args:
+        stix_object: A STIX object (dict or _STIXBase instance)
+
+    Returns:
+        bool: True if the object has version fields, False otherwise
+    """
+    return 'modified' in stix_object or 'created' in stix_object
+
+
+def sort_objects_by_version(stix_objects, reverse=False):
+    """
+    Sort a list of STIX objects by their version timestamps.
+    Objects without version fields are placed at the beginning/end
+    depending on sort order.
+
+    Args:
+        stix_objects (list): List of STIX objects
+        reverse (bool): If True, sort in descending order
+
+    Returns:
+        list: Sorted list of STIX objects
+    """
+    def sort_key(obj):
+        version_str = get_version_string(obj)
+        if version_str is not None:
+            # For versioned objects, parse the timestamp for proper sorting
+            try:
+                from stix2.utils import parse_into_datetime
+                return parse_into_datetime(version_str)
+            except (ValueError, TypeError):
+                # If parsing fails, use string comparison as fallback
+                return version_str
+        else:
+            # For unversioned objects, use a sentinel that sorts appropriately
+            # Unversioned objects come first in ascending order, last in descending
+            return dt.datetime.min if not reverse else dt.datetime.max
+    
+    return sorted(stix_objects, key=sort_key, reverse=reverse)
+
+
+def deduplicate_and_sort(stix_objects):
+    """
+    Deduplicate a list of STIX objects and sort by version.
+    Handles both versioned and unversioned objects appropriately.
+
+    For versioned objects: deduplicates based on (id, version_timestamp)
+    For unversioned objects: deduplicates based on complete object identity
+
+    Args:
+        stix_objects (list): List of STIX objects
+
+    Returns:
+        list: Deduplicated and sorted list of STIX objects
+    """
+    from collections import OrderedDict
+    
+    # Separate versioned and unversioned objects
+    versioned_objects = []
+    unversioned_objects = []
+    
+    for obj in stix_objects:
+        if has_version(obj):
+            versioned_objects.append(obj)
+        else:
+            unversioned_objects.append(obj)
+    
+    # Deduplicate versioned objects
+    versioned_unique = OrderedDict()
+    for obj in versioned_objects:
+        version_str = get_version_string(obj)
+        if version_str is not None:
+            key = (obj['id'], version_str)
+        else:
+            # Fallback - should not happen if has_version is correct
+            key = (obj['id'], id(obj))
+        versioned_unique[key] = obj
+    
+    # Deduplicate unversioned objects (based on object identity)
+    unversioned_unique = OrderedDict()
+    for obj in unversioned_objects:
+        # For unversioned objects, use the whole object as key for deduplication
+        # Since they don't have version info, identical objects should be treated as duplicates
+        key = (obj['id'], str(sorted(obj.items())))  # Simple hash of object content
+        unversioned_unique[key] = obj
+    
+    # Combine and sort
+    all_unique = list(versioned_unique.values()) + list(unversioned_unique.values())
+    return sort_objects_by_version(all_unique, reverse=True)  # Most recent first

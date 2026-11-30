@@ -44,6 +44,7 @@ class Node:
     produced_by: str | None = None  # call_id
     restored_from: int | None = None
     parents: list[str] = field(default_factory=list)  # derived from
+    preexisting: bool = False  # the file was there before tracking began (not made in session)
 
     @property
     def is_binary(self) -> bool:
@@ -86,10 +87,12 @@ def _content(cas: Path, sha: str, path: str, command: str) -> str:
     return f"[binary file {Path(path).name}, made by: {command or 'unknown'}]"
 
 
-def load(events_path: Path) -> History:
+def load(events_path: Path, keep=lambda event: True) -> History:
+    """``keep`` drops events before the graph is built (e.g. to see only what CLIO records)."""
     events_path = Path(events_path)
     cas = events_path.parent / "cas"
     events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    events = [e for e in events if keep(e)]
 
     # Transforms first: a version's reason and command come from the call that made it.
     calls: dict[str, dict[str, Any]] = {}
@@ -113,6 +116,7 @@ def load(events_path: Path) -> History:
                 reason=call.get("annotation", ""), command=command,
                 produced_by=call.get("call_id"),
                 restored_from=p.get("restored_from_version"),
+                preexisting=p["producer"].get("note") == "recorded_after_the_fact",
             )
             chains.setdefault(p["path"], []).append(nid)
         elif kind == "artifact.deleted":

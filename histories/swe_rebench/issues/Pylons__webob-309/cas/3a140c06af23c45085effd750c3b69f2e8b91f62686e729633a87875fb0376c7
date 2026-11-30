@@ -1,0 +1,152 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the multipart field names None issue by forcing the decode path.
+"""
+
+from webob.request import Request
+from webob.compat import PY2
+from io import BytesIO
+
+
+def test_multipart_none_field_name_forced_decode():
+    """Reproduce the issue by manually triggering the problematic decode path."""
+    
+    # Create a multipart body with a field that has no name
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create environ dict simulating a WSGI request
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+        'wsgi.input': BytesIO(body)
+    }
+    
+    # Create request
+    req = Request(environ)
+    print("Created request successfully")
+    
+    # Import cgi to create the FieldStorage manually
+    import cgi
+    
+    # Parse the FieldStorage to see what we get
+    fs = cgi.FieldStorage(BytesIO(body), environ=environ)
+    print(f"Number of fields: {len(fs.list or [])}")
+    for field in fs.list or []:
+        print(f"field.name = {repr(field.name)}, field.value = {repr(field.value)}")
+    
+    # Now try to manually call transcode_fs to see the issue
+    from webob.request import Transcoder
+    t = Transcoder('latin1')
+    
+    # Force the PY2-like decode behavior to reproduce the error
+    def decode_forcing_error(b):
+        """Force the error by always trying to decode"""
+        if b is None:
+            return b.decode('latin1', 'strict')  # This will fail
+        return b.decode('latin1', 'strict')
+    
+    # Monkey patch the decode function to simulate the error condition
+    original_transcode_fs = t.transcode_fs
+    
+    def patched_transcode_fs(fs, content_type):
+        # Override the decode function to force the error
+        def decode(b):
+            if b is None:
+                raise AttributeError("'NoneType' object has no attribute 'decode'")
+            return b.decode('latin1', 'strict')
+            
+        data = []
+        for field in fs.list or ():
+            field.name = decode(field.name)  # This should fail
+            if field.filename:
+                field.filename = decode(field.filename)
+                data.append((field.name, field))
+            else:
+                data.append((field.name, decode(field.value)))
+
+        from webob.request import _encode_multipart
+        import io
+        content_type, fout = _encode_multipart(
+            data,
+            content_type,
+            fout=io.BytesIO()
+        )
+        return fout
+    
+    t.transcode_fs = patched_transcode_fs
+    
+    try:
+        # This should trigger the AttributeError
+        fout = t.transcode_fs(fs, req._content_type_raw)
+        print("Transcoding successful - issue may be fixed!")
+        return True
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"Successfully reproduced the issue: {e}")
+            return False
+        else:
+            print(f"Different AttributeError occurred: {e}")
+            raise
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        raise
+
+
+def test_actual_decode_path():
+    """Test the actual decode path in Request.decode()"""
+    
+    # Create a multipart body with a field that has no name
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create environ dict simulating a WSGI request
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+        'wsgi.input': BytesIO(body)
+    }
+    
+    # Create request
+    req = Request(environ)
+    print("Testing actual decode path...")
+    
+    try:
+        # Try to decode - this should hit the assertion error first in our case
+        req_decoded = req.decode('latin1')
+        print("Decoding successful!")
+        return True
+    except AssertionError as e:
+        if "Value associated with no name" in str(e):
+            print(f"Hit the assertion error first: {e}")
+            # This is a different issue - the assertion prevents None field names
+            return "assertion_error"
+        else:
+            raise
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"Successfully reproduced the original issue: {e}")
+            return False
+        else:
+            print(f"Different AttributeError: {e}")
+            raise
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    print("=== Testing forced decode error ===")
+    test_multipart_none_field_name_forced_decode()
+    
+    print("\n=== Testing actual decode path ===")  
+    result = test_actual_decode_path()
+    print(f"Result: {result}")

@@ -1,0 +1,140 @@
+edit r1/src/xirr/math.py
+- def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        result = scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), -0.999999999999999, 1e20)
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
++ def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        # Dynamic bracketing for brentq to handle cases where fixed bounds don't work
+        try:
+            result = scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), -0.999999999999999, 1e20)
+        except ValueError:  # f(a) and f(b) must have different signs
+            # Try to find a proper bracketing interval
+            result = _find_xirr_with_dynamic_bracketing(valuesPerDate)
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
+
+
+def _find_xirr_with_dynamic_bracketing(valuesPerDate):
+    """Find XIRR by dynamically expanding the search interval until a bracket is found."""
+    # Start with reasonable bounds
+    left_bound = -0.999999999999999
+    right_bound = 1e20
+    
+    # Check if the initial bounds work
+    try:
+        fl = xnpv(valuesPerDate, left_bound)
+        fr = xnpv(valuesPerDate, right_bound)
+        if fl * fr < 0:  # Different signs
+            return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), left_bound, right_bound)
+    except (OverflowError, ZeroDivisionError):
+        pass
+    
+    # Expand search interval to find a bracket
+    # Try expanding to the left first (more common issue)
+    expansion_factor = 2.0
+    max_expansions = 50  # Prevent infinite loops
+    
+    # Expand left side
+    current_left = left_bound
+    for i in range(max_expansions):
+        try:
+            current_left *= expansion_factor
+            fl = xnpv(valuesPerDate, current_left)
+            fr = xnpv(valuesPerDate, right_bound)
+            if fl * fr < 0:  # Found bracket
+                return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), current_left, right_bound)
+        except (OverflowError, ZeroDivisionError):
+            break
+    
+    # Expand right side
+    current_right = 1.0  # Start from a more reasonable right bound
+    for i in range(max_expansions):
+        try:
+            current_right *= expansion_factor
+            fl = xnpv(valuesPerDate, left_bound)
+            fr = xnpv(valuesPerDate, current_right)
+            if fl * fr < 0:  # Found bracket
+                return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), left_bound, current_right)
+        except (OverflowError, ZeroDivisionError):
+            break
+    
+    # Try symmetric expansion around zero
+    for i in range(max_expansions):
+        try:
+            test_left = -expansion_factor ** i
+            test_right = expansion_factor ** i
+            fl = xnpv(valuesPerDate, test_left)
+            fr = xnpv(valuesPerDate, test_right)
+            if fl * fr < 0:  # Found bracket
+                return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), test_left, test_right)
+        except (OverflowError, ZeroDivisionError):
+            continue
+    
+    # If we still can't find a bracket, try some specific points that often work
+    test_points = [-1000, -100, -10, -2, -0.5, 0, 0.5, 2, 10, 100, 1000]
+    f_values = []
+    
+    for point in test_points:
+        try:
+            f_val = xnpv(valuesPerDate, point)
+            f_values.append((point, f_val))
+        except (OverflowError, ZeroDivisionError):
+            f_values.append((point, None))
+    
+    # Look for sign changes in the computed values
+    for i in range(len(f_values) - 1):
+        point1, f1 = f_values[i]
+        point2, f2 = f_values[i + 1]
+        
+        if f1 is not None and f2 is not None and f1 * f2 < 0:
+            try:
+                return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), point1, point2)
+            except (ValueError, OverflowError):
+                continue
+    
+    # If all else fails, return None
+    return None

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test to verify the fix for CmaEsSampler floating-point precision issue.
+"""
+
+import optuna
+import numpy as np
+
+
+def test_bounds_tolerance():
+    """Test that the fix allows small precision errors but rejects large violations."""
+    
+    print("=== Testing Bounds Tolerance ===")
+    
+    # Test FloatDistribution
+    float_dist = optuna.distributions.FloatDistribution(low=1e-5, high=0.001)
+    
+    # Values that should now be accepted (small precision errors)
+    small_errors = [
+        1e-5 - 1e-12,  # Slightly below lower bound
+        0.001 + 1e-12,  # Slightly above upper bound
+        1e-5 - 1e-11,  # Still within tolerance
+        0.001 + 9e-11,  # Still within tolerance
+    ]
+    
+    print(f"FloatDistribution({float_dist.low}, {float_dist.high}):")
+    for val in small_errors:
+        internal_val = float_dist.to_internal_repr(val)
+        result = float_dist._contains(internal_val)
+        diff_low = val - float_dist.low if val < float_dist.low else 0
+        diff_high = val - float_dist.high if val > float_dist.high else 0
+        print(f"  Value {val:.2e}: contains={result}, diff_low={diff_low:.2e}, diff_high={diff_high:.2e}")
+        
+    # Values that should still be rejected (large violations)
+    large_violations = [
+        1e-5 - 1e-8,  # Significantly below lower bound
+        0.001 + 1e-8,  # Significantly above upper bound
+    ]
+    
+    print("Large violations (should be rejected):")
+    for val in large_violations:
+        internal_val = float_dist.to_internal_repr(val)
+        result = float_dist._contains(internal_val)
+        print(f"  Value {val:.2e}: contains={result}")
+    
+    # Test IntDistribution
+    int_dist = optuna.distributions.IntDistribution(low=3, high=6, step=1)
+    
+    print(f"\nIntDistribution({int_dist.low}, {int_dist.high}, step={int_dist.step}):")
+    
+    # Small precision errors for integer distribution
+    int_small_errors = [
+        3.0 - 1e-12,  # Slightly below lower bound
+        6.0 + 1e-12,  # Slightly above upper bound
+    ]
+    
+    for val in int_small_errors:
+        internal_val = int_dist.to_internal_repr(val)
+        result = int_dist._contains(internal_val)
+        print(f"  Value {val:.2e}: contains={result}")
+        
+    # Large violations for integer distribution
+    int_large_violations = [
+        2.0,  # Below bounds
+        7.0,  # Above bounds
+        3.5,  # Non-integer value
+    ]
+    
+    print("Large violations (should be rejected):")
+    for val in int_large_violations:
+        internal_val = int_dist.to_internal_repr(val)
+        result = int_dist._contains(internal_val)
+        print(f"  Value {val}: contains={result}")
+
+
+def test_log_distributions():
+    """Test log distributions with precision errors."""
+    
+    print("\n=== Testing Log Distributions ===")
+    
+    log_dist = optuna.distributions.FloatDistribution(low=1e-5, high=0.001, log=True)
+    
+    print(f"LogDistribution({log_dist.low}, {log_dist.high}):")
+    
+    # Test precision errors in log space
+    log_small_errors = [
+        1e-5 * (1 - 1e-10),  # Slightly below lower bound
+        0.001 * (1 + 1e-10),  # Slightly above upper bound
+    ]
+    
+    for val in log_small_errors:
+        internal_val = log_dist.to_internal_repr(val)
+        result = log_dist._contains(internal_val)
+        print(f"  Value {val:.2e}: contains={result}")
+
+
+def test_discrete_distributions():
+    """Test discrete distributions with step sizes."""
+    
+    print("\n=== Testing Discrete Distributions ===")
+    
+    disc_dist = optuna.distributions.FloatDistribution(low=0.0, high=1.0, step=0.1)
+    
+    print(f"DiscreteDistribution({disc_dist.low}, {disc_dist.high}, step={disc_dist.step}):")
+    
+    # Valid discrete values
+    valid_values = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    print("Valid discrete values:")
+    for val in valid_values[:5]:  # Show first few
+        internal_val = disc_dist.to_internal_repr(val)
+        result = disc_dist._contains(internal_val)
+        print(f"  Value {val}: contains={result}")
+    
+    # Small precision errors around valid discrete values
+    print("Small precision errors around discrete values:")
+    small_errors_disc = [
+        0.1 - 1e-12,
+        0.5 + 1e-12,
+        1.0 + 1e-12,
+    ]
+    
+    for val in small_errors_disc:
+        internal_val = disc_dist.to_internal_repr(val)
+        result = disc_dist._contains(internal_val)
+        print(f"  Value {val:.2e}: contains={result}")
+
+
+def test_integration_with_cmaes():
+    """Test that the fix works in integration with CmaEsSampler."""
+    
+    print("\n=== Integration Test with CmaEsSampler ===")
+    
+    def objective(trial):
+        x = trial.suggest_float("x", 1e-5, 0.001, log=True)
+        y = trial.suggest_int("y", 3, 6)
+        return (x - 0.0001)**2 + (y - 4.5)**2
+    
+    # Test that optimization runs without excessive warnings
+    study = optuna.create_study(sampler=optuna.samplers.CmaEsSampler(seed=42))
+    
+    # Suppress warnings for cleaner output
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        study.optimize(objective, n_trials=20)
+    
+    print(f"Optimization completed with {len(study.trials)} trials")
+    print(f"Best value: {study.best_value:.6f}")
+    print(f"Best params: x={study.best_params['x']:.6e}, y={study.best_params['y']}")
+
+
+if __name__ == "__main__":
+    test_bounds_tolerance()
+    test_log_distributions()
+    test_discrete_distributions()
+    test_integration_with_cmaes()
+    print("\n=== All tests completed ===")

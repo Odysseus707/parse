@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""
+Test the fix for nesting directories optimization using proper hex keys.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+from tests import key  # Import the key generation function from tests
+
+
+def test_fixed_behavior():
+    """Test that the fix works correctly with proper hex keys"""
+    
+    print("=== Testing Fixed Behavior with Hex Keys ===")
+    
+    levels_config = {"data/": [1]}  # 1 level = 256 directories
+    
+    # Test with precreate_dirs=False (should work now with our fix)
+    print("\n--- Testing precreate_dirs=False with fix ---")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store")
+        backend.precreate_dirs = False  # Don't pre-create directories
+        
+        store = Store(backend=backend, levels=levels_config)
+        store.create()
+        
+        with store:
+            # This should work now - first attempt fails, then creates directory and retries
+            start_time = time.time()
+            store.store(f"data/{key(1)}", b"test data 1")
+            store.store(f"data/{key(2)}", b"test data 2")
+            store.store(f"data/{key(3)}", b"test data 3")
+            store_time = time.time() - start_time
+            
+            print(f"Storing 3 items time: {store_time:.6f} seconds")
+            print("SUCCESS: Data stored successfully with fallback mechanism")
+            
+            # Verify data can be loaded
+            data1 = store.load(f"data/{key(1)}")
+            print(f"Loaded data: {data1}")
+            assert data1 == b"test data 1"
+
+
+def test_performance_comparison():
+    """Compare performance of different approaches with proper keys"""
+    
+    print("\n=== Performance Comparison with Hex Keys ===")
+    
+    levels_config = {"perf/": [1]}  # 1 level for reasonable test
+    
+    # Test 1: precreate_dirs=True (current behavior)
+    print("\n--- precreate_dirs=True ---")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store1")
+        backend.precreate_dirs = True
+        
+        store = Store(backend=backend, levels=levels_config)
+        
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        print(f"Creation time: {create_time:.4f} seconds")
+        
+        with store:
+            start_time = time.time()
+            for i in range(5):
+                store.store(f"perf/{key(i)}", f"value{i}".encode())
+            op_time = time.time() - start_time
+            print(f"5 operations time: {op_time:.6f} seconds")
+        
+        store.destroy()
+
+    # Test 2: precreate_dirs=False with our fix
+    print("\n--- precreate_dirs=False with fix ---")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store2")
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels=levels_config)
+        
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        print(f"Creation time: {create_time:.6f} seconds")
+        
+        with store:
+            start_time = time.time()
+            for i in range(5):
+                store.store(f"perf/{key(i)}", f"value{i}".encode())
+            op_time = time.time() - start_time
+            print(f"5 operations time: {op_time:.6f} seconds")
+        
+        store.destroy()
+
+
+def test_edge_cases():
+    """Test edge cases"""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    levels_config = {"edge/": [1]}
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "store")
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels=levels_config)
+        store.create()
+        
+        with store:
+            # Test storing same key multiple times (directories already exist)
+            test_key = key(100)
+            store.store(f"edge/{test_key}", b"first")
+            store.store(f"edge/{test_key}", b"second")  # Overwrite
+            data = store.load(f"edge/{test_key}")
+            assert data == b"second"
+            print("SUCCESS: Overwriting existing keys works")
+            
+            # Test move operation
+            store.move(f"edge/{test_key}", f"edge/{key(200)}")
+            data = store.load(f"edge/{key(200)}")
+            assert data == b"second"
+            print("SUCCESS: Move operation works")
+
+
+if __name__ == "__main__":
+    test_fixed_behavior()
+    test_performance_comparison()
+    test_edge_cases()
+    print("\n=== All Tests Passed! ===")

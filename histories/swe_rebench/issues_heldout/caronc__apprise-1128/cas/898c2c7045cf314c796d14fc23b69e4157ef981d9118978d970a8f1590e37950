@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for Matrix v3 transaction ID fix.
+
+Tests various scenarios to ensure the fix works correctly.
+"""
+
+import sys
+from unittest import mock
+from json import dumps
+import requests
+from apprise.plugins.matrix import NotifyMatrix, MatrixVersion
+
+def test_transaction_id_uniqueness():
+    """Test that transaction IDs are unique across multiple messages"""
+    
+    print("=== Testing Transaction ID Uniqueness ===")
+    
+    # Mock response objects
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#abc123:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+    }
+    
+    request = mock.Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests to see transaction IDs"""
+        called_urls.append(url)
+        print(f"PUT request to: {url}")
+        return request
+        
+    def track_post(url, *args, **kwargs):
+        """Track POST requests"""
+        print(f"POST request to: {url}")
+        return request
+    
+    # Apply mocks
+    with mock.patch('requests.put', side_effect=track_put) as mock_put, \
+         mock.patch('requests.post', side_effect=track_post) as mock_post, \
+         mock.patch('requests.get', return_value=request) as mock_get:
+        
+        # Create Matrix notification instance (v3 by default)
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='!abc123:localhost',
+            version=MatrixVersion.V3
+        )
+        
+        # Send 5 messages
+        for i in range(1, 6):
+            print(f"\nSending message {i}...")
+            result = obj.send(body=f"Message {i}")
+            print(f"Message {i} result: {result}")
+            
+        # Analyze the URLs called
+        txn_ids = []
+        for url in called_urls:
+            if '/send/m.room.message/' in url:
+                # Extract transaction ID from URL
+                txn_id = url.split('/send/m.room.message/')[-1]
+                txn_ids.append(int(txn_id))  # Convert to int for sorting
+                
+        print(f"\nAll transaction IDs used: {sorted(txn_ids)}")
+        
+        # Check if all transaction IDs are unique and sequential
+        expected_ids = list(range(1, 6))
+        if txn_ids == expected_ids:
+            print("✅ PASS: Transaction IDs are unique and sequential")
+            return True
+        else:
+            print(f"❌ FAIL: Expected {expected_ids}, got {txn_ids}")
+            return False
+
+def test_multiple_rooms():
+    """Test that transaction IDs work correctly with multiple rooms"""
+    
+    print("\n=== Testing Multiple Rooms ===")
+    
+    # Mock response objects
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#abc123:localhost',
+        'joined_rooms': ['!abc123:localhost', '!def456:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+    }
+    
+    request = mock.Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests to see transaction IDs"""
+        called_urls.append(url)
+        print(f"PUT request to: {url}")
+        return request
+        
+    def track_post(url, *args, **kwargs):
+        """Track POST requests"""
+        print(f"POST request to: {url}")
+        return request
+    
+    # Apply mocks
+    with mock.patch('requests.put', side_effect=track_put) as mock_put, \
+         mock.patch('requests.post', side_effect=track_post) as mock_post, \
+         mock.patch('requests.get', return_value=request) as mock_get:
+        
+        # Create Matrix notification instance with multiple rooms
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets=['!abc123:localhost', '!def456:localhost'],
+            version=MatrixVersion.V3
+        )
+        
+        # Send 2 messages
+        for i in range(1, 3):
+            print(f"\nSending message {i} to multiple rooms...")
+            result = obj.send(body=f"Message {i}")
+            print(f"Message {i} result: {result}")
+            
+        # Analyze the URLs called
+        txn_ids = []
+        room_info = []
+        for url in called_urls:
+            if '/send/m.room.message/' in url:
+                # Extract room ID and transaction ID from URL
+                parts = url.split('/_matrix/client/v3/rooms/')
+                if len(parts) > 1:
+                    room_and_txn = parts[1]
+                    room_id = room_and_txn.split('/send/m.room.message/')[0]
+                    txn_id = room_and_txn.split('/send/m.room.message/')[1]
+                    txn_ids.append(int(txn_id))
+                    room_info.append((room_id, int(txn_id)))
+                    print(f"Room: {room_id}, Transaction ID: {txn_id}")
+                
+        print(f"\nAll transaction IDs used: {sorted(txn_ids)}")
+        
+        # Should have 4 total messages (2 messages × 2 rooms) with unique IDs 1-4
+        expected_count = 4
+        if len(txn_ids) == expected_count and sorted(txn_ids) == list(range(1, 5)):
+            print("✅ PASS: Multiple rooms handled correctly with unique transaction IDs")
+            return True
+        else:
+            print(f"❌ FAIL: Expected {expected_count} unique IDs 1-4, got {txn_ids}")
+            return False
+
+def test_v2_unchanged():
+    """Test that Matrix v2 is unchanged (no transaction IDs)"""
+    
+    print("\n=== Testing Matrix v2 Unchanged ===")
+    
+    # Mock response objects
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#abc123:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+    }
+    
+    request = mock.Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    # Track the URLs that are called
+    called_paths = []
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests"""
+        # Extract path from URL
+        path = url.replace('http://localhost', '')
+        called_paths.append(path)
+        print(f"POST request to: {url}")
+        return request
+    
+    # Apply mocks
+    with mock.patch('requests.post', side_effect=track_post) as mock_post, \
+         mock.patch('requests.get', return_value=request) as mock_get:
+        
+        # Create Matrix notification instance (v2)
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='!abc123:localhost',
+            version=MatrixVersion.V2
+        )
+        
+        print(f"\nSending message using Matrix v2...")
+        result = obj.send(body="Test message")
+        print(f"Message result: {result}")
+            
+        # Check that no transaction IDs are in the paths
+        v2_paths = [path for path in called_paths if '/send/m.room.message' in path]
+        has_txn_ids = any('/send/m.room.message/' in path and path.count('/') > 4 for path in v2_paths)
+        
+        if not has_txn_ids:
+            print("✅ PASS: Matrix v2 paths do not contain transaction IDs")
+            return True
+        else:
+            print(f"❌ FAIL: Matrix v2 paths incorrectly contain transaction IDs: {v2_paths}")
+            return False
+
+def run_all_tests():
+    """Run all tests"""
+    results = []
+    
+    results.append(test_transaction_id_uniqueness())
+    results.append(test_multiple_rooms())
+    results.append(test_v2_unchanged())
+    
+    print(f"\n=== SUMMARY ===")
+    passed = sum(results)
+    total = len(results)
+    print(f"Tests passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 ALL TESTS PASSED!")
+        return True
+    else:
+        print("💥 SOME TESTS FAILED!")
+        return False
+
+if __name__ == '__main__':
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

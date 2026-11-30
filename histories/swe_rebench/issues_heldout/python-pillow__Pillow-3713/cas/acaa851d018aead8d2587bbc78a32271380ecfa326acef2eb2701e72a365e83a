@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+
+"""
+Test script to reproduce the TIFF seeking bug.
+Based on the issue description, seeking to frames 0, 1, 0, 2 should end on frame 2,
+but actually ends on frame 1 due to incorrect caching in _seek().
+"""
+
+from PIL import Image
+import tempfile
+import os
+
+def create_test_tiff(filename):
+    """Create a 3-frame TIFF with each frame having distinct pixel values matching frame number."""
+    
+    # Create three images with different colors/values
+    frames = []
+    
+    # Frame 0: Red image (value 0)
+    img0 = Image.new('L', (10, 10), 0)
+    frames.append(img0)
+    
+    # Frame 1: Green image (value 1) 
+    img1 = Image.new('L', (10, 10), 1)
+    frames.append(img1)
+    
+    # Frame 2: Blue image (value 2)
+    img2 = Image.new('L', (10, 10), 2)
+    frames.append(img2)
+    
+    # Save as multipage TIFF
+    frames[0].save(filename, save_all=True, append_images=frames[1:])
+    print(f"Created test TIFF with 3 frames: {filename}")
+
+def test_seek_pattern(filename):
+    """Test the problematic seek pattern: 0 -> 1 -> 0 -> 2"""
+    print("\nTesting seek pattern: 0 -> 1 -> 0 -> 2")
+    
+    im = Image.open(filename)
+    
+    # Test frame 0
+    im.seek(0)
+    pixel_value_0 = im.getpixel((0, 0))
+    print(f"Frame 0 pixel value: {pixel_value_0}")
+    assert pixel_value_0 == 0, f"Expected 0, got {pixel_value_0}"
+    
+    # Test frame 1  
+    im.seek(1)
+    pixel_value_1 = im.getpixel((0, 0))
+    print(f"Frame 1 pixel value: {pixel_value_1}")
+    assert pixel_value_1 == 1, f"Expected 1, got {pixel_value_1}"
+    
+    # Test frame 0 again (backward seek)
+    im.seek(0)
+    pixel_value_0_again = im.getpixel((0, 0))
+    print(f"Frame 0 pixel value (again): {pixel_value_0_again}")
+    assert pixel_value_0_again == 0, f"Expected 0, got {pixel_value_0_again}"
+    
+    # Test frame 2 (this should expose the bug)
+    im.seek(2)
+    pixel_value_2 = im.getpixel((0, 0))
+    print(f"Frame 2 pixel value: {pixel_value_2}")
+    
+    if pixel_value_2 == 2:
+        print("SUCCESS: Correctly ended on frame 2")
+        return True
+    else:
+        print(f"BUG: Ended on frame with value {pixel_value_2}, expected 2")
+        return False
+
+def debug_seek_positions(filename):
+    """Debug version that shows internal state"""
+    print("\n=== Debug version showing internal state ===")
+    
+    im = Image.open(filename)
+    print(f"Initial state:")
+    print(f"  Current frame: {im.tell()}")
+    print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+    print(f"  __frame: {getattr(im, '_TiffImageFile__frame', 'N/A')}")
+    
+    # Seek to frame 0 (already there)
+    print(f"\nSeeking to frame 0...")
+    im.seek(0)
+    print(f"  Current frame: {im.tell()}")
+    print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+    print(f"  Pixel value: {im.getpixel((0, 0))}")
+    
+    # Seek to frame 1
+    print(f"\nSeeking to frame 1...")
+    im.seek(1)
+    print(f"  Current frame: {im.tell()}")
+    print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+    print(f"  Pixel value: {im.getpixel((0, 0))}")
+    
+    # Seek to frame 0 (backward)
+    print(f"\nSeeking to frame 0 (backward)...")
+    im.seek(0)
+    print(f"  Current frame: {im.tell()}")
+    print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+    print(f"  Pixel value: {im.getpixel((0, 0))}")
+    
+    # Seek to frame 2
+    print(f"\nSeeking to frame 2...")
+    im.seek(2)
+    print(f"  Current frame: {im.tell()}")
+    print(f"  _frame_pos: {getattr(im, '_frame_pos', 'N/A')}")
+    print(f"  Pixel value: {im.getpixel((0, 0))}")
+
+def main():
+    # Create temporary test file
+    with tempfile.NamedTemporaryFile(suffix='.tiff', delete=False) as tmp:
+        filename = tmp.name
+    
+    try:
+        create_test_tiff(filename)
+        success = test_seek_pattern(filename)
+        
+        if not success:
+            print("\nReproducing bug - now showing debug info:")
+            debug_seek_positions(filename)
+            
+        return success
+        
+    finally:
+        # Clean up
+        if os.path.exists(filename):
+            os.unlink(filename)
+
+if __name__ == '__main__':
+    success = main()
+    exit(0 if success else 1)

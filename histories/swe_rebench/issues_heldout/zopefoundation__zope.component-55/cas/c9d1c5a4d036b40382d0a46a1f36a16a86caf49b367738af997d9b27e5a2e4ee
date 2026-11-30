@@ -1,0 +1,185 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the issue where utilities registered in ZCML with a factory
+do not respect the permission attribute.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.configuration.config import ConfigurationContext
+from zope.component.globalregistry import BaseGlobalComponents
+from zope.component import getGlobalSiteManager
+
+# Mock configuration context
+class MockConfigurationContext(ConfigurationContext):
+    def __init__(self):
+        super(MockConfigurationContext, self).__init__(BaseGlobalComponents())
+        self.actions = []
+    
+    def action(self, discriminator, callable, args=(), kw=None):
+        self.actions.append({
+            'discriminator': discriminator,
+            'callable': callable,
+            'args': args,
+            'kw': kw or {}
+        })
+
+def test_utility_with_factory_and_permission():
+    """Test that utility registration with factory respects permission"""
+    print("Testing utility registration with factory and permission...")
+    
+    # Define interfaces and factory
+    class ITestUtility(Interface):
+        """Test utility interface"""
+        def do_something():
+            """Do something"""
+    
+    @implementer(ITestUtility)
+    class TestUtilityFactory(object):
+        def __init__(self):
+            self.value = "test"
+        
+        def do_something(self):
+            return self.value
+    
+    # Create mock configuration context
+    context = MockConfigurationContext()
+    
+    # Register utility with factory and permission
+    utility(context, factory=TestUtilityFactory, provides=ITestUtility, permission='test.permission')
+    
+    # Check the actions
+    print(f"Number of actions: {len(context.actions)}")
+    
+    # Get the registerUtility action
+    register_action = None
+    for action in context.actions:
+        if action['args'] and len(action['args']) > 0 and action['args'][0] == 'registerUtility':
+            register_action = action
+            break
+    
+    if register_action:
+        print(f"Register utility action found:")
+        print(f"  Args: {register_action['args']}")
+        print(f"  KW: {register_action['kw']}")
+        
+        # Check if component is proxied or if factory is protected
+        component_arg = register_action['args'][1]  # The component argument
+        factory_kw = register_action['kw'].get('factory')  # The factory keyword arg
+        
+        print(f"  Component argument: {component_arg}")
+        print(f"  Factory keyword argument: {factory_kw}")
+        
+        # The issue: when factory is provided, component should be None and factory should be protected
+        # But currently, only component gets proxied, not the factory
+        
+        if factory_kw is not None:
+            print("  FACTORY PROVIDED: Checking if factory is protected...")
+            
+            # Import security stuff to check
+            try:
+                from zope.component.security import protectedFactory
+                from zope.security.adapter import LocatingUntrustedAdapterFactory
+                
+                # Check if the factory is wrapped with protectedFactory
+                if hasattr(factory_kw, 'factory'):
+                    print(f"    Factory has 'factory' attribute: {factory_kw.factory}")
+                    if hasattr(factory_kw.factory, 'factory'):
+                        print(f"    Double wrapped factory: {factory_kw.factory.factory}")
+                
+                print("  ISSUE CONFIRMED: Factory is not wrapped with protectedFactory")
+                return False
+            except ImportError:
+                print("  Security not available, skipping check")
+                return True
+        else:
+            print("  COMPONENT PROVIDED: Checking if component is proxied...")
+            if component_arg is not None:
+                # This should work correctly (existing behavior)
+                from zope.component.security import PermissionProxy
+                if isinstance(component_arg, PermissionProxy):
+                    print("  Component correctly proxied")
+                    return True
+                else:
+                    print("  Component NOT proxied - unexpected")
+                    return False
+    else:
+        print("  ERROR: No registerUtility action found")
+        return False
+
+def test_utility_with_component_and_permission():
+    """Test that utility registration with component respects permission (should work)"""
+    print("\nTesting utility registration with component and permission...")
+    
+    # Define interfaces and component
+    class ITestUtility(Interface):
+        """Test utility interface"""
+        def do_something():
+            """Do something"""
+    
+    @implementer(ITestUtility)
+    class TestUtility(object):
+        def __init__(self):
+            self.value = "test"
+        
+        def do_something(self):
+            return self.value
+    
+    component = TestUtility()
+    
+    # Create mock configuration context
+    context = MockConfigurationContext()
+    
+    # Register utility with component and permission
+    utility(context, component=component, provides=ITestUtility, permission='test.permission')
+    
+    # Check the actions
+    print(f"Number of actions: {len(context.actions)}")
+    
+    # Get the registerUtility action
+    register_action = None
+    for action in context.actions:
+        if action['args'] and len(action['args']) > 0 and action['args'][0] == 'registerUtility':
+            register_action = action
+            break
+    
+    if register_action:
+        print(f"Register utility action found:")
+        component_arg = register_action['args'][1]
+        print(f"  Component argument: {component_arg}")
+        
+        # This should work correctly (existing behavior)
+        from zope.component.security import PermissionProxy
+        if isinstance(component_arg, PermissionProxy):
+            print("  Component correctly proxied")
+            return True
+        else:
+            print("  Component NOT proxied - unexpected")
+            return False
+    else:
+        print("  ERROR: No registerUtility action found")
+        return False
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("REPRODUCING ISSUE: Utilities with factory don't respect permission")
+    print("=" * 60)
+    
+    # Test existing working case
+    component_result = test_utility_with_component_and_permission()
+    
+    # Test problematic case
+    factory_result = test_utility_with_factory_and_permission()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"  Component + Permission: {'PASS' if component_result else 'FAIL'}")
+    print(f"  Factory + Permission:   {'PASS' if factory_result else 'FAIL'}")
+    print("=" * 60)
+    
+    if not factory_result:
+        print("\nISSUE CONFIRMED: Factory-based utilities don't respect permissions!")
+        exit(1)
+    else:
+        print("\nNo issue found.")
+        exit(0)

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+
+"""Debug script to understand the PointPT issue."""
+
+import numpy as np
+from qupulse.pulses import PointPT
+from qupulse.pulses.plotting import render
+from qupulse.pulses.interpolation import HoldInterpolationStrategy, LinearInterpolationStrategy
+
+print("=== Debugging PointPT Issue ===")
+
+# Create the problematic PointPT
+print("Creating PointPT with 2 points...")
+second_point_pt = PointPT([(0, 'v_0+v_1'),
+                           ('t_2', 'v_0', 'linear')],
+                          channel_names={'A'},
+                          measurements={('M', 0, 1)})
+
+print("PointPT entries:")
+for i, entry in enumerate(second_point_pt.point_pulse_entries):
+    print(f"  Entry {i}: t={entry.t}, v={entry.v}, interp={entry.interp}")
+
+print("\nSetting parameters...")
+parameters = dict(t=3,
+                  t_2=2,
+                  v_0=1,
+                  v_1=1.4)
+
+print("Instantiating entries with parameters...")
+instantiated_entries = []
+for i, entry in enumerate(second_point_pt.point_pulse_entries):
+    inst = entry.instantiate(parameters, 1)  # 1 channel
+    instantiated_entries.extend(inst)
+    print(f"  Instantiated entry {i}: {[str(e) for e in inst]}")
+
+print("\nCreating program...")
+program = second_point_pt.create_program(parameters=parameters,
+                                        channel_mapping={'A': 'A'},
+                                        measurement_mapping={'M': 'M'})
+
+if program is not None:
+    print("Program created successfully")
+    
+    # Let's look at the actual waveform entries that get created
+    print("Examining waveform...")
+    waveform = program.get_leaf_waveforms()[0]  # Get the first (and only) waveform
+    print(f"Waveform type: {type(waveform)}")
+    print(f"Waveform defined channels: {waveform.defined_channels}")
+    
+    if hasattr(waveform, '_table'):  # TableWaveform
+        print("TableWaveform entries:")
+        for i, entry in enumerate(waveform._table):
+            print(f"  Entry {i}: t={entry.t}, v={entry.v}, interp={entry.interp}")
+    elif hasattr(waveform, '_amplitude'):  # ConstantWaveform
+        print(f"ConstantWaveform: duration={waveform.duration}, amplitude={waveform._amplitude}")
+    
+    print("\nRendering pulse...")
+    sample_rate = 100
+    times, voltages, measurements = render(program, sample_rate, render_measurements=True)
+
+    print(f"Times shape: {times.shape}")
+    print(f"Voltages shape: {voltages['A'].shape}")
+    print(f"First few times: {times[:10]}")
+    print(f"First few voltages: {voltages['A'][:10]}")
+    print(f"Last few voltages: {voltages['A'][-10:]}")
+
+    # Check if all voltages are the same (constant)
+    unique_voltages = np.unique(voltages['A'])
+    print(f"Unique voltage values: {unique_voltages}")
+    print(f"Number of unique voltage values: {len(unique_voltages)}")
+
+    if len(unique_voltages) == 1:
+        print("ERROR: All voltage values are the same - this is the bug!")
+    else:
+        print("OK: Voltage values vary as expected")
+else:
+    print("ERROR: Could not create program")
+
+print("\n=== Testing interpolation constant_value logic ===")
+# Test the interpolation logic directly
+hold_interp = HoldInterpolationStrategy()
+linear_interp = LinearInterpolationStrategy()
+
+print("Hold interpolation constant_value tests:")
+print(f"  hold.constant_value((0, 2.4), (2, 2.4)): {hold_interp.constant_value((0, 2.4), (2, 2.4))}")
+print(f"  hold.constant_value((0, 2.4), (2, 1.0)): {hold_interp.constant_value((0, 2.4), (2, 1.0))}")
+
+print("Linear interpolation constant_value tests:")
+print(f"  linear.constant_value((0, 1.0), (2, 1.0)): {linear_interp.constant_value((0, 1.0), (2, 1.0))}")
+print(f"  linear.constant_value((0, 2.4), (2, 1.0)): {linear_interp.constant_value((0, 2.4), (2, 1.0))}")
+
+print("\n=== Testing with 3 points for comparison ===")
+third_point_pt = PointPT([(0, 'v_0+v_1'),
+                          ('t_2/2', '(v_0+v_1+v_0)/2', 'linear'),
+                          ('t_2', 'v_0', 'linear')],
+                         channel_names={'A'},
+                         measurements={('M', 0, 1)})
+
+program_3 = third_point_pt.create_program(parameters=parameters,
+                                         channel_mapping={'A': 'A'},
+                                         measurement_mapping={'M': 'M'})
+
+if program_3 is not None:
+    waveform_3 = program_3.get_leaf_waveforms()[0]
+    print("3-point TableWaveform entries:")
+    if hasattr(waveform_3, '_table'):
+        for i, entry in enumerate(waveform_3._table):
+            print(f"  Entry {i}: t={entry.t}, v={entry.v}, interp={entry.interp}")
+    elif hasattr(waveform_3, '_amplitude'):
+        print(f"3-point ConstantWaveform: duration={waveform_3.duration}, amplitude={waveform_3._amplitude}")

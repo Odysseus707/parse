@@ -1,0 +1,125 @@
+#!/usr/bin/env python
+"""Automated test to reproduce the WebSocket open coroutine exception issue."""
+
+import tornado
+import tornado.websocket
+import tornado.ioloop
+from tornado import gen
+import threading
+import time
+import asyncio
+from tornado.testing import AsyncTestCase, gen_test
+import unittest
+
+
+class TestSocketSync(tornado.websocket.WebSocketHandler):
+    def open(self):
+        print('socket opened - SYNC VERSION')
+        raise Exception('bad')
+
+    def on_message(self, message):
+        print('SYNC received:', message)
+
+    def on_close(self):
+        print('SYNC closed')
+
+
+class TestSocketCoroutine(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        print('socket opened - COROUTINE VERSION')
+        raise Exception('bad')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print('COROUTINE received:', message)
+
+    def on_close(self):
+        print('COROUTINE closed')
+
+
+class WebSocketIssueTest(AsyncTestCase):
+    
+    def get_app(self):
+        return tornado.web.Application([
+            (r"^/sync/?$", TestSocketSync),
+            (r"^/coroutine/?$", TestSocketCoroutine),
+        ])
+
+    @gen_test
+    def test_sync_version_closes_connection(self):
+        """Test that sync version properly closes connection on exception."""
+        print("\n=== Testing SYNC version ===")
+        closed = [False]
+        
+        # Override on_close to track if it's called
+        original_on_close = TestSocketSync.on_close
+        def track_close(self):
+            print('SYNC closed - tracked')
+            closed[0] = True
+            original_on_close(self)
+        TestSocketSync.on_close = track_close
+        
+        try:
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/sync' % self.get_http_port())
+            print("Connected to sync version")
+            
+            # Try to send a message
+            yield ws.write_message("test")
+            print("Message sent to sync version")
+            
+            # Try to read response - should get None (connection closed)
+            response = yield ws.read_message()
+            print(f"Response from sync version: {response}")
+            
+        except Exception as e:
+            print(f"Exception connecting to sync version: {e}")
+        
+        # Restore original method
+        TestSocketSync.on_close = original_on_close
+        
+        print(f"Sync version closed flag: {closed[0]}")
+        # In the working case, connection should be closed
+        # return closed[0]  # We'll check this after fixing
+
+    @gen_test
+    def test_coroutine_version_closes_connection(self):
+        """Test that coroutine version properly closes connection on exception."""
+        print("\n=== Testing COROUTINE version ===")
+        closed = [False]
+        
+        # Override on_close to track if it's called
+        original_on_close = TestSocketCoroutine.on_close
+        def track_close(self):
+            print('COROUTINE closed - tracked')
+            closed[0] = True
+            original_on_close(self)
+        TestSocketCoroutine.on_close = track_close
+        
+        try:
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/coroutine' % self.get_http_port())
+            print("Connected to coroutine version")
+            
+            # Try to send a message
+            yield ws.write_message("test")
+            print("Message sent to coroutine version")
+            
+            # Try to read response - should get None (connection closed)
+            response = yield ws.read_message()
+            print(f"Response from coroutine version: {response}")
+            
+        except Exception as e:
+            print(f"Exception connecting to coroutine version: {e}")
+        
+        # Restore original method
+        TestSocketCoroutine.on_close = original_on_close
+        
+        print(f"Coroutine version closed flag: {closed[0]}")
+        # This is the bug - this should be True but is False
+        # return closed[0]
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Test to verify the fix works correctly.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.testing import StringTransport
+from twisted.internet.protocol import Protocol
+from twisted.internet.defer import inlineCallbacks
+from treq import collect
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_closes_transport_and_fails_deferred():
+    """Test that collector exceptions close transport and fail the deferred."""
+    
+    # Set up mock response like in existing tests
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Wrap in BufferedResponse like existing tests
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that raises an exception
+    def failing_collector(data):
+        raise ValueError("Deliberate collector failure")
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    # We need to manually connect the protocol to a transport to test this
+    if protocol:
+        # Create a mock transport that tracks method calls
+        transport = mock.Mock()
+        protocol.makeConnection(transport)
+        
+        print("Before dataReceived:")
+        print(f"  loseConnection called: {transport.loseConnection.called if hasattr(transport.loseConnection, 'called') else False}")
+        
+        # This should trigger the exception and close the transport
+        protocol.dataReceived(b'test data')
+        
+        print("After dataReceived:")  
+        print(f"  loseConnection called: {transport.loseConnection.called}")
+        print(f"  Number of loseConnection calls: {transport.loseConnection.call_count}")
+        
+        # Check if transport was closed
+        if transport.loseConnection.called:
+            print("GOOD: Transport was closed")
+        else:
+            print("BAD: Transport was NOT closed")
+            
+        # Check deferred state
+        print(f"Deferred called: {d.called}")
+        if d.called:
+            # The deferred should have failed with our exception
+            try:
+                result = d.result
+                print(f"Unexpected success result: {result}")
+            except Exception as e:
+                print(f"Deferred failed as expected: {type(e).__name__}: {e}")
+                if isinstance(e, ValueError) and "Deliberate collector failure" in str(e):
+                    print("GOOD: Deferred failed with correct exception")
+                else:
+                    print(f"BAD: Deferred failed with wrong exception: {e}")
+        else:
+            print("BAD: Deferred was not called")
+            
+        return transport, d
+    else:
+        print("ERROR: No protocol was delivered")
+        return None, None
+
+
+def test_normal_operation_still_works():
+    """Test that normal operation still works after our fix."""
+    
+    # Set up mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Wrap in BufferedResponse
+    buffered_response = _BufferedResponse(response)
+    
+    # Normal collector
+    data_received = []
+    def normal_collector(data):
+        data_received.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    if protocol:
+        # Send data normally
+        protocol.dataReceived(b'hello ')
+        protocol.dataReceived(b'world')
+        
+        # Finish normally
+        from twisted.web.client import ResponseDone
+        protocol.connectionLost(Failure(ResponseDone()))
+        
+        # Check results
+        print(f"Data received: {data_received}")
+        if data_received == [b'hello ', b'world']:
+            print("GOOD: Normal operation works")
+        else:
+            print("BAD: Normal operation broken")
+            
+        # Check deferred
+        if d.called and d.result is None:
+            print("GOOD: Deferred succeeded with None")
+        else:
+            print(f"BAD: Deferred state: called={d.called}, result={d.result}")
+            
+        return d
+    else:
+        print("ERROR: No protocol delivered")
+        return None
+
+
+if __name__ == "__main__":
+    print("=== Testing Collector Exception Handling ===")
+    test_collector_exception_closes_transport_and_fails_deferred()
+    
+    print("\n=== Testing Normal Operation ===") 
+    test_normal_operation_still_works()

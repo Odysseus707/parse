@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Test the behavior of validation intervals for large deviations.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function
+    f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x[0]-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+def create_fake_result(x_val, problem_all_data):
+    """Create a fake result at a specific parameter value."""
+    fake_result = pypesto.Result()
+    fake_opt_result = pypesto.optimize.result.OptimizeResult()
+    
+    # Create an optimizer result entry
+    opt_entry = pypesto.optimize.OptimizerResult()
+    opt_entry['x'] = np.array([x_val])
+    opt_entry['fval'] = problem_all_data.objective(np.array([x_val]))
+    fake_opt_result.append(opt_entry)
+    fake_result.optimize_result = fake_opt_result
+    
+    return fake_result
+
+def main():
+    """Test behavior for large deviations."""
+    
+    print("=== Testing validation interval behavior for large deviations ===")
+    
+    # Set up problems
+    lb = np.array([-10])  # Wider bounds
+    ub = np.array([10])
+
+    # Training data problem: optimum at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    # Full data problem: training + validation data 
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data
+            lsq_residual_objective(2)   # validation data  
+        ]),
+        lb, ub)
+
+    # Fit training data only
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    x_train_opt = result_training_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Training optimum: x={x_train_opt:.4f}")
+
+    # Fit full data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    x_full_opt = result_all_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Full data optimum: x={x_full_opt:.4f}")
+    
+    # Test significance at optimum (should be 1)
+    sig_optimal = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"\nSignificance at optimum: {sig_optimal:.6f}")
+    
+    # Test significance at various points, moving away from optimum
+    print(f"\n{'Point':>8} {'Δnllh':>10} {'Significance':>12} {'Expected':>12}")
+    print("-" * 45)
+    
+    test_points = [
+        x_full_opt,                    # optimum
+        x_full_opt + 0.1,             # small deviation
+        x_full_opt + 0.5,             # medium deviation  
+        x_full_opt + 1.0,             # larger deviation
+        x_full_opt + 2.0,             # even larger
+        x_full_opt + 5.0,             # quite far
+        x_full_opt + 10.0,            # very far
+        x_full_opt + 20.0,            # extremely far
+        x_full_opt + 50.0,            # way out there
+    ]
+    
+    for x_test in test_points:
+        # Create fake result at this point
+        fake_result = create_fake_result(x_test, problem_all_data)
+        
+        # Calculate significance
+        sig = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            fake_result
+        )
+        
+        # Manual calculation for verification
+        nllh_new = fake_result.optimize_result.get_for_key('fval')[0]
+        nllh_old = problem_all_data.objective(
+            problem_all_data.get_reduced_vector(
+                result_training_data.optimize_result.get_for_key('x')[0]
+            )
+        )
+        delta_nllh = nllh_new - nllh_old
+        expected_sig = chi2.sf(2 * max(0, delta_nllh), 1)
+        
+        print(f"{x_test:8.2f} {delta_nllh:10.3f} {sig:12.2e} {expected_sig:12.2e}")
+        
+        # Check mathematical consistency
+        if abs(sig - expected_sig) > 1e-10:
+            print(f"  WARNING: Mathematical inconsistency!")
+    
+    # Test the reverse direction too (negative deviations)
+    print(f"\nNegative deviations:")
+    print(f"{'Point':>8} {'Δnllh':>10} {'Significance':>12} {'Expected':>12}")
+    print("-" * 45)
+    
+    neg_test_points = [
+        x_full_opt - 0.1,
+        x_full_opt - 0.5,
+        x_full_opt - 1.0,
+        x_full_opt - 2.0,
+        x_full_opt - 5.0,
+        x_full_opt - 10.0,
+        x_full_opt - 20.0,
+    ]
+    
+    for x_test in neg_test_points:
+        fake_result = create_fake_result(x_test, problem_all_data)
+        
+        sig = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            fake_result
+        )
+        
+        nllh_new = fake_result.optimize_result.get_for_key('fval')[0]
+        nllh_old = problem_all_data.objective(
+            problem_all_data.get_reduced_vector(
+                result_training_data.optimize_result.get_for_key('x')[0]
+            )
+        )
+        delta_nllh = nllh_new - nllh_old
+        expected_sig = chi2.sf(2 * max(0, delta_nllh), 1)
+        
+        print(f"{x_test:8.2f} {delta_nllh:10.3f} {sig:12.2e} {expected_sig:12.2e}")
+
+if __name__ == "__main__":
+    main()

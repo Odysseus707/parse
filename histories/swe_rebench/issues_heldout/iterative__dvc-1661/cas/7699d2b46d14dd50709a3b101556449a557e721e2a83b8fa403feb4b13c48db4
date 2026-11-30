@@ -1,0 +1,199 @@
+#!/usr/bin/env python
+
+"""
+Debug script to understand when MD5 recomputation happens.
+"""
+
+import os
+import tempfile
+import shutil
+import sys
+import time
+import sqlite3
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+import dvc.main
+
+def setup_test_repo():
+    """Create a test DVC repository with a large directory."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Change to test directory
+    old_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        # Initialize git repo
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        
+        # Initialize DVC repo
+        ret = dvc.main.main(['init'])
+        if ret != 0:
+            raise Exception(f"DVC init failed with code {ret}")
+        
+        # Create a large directory with many files
+        data_dir = os.path.join(test_dir, "data")
+        images_dir = os.path.join(data_dir, "images")
+        os.makedirs(images_dir)
+        
+        # Create 150 small files (more than LARGE_DIR_SIZE=100)
+        for i in range(150):
+            file_path = os.path.join(images_dir, f"image_{i:03d}.txt")
+            with open(file_path, "w") as f:
+                f.write(f"This is test file number {i}\n" * 10)
+        
+        print(f"Created directory with 150 files in {images_dir}")
+        
+        # Add the directory to DVC
+        ret = dvc.main.main(['add', data_dir])
+        if ret != 0:
+            raise Exception(f"DVC add failed with code {ret}")
+        
+        # Commit to git
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add data' >/dev/null 2>&1")
+        
+        return test_dir, old_cwd
+    except Exception as e:
+        os.chdir(old_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        raise e
+
+def inspect_state_db(test_dir):
+    """Inspect the state database to understand caching."""
+    dvc_dir = os.path.join(test_dir, '.dvc')
+    state_file = os.path.join(dvc_dir, 'state')
+    
+    if not os.path.exists(state_file):
+        print("No state database found")
+        return
+        
+    print(f"\n--- Inspecting state database: {state_file} ---")
+    
+    try:
+        conn = sqlite3.connect(state_file)
+        cursor = conn.cursor()
+        
+        # Check state table
+        cursor.execute("SELECT COUNT(*) FROM state")
+        count = cursor.fetchone()[0]
+        print(f"Total state records: {count}")
+        
+        # Show some sample records
+        cursor.execute("SELECT inode, mtime, size, md5 FROM state LIMIT 5")
+        records = cursor.fetchall()
+        print("Sample records (inode, mtime, size, md5):")
+        for record in records:
+            print(f"  {record}")
+            
+        conn.close()
+    except Exception as e:
+        print(f"Error inspecting state database: {e}")
+
+def run_dvc_status_and_check_behavior():
+    """Run dvc status and report detailed behavior.""" 
+    print("\n--- Running dvc status ---")
+    
+    # Capture detailed output
+    import io
+    from contextlib import redirect_stdout, redirect_stderr
+    
+    stdout_capture = io.StringIO()
+    stderr_capture = io.StringIO()
+    
+    try:
+        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
+            ret = dvc.main.main(['status'])
+            
+        stdout_content = stdout_capture.getvalue()
+        stderr_content = stderr_capture.getvalue()
+        
+        print("Full captured output:")
+        if stdout_content.strip():
+            print("STDOUT:")
+            print(stdout_content)
+        if stderr_content.strip():
+            print("STDERR:")
+            print(stderr_content)
+        print(f"Return code: {ret}")
+        
+        # Check for various indicators
+        computing_msg = "Computing md5 for a large directory" in stdout_content or "Computing md5 for a large directory" in stderr_content
+        progress_bar = "[#" in stdout_content or "[#" in stderr_content
+        up_to_date = "Pipeline is up to date" in stdout_content or "Pipeline is up to date" in stderr_content
+        
+        print(f"MD5 computation triggered: {computing_msg}")
+        print(f"Progress bar shown: {progress_bar}")
+        print(f"Pipeline up to date: {up_to_date}")
+        
+        return computing_msg
+        
+    except Exception as e:
+        print(f"Error running dvc status: {e}")
+        return False
+
+def simulate_machine_reboot_conditions(test_dir):
+    """Try to simulate conditions that might occur after machine reboot."""
+    print("\n--- Simulating machine reboot conditions ---")
+    
+    # Option 1: Clear DVC cache/state
+    dvc_dir = os.path.join(test_dir, '.dvc')
+    state_file = os.path.join(dvc_dir, 'state')
+    
+    if os.path.exists(state_file):
+        # Backup the state file
+        shutil.copy2(state_file, state_file + '.backup')
+        print(f"Backed up state file: {state_file}")
+        
+        # Remove the state file to simulate fresh start
+        os.remove(state_file)
+        print("Removed state file to simulate fresh start")
+    else:
+        print("No state file to remove")
+
+def main():
+    """Main function to debug the issue."""
+    print("Setting up test repository...")
+    test_dir, original_cwd = setup_test_repo()
+    
+    try:
+        print("\n=== INITIAL STATE ===")
+        inspect_state_db(test_dir)
+        
+        # First run - establish baseline
+        print("\n=== FIRST RUN ===")
+        first_has_computing = run_dvc_status_and_check_behavior()
+        inspect_state_db(test_dir)
+        
+        # Simulate machine reboot by clearing state
+        simulate_machine_reboot_conditions(test_dir)
+        
+        # Second run - should trigger MD5 recomputation if state is cleared
+        print("\n=== SECOND RUN (after simulated reboot) ===")
+        second_has_computing = run_dvc_status_and_check_behavior()
+        inspect_state_db(test_dir)
+        
+        print(f"\nFirst run triggered MD5 computation: {first_has_computing}")
+        print(f"Second run triggered MD5 computation: {second_has_computing}")
+        
+        if second_has_computing:
+            print("\n✅ Issue reproduced: MD5 computation triggered after state reset")
+            print("This simulates what happens after machine reboot when state is lost")
+            return True
+        else:
+            print("\n❌ Issue not reproduced with this simulation")
+            return False
+            
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        print(f"\nCleaning up test directory: {test_dir}")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    issue_reproduced = main()
+    sys.exit(1 if issue_reproduced else 0)

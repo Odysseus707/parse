@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""
+Test edge cases that might reveal the bug.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_falsy_default_values():
+    """Test what happens with falsy default values."""
+    
+    print("=== Testing Falsy Default Values ===")
+    
+    falsy_values = [None, "", 0, False, [], {}]
+    
+    for i, falsy_value in enumerate(falsy_values):
+        print(f"\nTesting falsy value: {repr(falsy_value)} (type: {type(falsy_value).__name__})")
+        
+        # required=True, with falsy client_default_value
+        param_with_falsy_default = get_parameter(f"param_with_{i}", True, falsy_value)
+        
+        # required=True, with no client_default_value (None)
+        param_without_default = get_parameter(f"param_without_{i}", True, None)
+        
+        # Put them in order that might cause issues
+        parameter_list = [param_with_falsy_default, param_without_default]
+        
+        print(f"  Input order: [{param_with_falsy_default.serialized_name}, {param_without_default.serialized_name}]")
+        
+        # Apply current logic
+        no_default_list = []
+        default_list = []
+        
+        for param in parameter_list:
+            # This is the current logic
+            condition = not param.client_default_value and param.required
+            print(f"    {param.serialized_name}: not {repr(param.client_default_value)} and {param.required} = {condition}")
+            
+            if condition:
+                no_default_list.append(param)
+            else:
+                default_list.append(param)
+        
+        result = no_default_list + default_list
+        print(f"  Output order: {[p.serialized_name for p in result]}")
+        
+        # Check if this order is correct by looking at what _default_value returns
+        for param in result:
+            default_val, _, _ = param._default_value()
+            has_default = (default_val is not None or not param.required)
+            print(f"    {param.serialized_name}: has_default_in_signature={has_default} (default_val={repr(default_val)})")
+
+
+def test_specific_problematic_case():
+    """Try to construct a case that would produce invalid Python."""
+    
+    print("\n\n=== Testing Specific Problematic Case ===")
+    
+    # The issue might be with specific falsy values
+    # Let's try empty string ""
+    
+    # Parameter 1: required=True, client_default="" (empty string)
+    # According to current logic: not "" and True = True -> NO DEFAULT LIST
+    # But _default_value() for empty string returns ("", "", ...) -> has_default = True -> SHOULD BE DEFAULT LIST
+    
+    param1 = get_parameter("param_with_empty_string", True, "")  # required but default=""
+    param2 = get_parameter("param_without_default", True, None)   # required but no default
+    
+    print("Parameters:")
+    print(f"  param1: required={param1.required}, client_default={repr(param1.client_default_value)}")
+    print(f"  param2: required={param2.required}, client_default={repr(param2.client_default_value)}")
+    
+    # Check what _default_value says
+    default_val1, default_decl1, _ = param1._default_value()
+    has_default1 = (default_val1 is not None or not param1.required)
+    print(f"  param1 _default_value(): ({repr(default_val1)}, {repr(default_decl1)}, ...) -> has_default={has_default1}")
+    
+    default_val2, default_decl2, _ = param2._default_value()
+    has_default2 = (default_val2 is not None or not param2.required)
+    print(f"  param2 _default_value(): ({repr(default_val2)}, {repr(default_decl2)}, ...) -> has_default={has_default2}")
+    
+    # Apply current logic
+    no_default = []
+    default = []
+    
+    for param in [param1, param2]:
+        condition = not param.client_default_value and param.required
+        print(f"  {param.serialized_name}: not {repr(param.client_default_value)} and {param.required} = {condition}")
+        
+        if condition:
+            no_default.append(param)
+        else:
+            default.append(param)
+    
+    result = no_default + default
+    print(f"\nResult order: {[p.serialized_name for p in result]}")
+    
+    # This would produce: [param_with_empty_string, param_without_default]
+    # Which means in signature: def func(param_with_empty_string="", param_without_default):
+    # This is INVALID Python!
+    
+    if len(result) >= 2:
+        # Check for syntax error condition
+        first_param = result[0]
+        second_param = result[1]
+        
+        first_has_default = (first_param._default_value()[0] is not None or not first_param.required)
+        second_has_default = (second_param._default_value()[0] is not None or not second_param.required)
+        
+        if first_has_default and not second_has_default:
+            print(f"❌ BUG FOUND: {first_param.serialized_name} (has default='') followed by {second_param.serialized_name} (no default)")
+            print("This would generate invalid Python syntax!")
+            return False
+    
+    print("✅ No syntax error detected")
+    return True
+
+
+def test_zero_default_value():
+    """Test with zero as default value."""
+    
+    print("\n\n=== Testing Zero Default Value ===")
+    
+    # Parameter 1: required=True, client_default=0
+    # Current logic: not 0 and True = True -> NO DEFAULT LIST  
+    # But _default_value() returns (0, 0, ...) -> has_default = True -> SHOULD BE DEFAULT LIST
+    
+    param1 = get_parameter("param_with_zero", True, 0)      # required but default=0
+    param2 = get_parameter("param_without_default", True, None)   # required but no default
+    
+    print("Parameters:")
+    print(f"  param1: required={param1.required}, client_default={repr(param1.client_default_value)}")
+    print(f"  param2: required={param2.required}, client_default={repr(param2.client_default_value)}")
+    
+    # Check what _default_value says
+    default_val1, default_decl1, _ = param1._default_value()
+    has_default1 = (default_val1 is not None or not param1.required)
+    print(f"  param1 _default_value(): ({repr(default_val1)}, {repr(default_decl1)}, ...) -> has_default={has_default1}")
+    
+    default_val2, default_decl2, _ = param2._default_value()
+    has_default2 = (default_val2 is not None or not param2.required)
+    print(f"  param2 _default_value(): ({repr(default_val2)}, {repr(default_decl2)}, ...) -> has_default={has_default2}")
+    
+    # Apply current logic
+    no_default = []
+    default = []
+    
+    for param in [param1, param2]:
+        condition = not param.client_default_value and param.required
+        print(f"  {param.serialized_name}: not {repr(param.client_default_value)} and {param.required} = {condition}")
+        
+        if condition:
+            no_default.append(param)
+        else:
+            default.append(param)
+    
+    result = no_default + default
+    print(f"\nResult order: {[p.serialized_name for p in result]}")
+    
+    # Check for syntax error
+    if len(result) >= 2:
+        first_param = result[0]
+        second_param = result[1]
+        
+        first_has_default = (first_param._default_value()[0] is not None or not first_param.required)
+        second_has_default = (second_param._default_value()[0] is not None or not second_param.required)
+        
+        if first_has_default and not second_has_default:
+            print(f"❌ BUG WITH ZERO: {first_param.serialized_name} (has default=0) followed by {second_param.serialized_name} (no default)")
+            return False
+    
+    print("✅ No syntax error with zero")
+    return True
+
+
+def test_using_actual_parameterlist():
+    """Test using the actual ParameterList class to see if it has the bug."""
+    
+    print("\n\n=== Testing Using Actual ParameterList Class ===")
+    
+    # Test the case with empty string
+    param_with_empty = get_parameter("filter", True, "")
+    param_without_default = get_parameter("scope", True, None)
+    
+    parameter_list = [param_with_empty, param_without_default]
+    pl = ParameterList(parameter_list)
+    
+    print("Using ParameterList class:")
+    print(f"Input order: {[p.serialized_name for p in parameter_list]}")
+    print(f"Output order: {[p.serialized_name for p in pl.method]}")
+    
+    # Check for syntax error
+    method_params = pl.method
+    if len(method_params) >= 2:
+        first_param = method_params[0]
+        second_param = method_params[1]
+        
+        first_has_default = (first_param._default_value()[0] is not None or not first_param.required)
+        second_has_default = (second_param._default_value()[0] is not None or not second_param.required)
+        
+        print(f"First param {first_param.serialized_name}: has_default={first_has_default}")
+        print(f"Second param {second_param.serialized_name}: has_default={second_has_default}")
+        
+        if first_has_default and not second_has_default:
+            print("❌ ParameterList produces invalid Python syntax!")
+            # Generate the actual signature to show the problem
+            signature_parts = []
+            for param in method_params:
+                default_val, default_decl, _ = param._default_value()
+                has_default = (default_val is not None or not param.required)
+                if has_default:
+                    signature_parts.append(f"{param.serialized_name}={repr(default_decl)}")
+                else:
+                    signature_parts.append(param.serialized_name)
+            
+            bad_signature = f"def test_func({', '.join(signature_parts)}):"
+            print(f"Generated signature: {bad_signature}")
+            return False
+    
+    print("✅ ParameterList produces valid order")
+    return True
+
+
+if __name__ == "__main__":
+    result1 = test_falsy_default_values()
+    result2 = test_specific_problematic_case()
+    result3 = test_zero_default_value()
+    result4 = test_using_actual_parameterlist()
+    
+    if not all([result1, result2, result3, result4]):
+        print("\n🔥 BUG DETECTED!")
+        sys.exit(1)
+    else:
+        print("\n✅ All tests passed")
+        sys.exit(0)

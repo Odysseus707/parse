@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+End-to-end test showing the fix for the Upstage Embedding issue.
+This test demonstrates that the fix prevents crashes while maintaining functionality.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.abspath('.'))
+
+from llama_index.embeddings.openai import OpenAIEmbedding
+from autorag.utils.util import openai_truncate_by_token, is_openai_embedding_model_available
+
+
+class MockUpstageEmbedding(OpenAIEmbedding):
+    """Mock Upstage Embedding that inherits from OpenAIEmbedding but uses Solar model"""
+    
+    def __init__(self, model_name="solar-1-mini-embedding"):
+        super().__init__()
+        self.model_name = model_name
+
+
+def simulate_old_behavior(embedding_model, texts):
+    """
+    Simulate the OLD behavior that caused crashes
+    (checking only isinstance without model compatibility)
+    """
+    openai_embedding_limit = 8000
+    if isinstance(embedding_model, OpenAIEmbedding):
+        # This would crash with Upstage/Solar models
+        return openai_truncate_by_token(
+            texts, openai_embedding_limit, embedding_model.model_name
+        )
+    return texts
+
+
+def simulate_new_behavior(embedding_model, texts):
+    """
+    Simulate the NEW behavior with our fix
+    (checking both isinstance AND model compatibility)
+    """
+    openai_embedding_limit = 8000
+    if isinstance(embedding_model, OpenAIEmbedding) and is_openai_embedding_model_available(embedding_model.model_name):
+        return openai_truncate_by_token(
+            texts, openai_embedding_limit, embedding_model.model_name
+        )
+    return texts
+
+
+def test_old_vs_new_behavior():
+    """Compare old vs new behavior"""
+    
+    print("=== Comparing Old vs New Behavior ===")
+    
+    # Test data
+    test_texts = [
+        "Short text",
+        "Very long text that needs truncation. " * 1000,
+    ]
+    
+    # Test with standard OpenAI embedding
+    print("\n1. Testing with standard OpenAI embedding:")
+    openai_emb = OpenAIEmbedding()
+    print(f"   Model: {openai_emb.model_name}")
+    print(f"   Is OpenAIEmbedding: {isinstance(openai_emb, OpenAIEmbedding)}")
+    print(f"   Tiktoken compatible: {is_openai_embedding_model_available(openai_emb.model_name)}")
+    
+    # Old behavior (should work)
+    try:
+        result_old = simulate_old_behavior(openai_emb, test_texts)
+        print("   Old behavior: ✓ SUCCESS")
+    except Exception as e:
+        print(f"   Old behavior: ✗ FAILED - {e}")
+    
+    # New behavior (should work)
+    try:
+        result_new = simulate_new_behavior(openai_emb, test_texts)
+        print("   New behavior: ✓ SUCCESS")
+        # Results should be the same
+        assert len(result_new[1]) < len(test_texts[1]), "Text should be truncated"
+    except Exception as e:
+        print(f"   New behavior: ✗ FAILED - {e}")
+    
+    # Test with Upstage/Solar embedding
+    print("\n2. Testing with Upstage/Solar embedding:")
+    upstage_emb = MockUpstageEmbedding()
+    print(f"   Model: {upstage_emb.model_name}")
+    print(f"   Is OpenAIEmbedding: {isinstance(upstage_emb, OpenAIEmbedding)}")
+    print(f"   Tiktoken compatible: {is_openai_embedding_model_available(upstage_emb.model_name)}")
+    
+    # Old behavior (should FAIL)
+    try:
+        result_old = simulate_old_behavior(upstage_emb, test_texts)
+        print("   Old behavior: ✓ UNEXPECTED SUCCESS (should have failed!)")
+    except Exception as e:
+        print(f"   Old behavior: ✗ EXPECTED FAILURE - {type(e).__name__}")
+    
+    # New behavior (should WORK - safely skip truncation)
+    try:
+        result_new = simulate_new_behavior(upstage_emb, test_texts)
+        print("   New behavior: ✓ SUCCESS (safely skipped truncation)")
+        # Should return original texts unchanged
+        assert result_new == test_texts, "Should return original texts unchanged"
+    except Exception as e:
+        print(f"   New behavior: ✗ FAILED - {e}")
+
+
+def test_edge_cases():
+    """Test edge cases"""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test with embedding that has no model_name attribute
+    class BrokenEmbedding:
+        pass
+    
+    broken_emb = BrokenEmbedding()
+    texts = ["test"]
+    
+    try:
+        result = simulate_new_behavior(broken_emb, texts)
+        print("✓ Handles embedding without model_name gracefully")
+        assert result == texts
+    except Exception as e:
+        print(f"✗ Failed with embedding without model_name: {e}")
+
+
+if __name__ == "__main__":
+    print("Testing End-to-End Fix for Upstage Embedding Issue")
+    print("=" * 50)
+    
+    try:
+        test_old_vs_new_behavior()
+        test_edge_cases()
+        print("\n" + "=" * 50)
+        print("🎉 End-to-end test completed successfully!")
+        print("✅ The fix prevents crashes with Upstage/Solar embeddings")
+        print("✅ While maintaining functionality for OpenAI embeddings")
+    except Exception as e:
+        print(f"\n❌ End-to-end test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

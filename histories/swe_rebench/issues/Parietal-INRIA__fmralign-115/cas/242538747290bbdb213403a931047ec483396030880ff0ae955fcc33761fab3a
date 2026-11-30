@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Detailed script to reproduce the inconsistency between 3D inputs and 4D templates issue.
+"""
+
+import numpy as np
+from nibabel.nifti1 import Nifti1Image
+from nilearn.image import concat_imgs
+from fmralign.template_alignment import TemplateAlignment
+from fmralign.pairwise_alignment import PairwiseAlignment
+from fmralign.tests.utils import random_niimg
+
+
+def test_pairwise_alignment_mixed_shapes():
+    """Test if PairwiseAlignment has issues with 3D vs 4D shape mixing."""
+    print("=== Testing PairwiseAlignment with mixed 3D/4D shapes ===")
+    
+    # Create 3D images
+    img_3d_1, mask_img = random_niimg((6, 5, 3))
+    img_3d_2 = random_niimg((6, 5, 3))[0]
+    
+    # Create 4D image (simulate template)
+    img_4d = concat_imgs([img_3d_1, img_3d_2])
+    print(f"3D image shape: {img_3d_1.shape}")
+    print(f"4D image shape: {img_4d.shape}")
+    
+    # Test PairwiseAlignment with 3D source and 4D target
+    try:
+        print("\n--- Testing PairwiseAlignment: 3D -> 4D ---")
+        algo = PairwiseAlignment(alignment_method="identity", mask=mask_img)
+        algo.fit(img_3d_1, img_4d)
+        result = algo.transform(img_3d_1)
+        print("SUCCESS: PairwiseAlignment 3D->4D")
+        print(f"Result shape: {result.shape}")
+    except Exception as e:
+        print(f"ERROR in PairwiseAlignment 3D->4D: {e}")
+        print(f"Error type: {type(e).__name__}")
+        
+    # Test PairwiseAlignment with 4D source and 3D target
+    try:
+        print("\n--- Testing PairwiseAlignment: 4D -> 3D ---")
+        algo = PairwiseAlignment(alignment_method="identity", mask=mask_img)
+        algo.fit(img_4d, img_3d_1)
+        result = algo.transform(img_4d)
+        print("SUCCESS: PairwiseAlignment 4D->3D")
+        print(f"Result shape: {result.shape}")
+    except Exception as e:
+        print(f"ERROR in PairwiseAlignment 4D->3D: {e}")
+        print(f"Error type: {type(e).__name__}")
+
+
+def test_template_alignment_transform_issue():
+    """Test if the issue occurs during transform phase."""
+    print("\n\n=== Testing TemplateAlignment transform phase ===")
+    
+    # Create test data
+    img_3d_1, mask_img = random_niimg((6, 5, 3))
+    img_3d_2 = random_niimg((6, 5, 3))[0]
+    img_3d_3 = random_niimg((6, 5, 3))[0]
+    
+    # Create subjects with 3D images
+    subject_1_3d = [img_3d_1, img_3d_2, img_3d_3]
+    subject_2_3d = [img_3d_2, img_3d_3, img_3d_1]
+    
+    subjects_3d = [subject_1_3d, subject_2_3d]
+    
+    # Fit TemplateAlignment
+    try:
+        print("--- Fitting TemplateAlignment ---")
+        algo = TemplateAlignment(alignment_method="identity", mask=mask_img)
+        algo.fit(subjects_3d)
+        print("SUCCESS: TemplateAlignment fit")
+        print(f"Template shape: {algo.template.shape}")
+        
+        # Now test transform with new 3D images
+        print("\n--- Testing transform with 3D images ---")
+        new_img_1 = random_niimg((6, 5, 3))[0]
+        new_img_2 = random_niimg((6, 5, 3))[0]
+        new_subject_3d = [new_img_1, new_img_2]  # Only 2 images for training
+        
+        # Train on first 2 images, predict 3rd
+        train_index = [0, 1]
+        test_index = [2]
+        
+        predicted = algo.transform([new_subject_3d], train_index, test_index)
+        print("SUCCESS: TemplateAlignment transform")
+        print(f"Predicted type: {type(predicted)}")
+        if isinstance(predicted, list):
+            print(f"Number of predictions: {len(predicted)}")
+            if len(predicted) > 0:
+                print(f"First prediction shape: {predicted[0].shape}")
+                
+    except Exception as e:
+        print(f"ERROR in TemplateAlignment: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+def test_direct_preprocessing_issue():
+    """Try to isolate the preprocessing shape check issue more precisely."""
+    print("\n\n=== Testing Direct Preprocessing Issue ===")
+    
+    from fmralign.preprocessing import ParcellationMasker
+    
+    # Create images that would cause the exact issue
+    # 3D input image
+    img_3d, mask_img = random_niimg((6, 5, 3))
+    
+    # Simulate what a template might look like - 4D with 1 timepoint
+    data_4d_single = np.random.rand(6, 5, 3, 1)
+    template_4d_single = Nifti1Image(data_4d_single, np.eye(4))
+    
+    print(f"Input 3D image shape: {img_3d.shape}")
+    print(f"Template 4D (single) shape: {template_4d_single.shape}")
+    
+    # This should fail due to shape mismatch
+    parcel_masker = ParcellationMasker(mask=mask_img)
+    try:
+        parcel_masker.fit([img_3d, template_4d_single])
+        print("UNEXPECTED: No error occurred")
+    except NotImplementedError as e:
+        print(f"EXPECTED SHAPE ERROR: {e}")
+        return True
+    except Exception as e:
+        print(f"DIFFERENT ERROR: {e}")
+        return False
+    
+    return False
+
+
+if __name__ == "__main__":
+    test_pairwise_alignment_mixed_shapes()
+    test_template_alignment_transform_issue()
+    issue_found = test_direct_preprocessing_issue()
+    
+    if issue_found:
+        print("\n✓ Successfully reproduced the shape inconsistency issue!")
+    else:
+        print("\n✗ Could not reproduce the exact issue described.")

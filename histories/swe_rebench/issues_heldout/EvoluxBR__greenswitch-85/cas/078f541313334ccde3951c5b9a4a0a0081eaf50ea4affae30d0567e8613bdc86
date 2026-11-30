@@ -1,0 +1,119 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+More realistic reproduction of the ESLProtocol.connect socket cleanup issue.
+"""
+
+import mock
+import socket
+import gevent
+from greenswitch import esl
+
+
+class RealisticFaultyOutboundSession(esl.OutboundSession):
+    """Realistic OutboundSession that simulates socket closure during send."""
+    
+    def __init__(self, client_address, sock):
+        # Call parent init but override send method
+        super(RealisticFaultyOutboundSession, self).__init__(client_address, sock)
+        self.faulty_send = False
+        
+    def send(self, data):
+        """Override to simulate socket error during send."""
+        if self.faulty_send:
+            # Simulate what happens when socket.send raises an exception
+            # This mimics the actual stack trace where socket.send raises an exception
+            try:
+                raw_msg = (data + self._EOL*2).encode('utf-8')
+                # This is line 212 from the stack trace - where the exception occurs
+                self.sock.send(raw_msg)  # This will raise socket.error
+                # This won't be reached due to exception above
+                async_response = gevent.event.AsyncResult()
+                self._commands_sent.append(async_response)
+                response = async_response.get()
+                return response
+            except Exception as e:
+                # This is where the bug occurs - socket is not cleaned up
+                print(f"Exception in send: {type(e).__name__}: {e}")
+                raise  # Re-raise the exception
+        else:
+            # Normal send for setup
+            return super(RealisticFaultyOutboundSession, self).send(data)
+
+
+def test_connect_with_closed_socket():
+    """Test the specific scenario from the issue."""
+    print("Testing connect with closed socket scenario...")
+    
+    # Create a real socket and close it
+    real_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    real_socket.close()  # Close it immediately
+    
+    client_address = ('127.0.0.1', 12345)
+    
+    # Create session with closed socket
+    session = RealisticFaultyOutboundSession(client_address, real_socket)
+    session.faulty_send = True  # Enable faulty send behavior
+    
+    print(f"Socket is closed: {real_socket._closed if hasattr(real_socket, '_closed') else 'unknown'}")
+    
+    try:
+        # This should trigger the bug - connect() calls send('connect') which fails
+        # but socket is not cleaned up properly
+        session.connect()
+        print("Connect succeeded unexpectedly")
+    except esl.OutboundSessionHasGoneAway:
+        print("Caught OutboundSessionHasGoneAway as expected")
+    except socket.error as e:
+        print(f"Caught socket.error: {e}")
+    except Exception as e:
+        print(f"Caught other exception: {type(e).__name__}: {e}")
+    
+    # The issue is that even though an exception occurred, 
+    # the socket resource may not be properly managed
+    print("Test completed - checking if socket cleanup issue exists")
+
+
+def test_connect_with_mock_socket_exception():
+    """Test with mock socket that raises exception on send."""
+    print("\nTesting with mock socket that raises exception...")
+    
+    # Create mock socket that raises exception on send
+    mock_socket = mock.MagicMock()
+    mock_socket.send.side_effect = socket.error("Socket closed")
+    
+    client_address = ('127.0.0.1', 12345)
+    
+    # Create session
+    session = RealisticFaultyOutboundSession(client_address, mock_socket)
+    session.faulty_send = True
+    
+    try:
+        session.connect()
+        print("Connect succeeded unexpectedly")
+    except socket.error as e:
+        print(f"Caught socket.error as expected: {e}")
+    except Exception as e:
+        print(f"Caught other exception: {type(e).__name__}: {e}")
+    
+    # Check if stop() would clean up properly
+    print("Calling stop() to see cleanup behavior...")
+    try:
+        session.stop()
+        print("Stop completed successfully")
+    except Exception as e:
+        print(f"Exception during stop: {type(e).__name__}: {e}")
+
+
+if __name__ == '__main__':
+    print("Realistic reproduction of ESLProtocol.connect socket cleanup issue")
+    print("=" * 60)
+    
+    test_connect_with_closed_socket()
+    test_connect_with_mock_socket_exception()
+    
+    print("\n" + "=" * 60)
+    print("Analysis: The issue is that when send() fails during connect(),")
+    print("the socket cleanup that normally happens in stop() is bypassed.")
+    print("We need to ensure socket cleanup happens even when exceptions occur.")

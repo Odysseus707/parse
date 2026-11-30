@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+sys.path.insert(0, '/workspace/hhatto__autopep8__1.4')
+
+import tokenize
+from io import StringIO
+from autopep8 import _is_binary_operator, get_index_offset_contents
+
+# Simulate the exact call
+source = ['x = (1 |\n', '     2) # test\n']
+result = {'id': 'W504', 'line': 1, 'column': 8, 'info': 'W504 line break after binary operator'}
+
+(line_index, offset, target) = get_index_offset_contents(result, source)
+print(f"line_index: {line_index}")  # 0
+print(f"offset: {offset}")          # 7  
+print(f"target: {repr(target)}")    # 'x = (1 |\n'
+
+# Now execute the exact logic from fix_w504
+comment_index = 0
+operator_position = None
+
+for i in range(1, 6):
+    to_index = line_index + i
+    print(f"\ni={i}, to_index={to_index}")
+    try:
+        code_segment = "".join(source[line_index:to_index])
+        print(f"code_segment: {repr(code_segment)}")
+        ts = list(tokenize.generate_tokens(StringIO(code_segment).readline))
+        print("Tokens:")
+        for j, t in enumerate(ts):
+            print(f"  {j}: {tokenize.tok_name[t[0]]} {repr(t[1])} start={t[2]} end={t[3]}")
+    except Exception as e:
+        print(f"Error: {e}")
+        continue
+        
+    newline_count = 0
+    newline_index = []
+    
+    for index, t in enumerate(ts):
+        if _is_binary_operator(t[0], t[1]):
+            if t[2][0] == 1 and t[3][0] == 1:
+                operator_position = (t[2][1], t[3][1])
+                print(f"Found operator at position {operator_position}")
+        elif t[0] == tokenize.NAME and t[1] in ("and", "or"):
+            if t[2][0] == 1 and t[3][0] == 1:
+                operator_position = (t[2][1], t[3][1])
+        elif t[0] in (tokenize.NEWLINE, tokenize.NL):
+            newline_index.append(index)
+            newline_count += 1
+            
+    if newline_count > 2:
+        tts = ts[:newline_index[-3]]
+    else:
+        tts = ts
+        
+    print("Searching for comments in tts:")
+    old = []
+    for t in tts:
+        print(f"  Token: {tokenize.tok_name[t[0]]} {repr(t[1])}")
+        if tokenize.COMMENT == t[0] and old:
+            comment_index = old[3][1]  # BUG: should be t[2][1]
+            print(f"    Found comment! comment_index = {comment_index}")
+            print(f"    old token was: {tokenize.tok_name[old[0]]} {repr(old[1])} ending at {old[3]}")
+            break
+        old = t
+    break
+
+print(f"\nFinal values:")
+print(f"operator_position: {operator_position}")
+print(f"comment_index: {comment_index}")
+print(f"target: {repr(target)}")
+
+# Now the critical part - what the buggy code does:
+if operator_position:
+    target_operator = target[operator_position[0]:operator_position[1]]
+    print(f"\ntarget_operator: {repr(target_operator)}")
+    
+    if comment_index:
+        print("Taking comment branch")
+        # Line 1324-1326
+        new_line_0 = '{}{}'.format(
+            target[:operator_position[0]].rstrip(),
+            target[comment_index:])
+        print(f"target[:operator_position[0]].rstrip(): {repr(target[:operator_position[0]].rstrip())}")
+        print(f"target[{comment_index}:]: {repr(target[comment_index:])}")
+        print(f"new_line_0: {repr(new_line_0)}")
+    else:
+        print("Taking no-comment branch")
+        # Line 1328-1331  
+        new_line_0 = '{}{}{}'.format(
+            target[:operator_position[0]].rstrip(),
+            target[operator_position[1]:].lstrip(),
+            target[operator_position[1]:])
+        print(f"This also looks wrong - duplicate addition!")
+
+# What should happen for the no-comment case:
+print(f"\nWhat SHOULD happen:")
+correct_no_comment = '{}{}'.format(
+    target[:operator_position[0]].rstrip(),
+    target[operator_position[1]:])
+print(f"Correct result: {repr(correct_no_comment)}")

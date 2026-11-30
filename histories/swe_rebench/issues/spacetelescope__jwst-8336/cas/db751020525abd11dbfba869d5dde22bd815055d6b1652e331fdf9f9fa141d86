@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for CHARGELOSS propagation edge cases (corrected expectations).
+Note: Neighbor flagging will also occur, which is expected behavior.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+# Define constants
+GOOD = dqflags.pixel["GOOD"]
+DNU = dqflags.pixel["DO_NOT_USE"] 
+CHLO = dqflags.pixel["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def create_test_ramp(ngroups=8, nints=1, nrows=1, ncols=1):
+    """Create a test ramp"""
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def test_temporal_propagation_only():
+    """Test temporal propagation in a single pixel (no neighbors to complicate things)"""
+    print("Testing temporal CHARGELOSS propagation (single pixel)...")
+    
+    ramp_model = create_test_ramp(ngroups=5)
+    signal_threshold = 15000.0
+    
+    # Group 2 exceeds threshold, others don't
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 12000.0
+    ramp_model.data[0, 2, 0, 0] = 20000.0  # Exceeds threshold
+    ramp_model.data[0, 3, 0, 0] = 8000.0
+    ramp_model.data[0, 4, 0, 0] = 11000.0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # Groups 2, 3, 4 should be flagged (temporal propagation)
+    # Since this is a single pixel, there should be no neighbor flagging effects
+    expected_flags = [0, 0, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: Temporal propagation\n")
+    return success
+
+def test_no_exceedance():
+    """Test when no groups exceed threshold"""
+    print("Testing no exceedance case...")
+    
+    ramp_model = create_test_ramp(ngroups=4)
+    signal_threshold = 15000.0
+    
+    # No groups exceed threshold
+    ramp_model.data[0, :, 0, 0] = [10000.0, 12000.0, 8000.0, 11000.0]
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # No flags should be set
+    expected_flags = [0, 0, 0, 0]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: No exceedance\n")
+    return success
+
+def test_first_group_exceeds():
+    """Test when first group exceeds threshold"""
+    print("Testing first group exceedance...")
+    
+    ramp_model = create_test_ramp(ngroups=4)
+    signal_threshold = 15000.0
+    
+    # First group exceeds threshold
+    ramp_model.data[0, 0, 0, 0] = 20000.0  # Exceeds
+    ramp_model.data[0, 1, 0, 0] = 12000.0
+    ramp_model.data[0, 2, 0, 0] = 8000.0
+    ramp_model.data[0, 3, 0, 0] = 11000.0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # All groups should be flagged
+    expected_flags = [CHLO_DNU, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: First group exceedance\n")
+    return success
+
+def test_original_issue_case():
+    """Test the original issue case from the reproduction script"""
+    print("Testing original issue case...")
+    
+    ramp_model = create_test_ramp(ngroups=8)
+    signal_threshold = 30000.0
+    
+    # Only group 3 exceeds threshold
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 20000.0
+    ramp_model.data[0, 2, 0, 0] = 25000.0
+    ramp_model.data[0, 3, 0, 0] = 35000.0  # Exceeds threshold
+    ramp_model.data[0, 4, 0, 0] = 15000.0
+    ramp_model.data[0, 5, 0, 0] = 10000.0
+    ramp_model.data[0, 6, 0, 0] = 20000.0
+    ramp_model.data[0, 7, 0, 0] = 18000.0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # Groups 3-7 should be flagged
+    expected_flags = [0, 0, 0, CHLO_DNU, CHLO_DNU, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    
+    print(f"Output flags: {output_flags}")
+    print(f"Expected flags: {expected_flags}")
+    
+    success = np.array_equal(output_flags, expected_flags)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}: Original issue case\n")
+    return success
+
+def run_all_tests():
+    """Run all edge case tests"""
+    print("Running CHARGELOSS propagation tests (accounting for neighbor flagging)...\n")
+    
+    tests = [
+        test_temporal_propagation_only,
+        test_no_exceedance,
+        test_first_group_exceeds,
+        test_original_issue_case
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = test()
+            results.append(result)
+        except Exception as e:
+            print(f"❌ FAIL: {test.__name__} raised exception: {e}\n")
+            results.append(False)
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"Results: {passed}/{total} tests passed")
+    if passed == total:
+        print("🎉 All temporal propagation tests passed!")
+    else:
+        print("⚠️  Some tests failed")
+    
+    return passed == total
+
+if __name__ == "__main__":
+    run_all_tests()

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Reproduce the actual issue by creating mixed column types manually
+"""
+
+import numpy as np
+from astropy.table import Column, Table
+from astropy.units import Quantity
+from astropy.table import vstack
+from lightkurve.lightcurve import QColumn, LightCurve
+
+def create_mixed_light_curves():
+    """Create light curves with deliberately mixed column types to trigger the error"""
+    print("Creating light curves with mixed column types...")
+    
+    # Light curve 1: columns that will NOT be converted to QColumn (have units or value attr)
+    lc1 = LightCurve()
+    lc1['time'] = np.arange(1, 4)  # This becomes a Time object
+    lc1['flux'] = Quantity([1.0, 2.0, 3.0], unit='electron/s')  # Has unit
+    lc1['custom_col_no_unit'] = Column([10, 20, 30], name='custom_col_no_unit')  # Has no unit, has no value attr -> becomes QColumn
+    
+    # Light curve 2: columns that WILL be converted to QColumn (no unit, no value attr)
+    lc2 = LightCurve()
+    lc2['time'] = np.arange(4, 7)  # This becomes a Time object  
+    lc2['flux'] = Quantity([4.0, 5.0, 6.0], unit='electron/s')  # Has unit
+    # Add a column that has no unit and no value attribute - this should become QColumn
+    lc2['another_col'] = Column(['a', 'b', 'c'], name='another_col')  # String column, no unit, no value attr -> becomes QColumn
+    
+    print(f"lc1['flux'] type: {type(lc1['flux'])}")  
+    print(f"lc1['custom_col_no_unit'] type: {type(lc1['custom_col_no_unit'])}")
+    print(f"lc2['flux'] type: {type(lc2['flux'])}")
+    print(f"lc2['another_col'] type: {type(lc2['another_col'])}")
+    
+    # Check if the custom columns became QColumns
+    if hasattr(lc1, '_data') and 'custom_col_no_unit' in lc1.colnames:
+        print(f"After processing lc1['custom_col_no_unit'] type: {type(lc1['custom_col_no_unit'])}")
+    if hasattr(lc2, '_data') and 'another_col' in lc2.colnames:
+        print(f"After processing lc2['another_col'] type: {type(lc2['another_col'])}")
+    
+    return lc1, lc2
+
+def test_manual_mixed_columns():
+    """Manually create the problematic scenario"""
+    print("\nTesting manual mixed column scenario...")
+    
+    # Create tables that mimic the problematic situation
+    t1 = Table()
+    # Add a Quantity column (has .value attribute)
+    flux_data1 = np.array([1.0, 2.0, 3.0])  
+    t1['flux'] = Quantity(flux_data1, unit='electron/s')
+    # Add a QColumn (created from Column without unit and without .value)
+    t1['bg'] = QColumn([0.1, 0.2, 0.3], name='bg')  # Already QColumn
+    
+    t2 = Table()  
+    # Add a Quantity column
+    flux_data2 = np.array([4.0, 5.0, 6.0])
+    t2['flux'] = Quantity(flux_data2, unit='electron/s')
+    # Add a regular Column that should become QColumn when processed
+    bg_col = Column([0.4, 0.5, 0.6], name='bg')  # Regular column, no unit
+    # Manually convert it to simulate the issue
+    bg_qcol = QColumn(data=bg_col.data, name=bg_col.name)
+    t2['bg'] = bg_qcol
+    
+    print(f"t1['flux'] type: {type(t1['flux'])}")
+    print(f"t1['bg'] type: {type(t1['bg'])}")
+    print(f"t2['flux'] type: {type(t2['flux'])}")  
+    print(f"t2['bg'] type: {type(t2['bg'])}")
+    
+    try:
+        print("Attempting vstack...")
+        result = vstack([t1, t2], join_type='inner')
+        print("SUCCESS: vstack worked")
+        print(f"Result['flux'] type: {type(result['flux'])}")
+        print(f"Result['bg'] type: {type(result['bg'])}")
+        return True
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_different_column_instantiation():
+    """Test creating the exact error condition"""
+    print("\nTesting to create exact error condition...")
+    
+    # This is tricky because astropy's vstack might handle this gracefully
+    # Let me try to create the exact scenario from the error message
+    
+    from astropy.table import Table
+    
+    # Create two tables with incompatible column types
+    t1 = Table()
+    t1['col'] = Quantity([1, 2, 3], unit=None)  # Quantity with no unit
+    
+    t2 = Table() 
+    t2['col'] = QColumn([4, 5, 6], name='col')  # QColumn
+    
+    print(f"t1['col'] type: {type(t1['col'])}")
+    print(f"t2['col'] type: {type(t2['col'])}")
+    
+    try:
+        result = vstack([t1, t2], join_type='inner')
+        print("vstack succeeded unexpectedly")
+        print(f"Result type: {type(result['col'])}")
+        return True
+    except Exception as e:
+        print(f"Got expected error: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Attempting to reproduce the exact ValueError issue...")
+    print("=" * 60)
+    
+    # Test 1: Manual mixed columns
+    success1 = test_manual_mixed_columns()
+    
+    # Test 2: Different instantiation 
+    success2 = test_different_column_instantiation()
+    
+    # Test 3: Real light curve creation
+    try:
+        lc1, lc2 = create_mixed_light_curves()
+        print("\nCreated mixed light curves successfully")
+    except Exception as e:
+        print(f"Failed to create mixed light curves: {e}")
+    
+    print("\n" + "=" * 60)
+    print("Summary:")
+    print(f"Manual mixed columns: {'PASS' if success1 else 'FAIL'}")
+    print(f"Different instantiation: {'EXPECTED_ERROR' if not success2 else 'UNEXPECTED_PASS'}")

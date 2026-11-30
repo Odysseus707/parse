@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+Test that exactly replicates the user's reported scenario.
+"""
+
+import tempfile
+import csv
+import zipfile
+import os
+from backend.api.views.download.data import Record
+from backend.api.views.download.writer import CsvWriter
+
+
+def test_exact_user_scenario():
+    """Replicate the exact user scenario from the issue report."""
+    print("Testing exact user scenario...")
+    print("Input JSON format: {'text':'...', 'hidden':'...'}")
+    print("Expected: Metadata column 'hidden' should appear ONCE in CSV header")
+    print("Issue: Metadata column was repeated 10 times for 10 labelled sentences")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        writer = CsvWriter(tmpdir)
+        
+        # Create exactly the kind of data mentioned in the issue
+        # The user said they have "quite a few of these sentences" - let's use 10 like in their example
+        records = []
+        sample_texts = [
+            ("The ravioli was excellent", "The FOOD was excellent"),
+            ("Terrible customer service.", "Bad experience with staff"), 
+            ("Great price.", "Affordable and good quality"),
+            ("The pasta was overcooked", "Poor food quality"),
+            ("Friendly staff", "Good customer service"),
+            ("Too noisy", "Disturbing atmosphere"),
+            ("Perfect portion size", "Just right amount of food"),
+            ("Waited too long", "Slow service"),
+            ("Beautiful presentation", "Well plated dish"),
+            ("Not worth the money", "Overpriced menu items")
+        ]
+        
+        for i, (text, hidden_value) in enumerate(sample_texts, 1):
+            record = Record(
+                id=i,
+                data=text,
+                label=["positive" if "excellent" in text or "Great" in text or "Friendly" in text or "Perfect" in text or "Beautiful" in text else "negative"],
+                user="annotator1",
+                metadata={"hidden": hidden_value}
+            )
+            records.append(record)
+        
+        print(f"\nCreated {len(records)} records with identical metadata key 'hidden'")
+        
+        # Test header creation first
+        header = list(writer.create_header(records))
+        print(f"Generated CSV header: {header}")
+        
+        # Validate header
+        expected_base = ['id', 'data', 'label']
+        assert header[:3] == expected_base, f"Base header incorrect: {header[:3]}"
+        
+        metadata_columns = header[3:]
+        print(f"Metadata columns: {metadata_columns}")
+        
+        # Critical check: 'hidden' should appear exactly once
+        hidden_count = metadata_columns.count('hidden')
+        print(f"Count of 'hidden' column: {hidden_count}")
+        
+        assert hidden_count == 1, f"'hidden' column appears {hidden_count} times instead of 1!"
+        assert len(metadata_columns) == 1, f"Should have exactly 1 metadata column, got {len(metadata_columns)}"
+        
+        print("✅ Header validation PASSED - no column repetition")
+        
+        # Test full CSV export
+        zip_filepath = writer.write(iter(records))
+        print(f"Created export file: {zip_filepath}")
+        
+        # Extract and validate CSV content
+        with zipfile.ZipFile(zip_filepath, 'r') as zip_ref:
+            file_list = zip_ref.namelist()
+            csv_filename = file_list[0]
+            zip_ref.extract(csv_filename, tmpdir)
+            csv_filepath = os.path.join(tmpdir, csv_filename)
+            
+            with open(csv_filepath, 'r', encoding='utf-8') as csvfile:
+                reader = csv.reader(csvfile)
+                rows = list(reader)
+                
+                print(f"CSV has {len(rows)} total rows ({len(rows)-1} data rows)")
+                print(f"Header row: {rows[0]}")
+                
+                # Final validation
+                assert len(rows) == 11, f"Expected 11 rows (1 header + 10 data), got {len(rows)}"
+                assert rows[0] == ['id', 'data', 'label', 'hidden'], f"Header incorrect: {rows[0]}"
+                
+                # Check that each data row has exactly 4 columns (no extra repeated columns)
+                for i, row in enumerate(rows[1:], 1):
+                    assert len(row) == 4, f"Row {i} has {len(row)} columns instead of 4: {row}"
+                    # Also check that the hidden value is in the right place (column 4)
+                    assert len(row[3]) > 0, f"Row {i} missing hidden value: {row}"
+                
+                print("✅ CSV content validation PASSED")
+                print("✅ All data rows have correct column count")
+                print("✅ No metadata column repetition in actual CSV output")
+                
+                # Clean up
+                os.remove(csv_filepath)
+        
+        os.remove(zip_filepath)
+        
+        print("\n🎉 USER SCENARIO TEST PASSED COMPLETELY!")
+        print("✅ The metadata column repetition issue has been FIXED")
+        print(f"✅ With {len(records)} records, 'hidden' column appears exactly 1 time (not {len(records)} times)")
+        
+
+if __name__ == "__main__":
+    test_exact_user_scenario()

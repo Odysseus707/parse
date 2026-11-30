@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Test that the fix works correctly for the reported issue.
+"""
+
+import numpy as np
+from nibabel.nifti1 import Nifti1Image
+from fmralign.template_alignment import TemplateAlignment
+from nilearn.maskers import NiftiMasker
+from nilearn.image import concat_imgs
+
+def create_test_data():
+    """Create test 3D images for testing."""
+    # Create a simple 3D brain-like image
+    shape_3d = (8, 7, 6)  # Smaller for faster testing
+    data_3d = np.random.rand(*shape_3d)
+    affine = np.eye(4)
+    img_3d = Nifti1Image(data_3d, affine)
+    
+    # Create mask
+    mask_data = np.ones(shape_3d[:3])
+    mask_img = Nifti1Image(mask_data, affine)
+    
+    return img_3d, mask_img
+
+def test_original_issue_scenario():
+    """Test the exact scenario from the issue description."""
+    print("Testing original issue scenario...")
+    print("Issue: When dealing with one contrast, input images are usually 3D")
+    print("however the template is initialized as a 1 sample 4D image which")
+    print("raises an error when comparing the shapes during preprocessing.")
+    
+    # Create test data
+    img_3d, mask_img = create_test_data()
+    
+    # Simulate the scenario: 
+    # - Training data: multiple subjects, each with multiple 3D contrasts
+    # - Template gets created as 4D 
+    # - Transform with new subject using 3D inputs
+    
+    # Training data: 2 subjects, each with 3 contrasts (3D images)
+    subject1_contrasts = [img_3d] * 3  # 3 different 3D images for subject 1
+    subject2_contrasts = [img_3d] * 3  # 3 different 3D images for subject 2
+    
+    print(f"Training with list of lists: {[len(subject1_contrasts), len(subject2_contrasts)]} contrasts each")
+    
+    try:
+        masker = NiftiMasker(mask_img=mask_img)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker, n_pieces=1)
+        
+        print("Fitting TemplateAlignment with list of lists of 3D images...")
+        algo.fit([subject1_contrasts, subject2_contrasts])
+        print(f"Template created with shape: {algo.template.shape}")
+        
+        # NOW THE KEY TEST: Transform with a new subject using 3D images
+        # New subject data: 1 subject with 1 contrast (3D image)
+        new_subject_contrast = img_3d  # Single 3D image
+        
+        # For a single 3D image, we have 1 timepoint/sample
+        # So train_index should have length 1
+        train_index = [0]  # Use the single timepoint for training
+        test_index = []    # Nothing to predict (or could be empty)
+        
+        print("Calling transform with single 3D image...")
+        print(f"Input: 1 subject with 3D image, train_index length: {len(train_index)}")
+        
+        # This should now work with our fix
+        predicted = algo.transform([new_subject_contrast], train_index, test_index)
+        print("SUCCESS: Transform worked with single 3D image!")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_mixed_scenarios():
+    """Test various mixed 3D/4D scenarios."""
+    print("\n\nTesting mixed 3D/4D scenarios...")
+    
+    img_3d, mask_img = create_test_data()
+    
+    # Training with 4D images
+    img_4d = concat_imgs([img_3d] * 2)  # 2 timepoints
+    training_data = [img_4d] * 2  # 2 subjects
+    
+    try:
+        masker = NiftiMasker(mask_img=mask_img)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker, n_pieces=1)
+        
+        print("Fitting with 4D training data...")
+        algo.fit(training_data)
+        print(f"Template shape: {algo.template.shape}")
+        
+        # Transform with 3D image (1 timepoint)
+        train_index = [0]  # 1 timepoint
+        test_index = []
+        
+        print("Transform with 3D image (1 timepoint)...")
+        predicted = algo.transform([img_3d], train_index, test_index)
+        print("SUCCESS: Mixed 3D/4D scenario worked!")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in mixed scenario: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING THE FIX FOR 3D vs 4D INCONSISTENCY ISSUE")
+    print("=" * 70)
+    
+    success1 = test_original_issue_scenario()
+    success2 = test_mixed_scenarios()
+    
+    print("\n" + "=" * 70)
+    print("RESULTS:")
+    print(f"Original issue scenario: {'FIXED' if success1 else 'STILL BROKEN'}")
+    print(f"Mixed scenarios: {'WORKING' if success2 else 'ISSUE REMAINS'}")
+    
+    if success1 and success2:
+        print("\n🎉 SUCCESS: The inconsistency issue has been resolved!")
+    else:
+        print("\n❌ FAILURE: Issues remain.")
+    print("=" * 70)

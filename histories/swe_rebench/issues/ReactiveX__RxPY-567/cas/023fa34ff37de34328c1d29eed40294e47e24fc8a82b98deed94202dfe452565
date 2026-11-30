@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Test realistic async scenario with AsyncIOThreadSafeScheduler."""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_realistic_scenario():
+    print("Testing realistic async scenario...")
+    
+    # Create a proper asyncio event loop
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    # Create observables
+    src = Subject()
+    
+    # Results tracking
+    results = []
+    errors = []
+    completed_event = threading.Event()
+    
+    def on_next(value):
+        print(f"Received: {value}")
+        results.append(value)
+        
+    def on_error(error):
+        print(f"Error: {error}")
+        errors.append(error)
+        loop.call_soon_threadsafe(loop.stop)
+        
+    def on_completed():
+        print("Completed")
+        loop.call_soon_threadsafe(loop.stop)
+    
+    # Setup the pipeline - this is a realistic scenario that would trigger the deadlock
+    pipeline = src.pipe(
+        ops.delay(0.05, scheduler=scheduler),
+        ops.map(lambda x: f"processed_{x}"),
+        ops.delay(0.05, scheduler=scheduler)
+    )
+    
+    # Subscribe
+    pipeline.subscribe(on_next, on_error, on_completed)
+    
+    # Function to add items from another thread (thread-safe usage)
+    def add_items():
+        time.sleep(0.1)  # Let the loop start
+        src.on_next("item1")
+        time.sleep(0.2)
+        src.on_next("item2") 
+        time.sleep(0.2)
+        src.on_next("item3")
+        time.sleep(0.3)
+        src.on_completed()
+    
+    # Start item producer in another thread
+    producer_thread = threading.Thread(target=add_items)
+    producer_thread.daemon = True
+    producer_thread.start()
+    
+    # Run the event loop
+    def run_loop():
+        try:
+            loop.run_forever()
+        finally:
+            loop.close()
+        completed_event.set()
+    
+    loop_thread = threading.Thread(target=run_loop)
+    loop_thread.start()
+    
+    # Wait for completion with timeout
+    success = completed_event.wait(timeout=5.0)
+    
+    if success and not errors:
+        print(f"SUCCESS: Processed {len(results)} items: {results}")
+        return True
+    else:
+        print(f"FAILURE: Completed={success}, Errors={len(errors)}, Results={len(results)}")
+        if errors:
+            print(f"Errors: {errors}")
+        # Cleanup
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except:
+            pass
+        return False
+
+if __name__ == "__main__":
+    success = test_realistic_scenario()
+    exit(0 if success else 1)

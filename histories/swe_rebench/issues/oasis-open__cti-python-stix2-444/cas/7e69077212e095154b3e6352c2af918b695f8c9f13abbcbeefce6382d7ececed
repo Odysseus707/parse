@@ -1,0 +1,202 @@
+#!/usr/bin/env python
+
+"""
+Comprehensive test to verify the fix handles various scenarios correctly
+"""
+
+import stix2.datastore
+import stix2.datastore.memory
+import stix2.v21
+
+def test_scos_and_sdos():
+    """Test mixing SCOs and SDOs in CompositeDataSource"""
+    print("Testing mix of SCOs and SDOs...")
+    
+    # Create stores
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    # Create SCO (Software)
+    sco = stix2.v21.Software(name="test-software")
+    print(f"SCO keys: {list(sco.keys())}")
+    
+    # Create SDO (Indicator)
+    sdo = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    print(f"SDO keys: {list(sdo.keys())}")
+    print(f"SDO has created: {'created' in sdo}")
+    print(f"SDO has modified: {'modified' in sdo}")
+    
+    # Add to stores
+    m1.add(sco)
+    m1.add(sdo)
+    m2.add(sco)  # Duplicate SCO
+    m2.add(sdo)  # Duplicate SDO
+    
+    # Test retrieval
+    try:
+        sco_result = c.get(sco.id)
+        print(f"✓ Retrieved SCO: {sco_result.id}")
+        
+        sdo_result = c.get(sdo.id)
+        print(f"✓ Retrieved SDO: {sdo_result.id}")
+        print(f"  SDO created: {sdo_result.created}")
+        print(f"  SDO modified: {sdo_result.modified}")
+        
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+def test_marking_definitions():
+    """Test marking definitions (have created but not modified)"""
+    print("\nTesting marking definitions...")
+    
+    # Create stores
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+    
+    # Get a marking definition
+    md = stix2.v21.TLP_WHITE
+    print(f"MD keys: {list(md.keys())}")
+    print(f"MD has created: {'created' in md}")
+    print(f"MD has modified: {'modified' in md}")
+    
+    # Add to stores
+    m1.add(md)
+    m2.add(md)  # Duplicate
+    
+    # Test retrieval
+    try:
+        md_result = c.get(md.id)
+        print(f"✓ Retrieved marking definition: {md_result.id}")
+        print(f"  MD created: {md_result.created}")
+        
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+def test_deduplicate_edge_cases():
+    """Test deduplicate function with various object types"""
+    print("\nTesting deduplicate edge cases...")
+    
+    from stix2.utils import deduplicate
+    
+    # Create various object types
+    sco = stix2.v21.Software(name="test")  # No created/modified
+    sdo = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )  # Has created and modified
+    md = stix2.v21.TLP_WHITE  # Has created, no modified
+    
+    # Test deduplication with duplicates
+    obj_list = [sco, sco, sdo, sdo, md, md]
+    
+    try:
+        result = deduplicate(obj_list)
+        print(f"✓ Deduplicated {len(obj_list)} objects to {len(result)} unique objects")
+        
+        # Check we have one of each
+        ids = [obj.id for obj in result]
+        print(f"  Unique IDs: {ids}")
+        
+        assert len(result) == 3, f"Expected 3 unique objects, got {len(result)}"
+        assert sco.id in ids, "Missing SCO"
+        assert sdo.id in ids, "Missing SDO" 
+        assert md.id in ids, "Missing marking definition"
+        
+        print("✓ All object types correctly deduplicated")
+        
+    except Exception as e:
+        print(f"✗ Error in deduplicate: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+def test_multiple_scos_same_id():
+    """Test behavior with multiple SCOs that would have the same ID"""
+    print("\nTesting multiple SCOS with same ID...")
+    
+    # Create stores
+    m1 = stix2.datastore.memory.Store()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources([m1])
+    
+    # Create identical SCOs (they should have the same deterministic ID)
+    sco1 = stix2.v21.Software(name="same-name", vendor="same-vendor", version="1.0")
+    sco2 = stix2.v21.Software(name="same-name", vendor="same-vendor", version="1.0")
+    
+    print(f"SCO1 ID: {sco1.id}")
+    print(f"SCO2 ID: {sco2.id}")
+    print(f"IDs equal: {sco1.id == sco2.id}")
+    
+    # Add both to store
+    m1.add(sco1)
+    m1.add(sco2)
+    
+    # Test retrieval - should get one of them (the last one added due to dedup logic)
+    try:
+        result = c.get(sco1.id)
+        print(f"✓ Retrieved object: {result.id}")
+        print(f"  Name: {result.name}")
+        
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("COMPREHENSIVE TESTING OF FIXES")
+    print("=" * 60)
+    
+    tests = [
+        test_scos_and_sdos,
+        test_marking_definitions,
+        test_deduplicate_edge_cases,
+        test_multiple_scos_same_id,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+            else:
+                print(f"FAILED: {test.__name__}")
+        except Exception as e:
+            print(f"EXCEPTION in {test.__name__}: {e}")
+            import traceback
+            traceback.print_exc()
+    
+    print("\n" + "=" * 60)
+    print(f"RESULTS: {passed}/{total} tests passed")
+    print("=" * 60)
+    
+    if passed == total:
+        print("🎉 ALL TESTS PASSED!")
+    else:
+        print("❌ Some tests failed")

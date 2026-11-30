@@ -1,0 +1,322 @@
+edit r7/reproduce_issue.py
+- #!/usr/bin/env python3
+"""
+Script to reproduce the 304 documentation issue.
+
+This script demonstrates that HTTP 304 responses are wrongly documented 
+as having JSON payloads following ErrorSchema.
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+
+
+def test_304_documentation_issue():
+    """Test that shows 304 is documented with ErrorSchema when it shouldn't be."""
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a simple blueprint
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    def get_test():
+        """Simple GET endpoint"""
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec - force resolve lazy components
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Force loading of all lazy components by accessing them
+        # This simulates what would happen in real usage
+        try:
+            # Try to resolve the NOT_MODIFIED reference that was seen in endpoint docs
+            components = spec_dict.get('components', {})
+            responses = components.get('responses', {})
+            
+            print("=== GLOBAL RESPONSES IN COMPONENTS ===")
+            for status_code_name, response_def in responses.items():
+                print(f"{status_code_name}: {response_def}")
+                
+            # Check if NOT_MODIFIED exists but wasn't shown initially
+            if 'NOT_MODIFIED' not in responses:
+                print("Trying to force load lazy components...")
+                # Access the component to trigger lazy loading
+                try:
+                    # This should trigger lazy loading
+                    api.spec.components._retired.response('NOT_MODIFIED')
+                except Exception:
+                    pass
+                    
+                # Get fresh spec dict
+                spec_dict = api.spec.to_dict()
+                components = spec_dict.get('components', {})
+                responses = components.get('responses', {})
+                
+                print("\n=== AFTER LAZY LOADING ===")
+                for status_code_name, response_def in responses.items():
+                    print(f"{status_code_name}: {response_def}")
+            
+            # Check specifically for 304
+            if 'NOT_MODIFIED' in responses:
+                not_modified_response = responses['NOT_MODIFIED']
+                print(f"\n=== ISSUE ANALYSIS ===")
+                print(f"304 (NOT_MODIFIED) response definition:")
+                print(json.dumps(not_modified_response, indent=2))
+                
+                # Check if it has a schema (it shouldn't for 304)
+                content = not_modified_response.get('content', {})
+                if content:
+                    print(f"\n❌ PROBLEM: 304 response has content/schema when it should be empty!")
+                    print(f"Content: {content}")
+                    return True
+                else:
+                    print(f"\n✅ OK: 304 response correctly has no content")
+                    return False
+            else:
+                print("304 (NOT_MODIFIED) not found in global responses")
+                
+                # Let's check what HTTP status codes ARE registered
+                import http
+                print("\nChecking which HTTP status codes are registered...")
+                for status in http.HTTPStatus:
+                    status_component_name = status.name
+                    if status_component_name in responses:
+                        response_def = responses[status_component_name]
+                        content = response_def.get('content', {})
+                        if content and status.value in [204, 304]:
+                            print(f"❌ WRONG: {status.value} ({status.name}) has content: {content}")
+                        elif not content and status.value in [204, 304]:
+                            print(f"✅ CORRECT: {status.value} ({status.name}) has no content")
+                        elif content:
+                            print(f"ℹ️  INFO: {status.value} ({status.name}) has content (expected)")
+                
+                return False
+                
+        except Exception as e:
+            print(f"Error during lazy loading test: {e}")
+            return False
+
+
+def test_specific_endpoint_documentation():
+    """Test documentation for a specific endpoint that might use 304."""
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint with ETag enabled
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    @blp.etag
+    @blp.response(200)
+    def get_test():
+        """GET endpoint with ETag"""
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        print("\n=== SPECIFIC ENDPOINT DOCUMENTATION ===")
+        paths = spec_dict.get('paths', {})
+        for path, path_def in paths.items():
+            for method, method_def in path_def.items():
+                responses = method_def.get('responses', {})
+                print(f"Path: {path}, Method: {method}")
+                for status_code, response_def in responses.items():
+                    print(f"  {status_code}: {response_def}")
+                    
+                    # Check if 304 has content when it shouldn't
+                    if str(status_code) == '304':
+                        content = response_def.get('content', {})
+                        if content:
+                            print(f"    ❌ PROBLEM: Endpoint 304 has content when it shouldn't!")
+                        else:
+                            print(f"    ✅ OK: Endpoint 304 correctly has no content")
+
+
+if __name__ == '__main__':
+    print("Testing 304 documentation issue...")
+    
+    # Test global response registration
+    issue_found = test_304_documentation_issue()
+    
+    # Test specific endpoint documentation
+    test_specific_endpoint_documentation()
+    
+    if issue_found:
+        print("\n🔍 CONFIRMED: Issue reproduced - 304 responses are documented with ErrorSchema")
+        exit(1)
+    else:
+        print("\n✅ No issue found - 304 responses are correctly documented")
+        exit(0)
++ #!/usr/bin/env python3
+"""
+Script to reproduce the 304 documentation issue.
+
+This script demonstrates that HTTP 304 responses are wrongly documented 
+as having JSON payloads following ErrorSchema.
+"""
+
+import json
+import http
+from flask import Flask
+from flask_smorest import Api, Blueprint
+
+
+def test_global_response_registration():
+    """Test that shows which HTTP status codes are registered globally and their content."""
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Don't register any blueprints to test pure global registration
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check global responses in components
+        components = spec_dict.get('components', {})
+        responses = components.get('responses', {})
+        
+        print("=== ALL REGISTERED GLOBAL RESPONSES ===")
+        problematic_codes = []
+        
+        for status_code_name, response_def in responses.items():
+            content = response_def.get('content', {})
+            # Try to map back to HTTP status code value
+            status_value = None
+            try:
+                # Find the HTTP status enum member by name
+                for status_enum in http.HTTPStatus:
+                    if status_enum.name == status_code_name:
+                        status_value = status_enum.value
+                        break
+            except:
+                pass
+                
+            print(f"{status_code_name} ({status_value}): has_content={bool(content)}")
+            
+            # Check for problematic status codes that should not have content
+            if content and status_value in [204, 304]:
+                print(f"  ❌ PROBLEM: {status_value} should not have content but has: {content}")
+                problematic_codes.append(status_value)
+            elif content and 100 <= status_value < 200:
+                print(f"  ❌ PROBLEM: {status_value} (1xx) should not have content but has: {content}")
+                problematic_codes.append(status_value)
+                
+        if problematic_codes:
+            print(f"\n🔍 ISSUE CONFIRMED: Found {len(problematic_codes)} problematic status codes: {problematic_codes}")
+            return True
+        else:
+            print(f"\n✅ No problematic status codes found in global registration")
+            return False
+
+
+def test_specific_endpoint_documentation():
+    """Test documentation for a specific endpoint that references 304."""
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint with ETag enabled
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    @blp.etag
+    @blp.response(200)
+    def get_test():
+        """GET endpoint with ETag"""
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        print("\n=== SPECIFIC ENDPOINT DOCUMENTATION ===")
+        paths = spec_dict.get('paths', {})
+        for path, path_def in paths.items():
+            for method, method_def in path_def.items():
+                responses = method_def.get('responses', {})
+                print(f"Path: {path}, Method: {method}")
+                for status_code, response_def in responses.items():
+                    # Resolve $ref if present
+                    if '$ref' in response_def:
+                        ref_path = response_def['$ref']
+                        print(f"  {status_code}: {ref_path}")
+                        
+                        # Try to resolve the reference to see actual content
+                        if ref_path.startswith('#/components/responses/'):
+                            ref_name = ref_path.split('/')[-1]
+                            components = spec_dict.get('components', {})
+                            global_responses = components.get('responses', {})
+                            if ref_name in global_responses:
+                                actual_response = global_responses[ref_name]
+                                content = actual_response.get('content', {})
+                                print(f"    -> Resolves to: {actual_response}")
+                                if content and str(status_code) == '304':
+                                    print(f"    ❌ PROBLEM: Referenced 304 has content when it shouldn't!")
+                                elif str(status_code) == '304':
+                                    print(f"    ✅ OK: Referenced 304 correctly has no content")
+                    else:
+                        print(f"  {status_code}: {response_def}")
+
+
+if __name__ == '__main__':
+    print("Testing 304 documentation issue...")
+    
+    # Test global response registration
+    issue_found = test_global_response_registration()
+    
+    # Test specific endpoint documentation
+    test_specific_endpoint_documentation()
+    
+    if issue_found:
+        print("\n🔍 CONFIRMED: Issue reproduced - Some HTTP responses are documented with content when they shouldn't be")
+        exit(1)
+    else:
+        print("\n✅ No issue found with global response registration")
+        exit(0)

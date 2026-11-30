@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the CHARGELOSS propagation issue.
+
+Issue: When the CHARGELOSS flag is set in an integration ramp, all subsequent 
+groups in the ramp should be flagged as CHARGELOSS as well.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_test_ramp(ngroups, nints, nrows, ncols):
+    """Create a basic ramp model for testing."""
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def test_chargeloss_propagation_bug():
+    """
+    Test case that demonstrates the CHARGELOSS propagation bug.
+    
+    When a group is flagged as CHARGELOSS for any reason, all subsequent
+    groups in the same ramp should also be flagged.
+    """
+    print("=" * 60)
+    print("Testing CHARGELOSS propagation bug")
+    print("=" * 60)
+    
+    # Test parameters
+    ngroups, nints, nrows, ncols = 10, 1, 1, 1
+    signal_threshold = 20000.0
+    
+    # Create test ramp
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    
+    # Set all data to be BELOW threshold (so no automatic CHARGELOSS flagging)
+    ramp_model.data[0, :, 0, 0] = np.array([5000.] * ngroups, dtype=np.float32)
+    
+    # Manually flag group 3 (index 2) as CHARGELOSS 
+    CHLO = dqflags.group["CHARGELOSS"]
+    ramp_model.groupdq[0, 2, 0, 0] = CHLO
+    
+    print(f"Signal threshold: {signal_threshold}")
+    print(f"Input data (all below threshold): {ramp_model.data[0, :, 0, 0]}")
+    print(f"Input GDQ (group 2 manually flagged as CHLO): {ramp_model.groupdq[0, :, 0, 0]}")
+    print(f"CHLO value: {CHLO}")
+    
+    # Apply charge migration
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    print(f"Output GDQ: {out_model.groupdq[0, :, 0, 0]}")
+    
+    # Check the result
+    result_gdq = out_model.groupdq[0, :, 0, 0]
+    
+    # Expected: groups 2, 3, 4, 5, 6, 7, 8, 9 should all be flagged as CHARGELOSS
+    expected_gdq = np.array([0, 0, CHLO, CHLO, CHLO, CHLO, CHLO, CHLO, CHLO, CHLO], dtype=np.uint8)
+    
+    print(f"Expected GDQ (propagated): {expected_gdq}")
+    
+    # Check if propagation happened correctly
+    if np.array_equal(result_gdq, expected_gdq):
+        print("✅ PASS: CHARGELOSS propagation working correctly")
+        return True
+    else:
+        print("❌ FAIL: CHARGELOSS propagation NOT working - BUG CONFIRMED")
+        print("Only the originally flagged group retains the CHARGELOSS flag")
+        print("Subsequent groups should also be flagged but are not")
+        return False
+
+def test_multiple_pixels():
+    """
+    Test CHARGELOSS propagation across multiple pixels to ensure
+    propagation is done per-ramp, not globally.
+    """
+    print("\n" + "=" * 60)
+    print("Testing CHARGELOSS propagation across multiple pixels")
+    print("=" * 60)
+    
+    # Test parameters - 2 pixels, 8 groups each
+    ngroups, nints, nrows, ncols = 8, 1, 1, 2
+    signal_threshold = 20000.0
+    
+    # Create test ramp
+    ramp_model = create_test_ramp(ngroups, nints, nrows, ncols)
+    
+    # Set all data to be BELOW threshold
+    ramp_model.data[0, :, 0, :] = np.array([[5000.] * ngroups, [5000.] * ngroups]).T
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Manually flag group 3 (index 2) as CHARGELOSS for pixel 0
+    # and group 5 (index 4) as CHARGELOSS for pixel 1
+    ramp_model.groupdq[0, 2, 0, 0] = CHLO  # Pixel 0, group 2
+    ramp_model.groupdq[0, 4, 0, 1] = CHLO  # Pixel 1, group 4
+    
+    print(f"Input GDQ pixel 0: {ramp_model.groupdq[0, :, 0, 0]}")
+    print(f"Input GDQ pixel 1: {ramp_model.groupdq[0, :, 0, 1]}")
+    
+    # Apply charge migration
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    print(f"Output GDQ pixel 0: {out_model.groupdq[0, :, 0, 0]}")
+    print(f"Output GDQ pixel 1: {out_model.groupdq[0, :, 0, 1]}")
+    
+    # Expected: 
+    # Pixel 0: groups 2,3,4,5,6,7 should be flagged (propagate from group 2)
+    # Pixel 1: groups 4,5,6,7 should be flagged (propagate from group 4)
+    expected_pixel0 = np.array([0, 0, CHLO, CHLO, CHLO, CHLO, CHLO, CHLO], dtype=np.uint8)
+    expected_pixel1 = np.array([0, 0, 0, 0, CHLO, CHLO, CHLO, CHLO], dtype=np.uint8)
+    
+    result_pixel0 = out_model.groupdq[0, :, 0, 0]
+    result_pixel1 = out_model.groupdq[0, :, 0, 1]
+    
+    pixel0_ok = np.array_equal(result_pixel0, expected_pixel0)
+    pixel1_ok = np.array_equal(result_pixel1, expected_pixel1)
+    
+    if pixel0_ok and pixel1_ok:
+        print("✅ PASS: Multi-pixel CHARGELOSS propagation working correctly")
+        return True
+    else:
+        print("❌ FAIL: Multi-pixel CHARGELOSS propagation NOT working")
+        if not pixel0_ok:
+            print(f"Pixel 0 - Expected: {expected_pixel0}, Got: {result_pixel0}")
+        if not pixel1_ok:
+            print(f"Pixel 1 - Expected: {expected_pixel1}, Got: {result_pixel1}")
+        return False
+
+if __name__ == "__main__":
+    # Run the reproduction tests
+    test1_passed = test_chargeloss_propagation_bug()
+    test2_passed = test_multiple_pixels()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY")
+    print("=" * 60)
+    if test1_passed and test2_passed:
+        print("✅ All tests PASSED - CHARGELOSS propagation is working correctly")
+    else:
+        print("❌ Some tests FAILED - CHARGELOSS propagation needs to be fixed")
+        if not test1_passed:
+            print("  - Basic propagation test failed")
+        if not test2_passed:
+            print("  - Multi-pixel propagation test failed")

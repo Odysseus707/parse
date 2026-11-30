@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix handles various scenarios correctly.
+"""
+
+import stix2.datastore
+import stix2.datastore.memory
+import stix2.v21
+from stix2.utils import deduplicate
+from stix2.versioning import sort_objects_by_version, deduplicate_and_sort, has_version, get_version_string
+
+
+def test_helper_functions():
+    """Test the new helper functions."""
+    print("=== Testing Helper Functions ===")
+    
+    # Test with SDO (has version fields)
+    indicator = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    
+    # Test with SCO (no version fields)
+    software = stix2.v21.Software(name="test-software")
+    
+    # Test has_version
+    assert has_version(indicator) == True, "Indicator should have version"
+    assert has_version(software) == False, "Software should not have version"
+    print("✓ has_version works correctly")
+    
+    # Test get_version_string
+    indicator_version = get_version_string(indicator)
+    software_version = get_version_string(software)
+    assert indicator_version is not None, "Indicator should have version string"
+    assert software_version is None, "Software should not have version string"
+    print("✓ get_version_string works correctly")
+    
+    # Test sort_objects_by_version
+    sorted_indicators = sort_objects_by_version([indicator], reverse=True)
+    assert len(sorted_indicators) == 1, "Should sort indicators correctly"
+    print("✓ sort_objects_by_version works for versioned objects")
+    
+    sorted_unversioned = sort_objects_by_version([software], reverse=True)
+    assert len(sorted_unversioned) == 1, "Should sort unversioned objects correctly"
+    print("✓ sort_objects_by_version works for unversioned objects")
+    
+    # Mixed sorting
+    mixed_sorted = sort_objects_by_version([indicator, software], reverse=True)
+    assert len(mixed_sorted) == 2, "Should sort mixed objects correctly"
+    print("✓ sort_objects_by_version works for mixed objects")
+    
+    # Test deduplicate_and_sort
+    dup_software1 = stix2.v21.Software(name="duplicate-test")
+    dup_software2 = stix2.v21.Software(name="duplicate-test")  # Different ID but same content
+    
+    deduped_unversioned = deduplicate_and_sort([dup_software1, dup_software2, software])
+    # Should keep both since they have different IDs
+    assert len(deduped_unversioned) == 3, f"Expected 3 objects, got {len(deduped_unversioned)}"
+    print("✓ deduplicate_and_sort works for unversioned objects")
+    
+    # Test deduplicate function directly
+    deduped_via_utils = deduplicate([dup_software1, dup_software2, software])
+    assert len(deduped_via_utils) == 3, f"Utils deduplicate should work, got {len(deduped_via_utils)}"
+    print("✓ deduplicate function works correctly")
+
+
+def test_composite_with_multiple_sources():
+    """Test CompositeDataSource with multiple memory sources containing mixed object types."""
+    print("\n=== Testing CompositeDataSource with Mixed Objects ===")
+    
+    # Create multiple memory stores
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    m3 = stix2.datastore.memory.MemoryStore()
+    
+    # Create composite datasource
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source, m3.source))
+    
+    # Add versioned objects (SDOs)
+    indicator1 = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'aaaaaaaaaabbbbbbbbbbccccccccdd']",
+        pattern_type="stix"
+    )
+    
+    indicator2 = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"], 
+        pattern="[file:hashes.MD5 = 'eeeeeeeeefffffffffffgggggggggghh']",
+        pattern_type="stix"
+    )
+    
+    # Add unversioned objects (SCOs)
+    software1 = stix2.v21.Software(name="nginx")
+    software2 = stix2.v21.Software(name="apache")
+    
+    # Add objects to different stores
+    m1.add(indicator1)
+    m1.add(software1)
+    m2.add(indicator1)  # Duplicate
+    m2.add(software2)
+    m3.add(indicator2)
+    m3.add(software1)   # Duplicate
+    
+    # Test retrieval
+    retrieved_indicator = c.get(indicator1.id)
+    assert retrieved_indicator is not None, "Should retrieve indicator"
+    assert retrieved_indicator.id == indicator1.id, "Should get correct indicator"
+    print("✓ CompositeDataSource retrieves SDOs correctly")
+    
+    retrieved_software = c.get(software1.id)
+    assert retrieved_software is not None, "Should retrieve software"
+    assert retrieved_software.id == software1.id, "Should get correct software"
+    print("✓ CompositeDataSource retrieves SCOs correctly")
+    
+    # Test all_versions
+    indicator_versions = c.all_versions(indicator1.id)
+    assert indicator_versions is not None, "Should get indicator versions"
+    print("✓ CompositeDataSource all_versions works for SDOs")
+    
+    software_versions = c.all_versions(software1.id)
+    assert software_versions is not None, "Should get software versions"
+    print("✓ CompositeDataSource all_versions works for SCOs")
+
+
+def test_edge_cases():
+    """Test edge cases and error conditions."""
+    print("\n=== Testing Edge Cases ===")
+    
+    # Empty list handling
+    empty_result = deduplicate([])
+    assert empty_result == [], "Empty list should return empty list"
+    print("✓ deduplicate handles empty list")
+    
+    empty_sorted = sort_objects_by_version([])
+    assert empty_sorted == [], "Empty list should return empty list"
+    print("✓ sort_objects_by_version handles empty list")
+    
+    # Single object handling
+    single_software = stix2.v21.Software(name="single")
+    single_dedup = deduplicate([single_software])
+    assert len(single_dedup) == 1, "Single object should remain"
+    print("✓ deduplicate handles single object")
+    
+    single_sorted = sort_objects_by_version([single_software])
+    assert len(single_sorted) == 1, "Single object should remain"
+    print("✓ sort_objects_by_version handles single object")
+
+
+def test_backward_compatibility():
+    """Ensure we didn't break existing functionality."""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Test with traditional versioned objects
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+    
+    # Create versioned objects
+    indicator1 = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    
+    indicator2 = stix2.v21.Indicator(
+        indicator_types=["malicious-activity"],
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    ) 
+    
+    # Same indicator, different timestamps would be handled by versioning system
+    # but for this test we'll just ensure basic functionality works
+    
+    m1.add(indicator1)
+    m2.add(indicator1)  # Duplicate
+    
+    result = c.get(indicator1.id)
+    assert result is not None, "Should retrieve versioned object"
+    assert 'created' in result, "Should have created field"
+    assert 'modified' in result, "Should have modified field"
+    print("✓ Backward compatibility maintained for versioned objects")
+
+
+if __name__ == "__main__":
+    print("Running comprehensive tests for STIX2 field access fix...")
+    
+    try:
+        test_helper_functions()
+        test_composite_with_multiple_sources()
+        test_edge_cases()
+        test_backward_compatibility()
+        
+        print("\n=== ALL TESTS PASSED ===")
+        print("The fix successfully handles:")
+        print("- Objects with version fields (SDOs)")
+        print("- Objects without version fields (SCOs)")  
+        print("- Mixed object types in CompositeDataSource")
+        print("- Backward compatibility with existing code")
+        print("- Edge cases and error conditions")
+        
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        exit(1)

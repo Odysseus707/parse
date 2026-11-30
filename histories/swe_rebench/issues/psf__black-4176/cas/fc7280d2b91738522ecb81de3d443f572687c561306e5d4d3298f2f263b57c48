@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the cache filename too long issue.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+# Add src to path so we can import black modules
+sys.path.insert(0, 'src')
+
+from black.mode import Mode
+from black.cache import get_cache_file, Cache
+
+
+def test_cache_filename_length():
+    """Test that demonstrates the cache filename length issue."""
+    print("Testing cache filename length...")
+    
+    # Create a default mode
+    mode = Mode()
+    
+    # Get the cache file path
+    cache_file = get_cache_file(mode)
+    print(f"Cache file path: {cache_file}")
+    print(f"Cache filename length: {len(cache_file.name)}")
+    print(f"Full path length: {len(str(cache_file))}")
+    
+    # Check individual parts
+    cache_key = mode.get_cache_key()
+    print(f"Cache key: {cache_key}")
+    print(f"Cache key length: {len(cache_key)}")
+    
+    # Test with eCryptFS limit (143 chars)
+    ecryptfs_limit = 143
+    filename_limit = len(cache_file.name)
+    
+    if filename_limit > ecryptfs_limit:
+        print(f"\n❌ ISSUE REPRODUCED: Cache filename ({filename_limit} chars) exceeds eCryptFS limit ({ecryptfs_limit} chars)")
+        print(f"Excess: {filename_limit - ecryptfs_limit} characters")
+        
+        # Show the breakdown
+        parts = cache_key.split('.')
+        print("\nCache key breakdown:")
+        for i, part in enumerate(parts):
+            print(f"  Part {i}: {part[:30]}{'...' if len(part) > 30 else ''} (len={len(part)})")
+            
+        return True
+    else:
+        print(f"✅ Cache filename is within limits ({filename_limit} <= {ecryptfs_limit})")
+        return False
+
+
+def test_actual_error_simulation():
+    """Simulate the actual error by trying to access a file with a long name."""
+    print("\n" + "="*50)
+    print("Testing actual filesystem error simulation...")
+    
+    # Create a temporary directory
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Create a very long filename (simulate the cache filename issue)
+        very_long_filename = "cache." + "A" * 150 + ".pickle"
+        long_file_path = temp_path / very_long_filename
+        
+        print(f"Attempting to create file with name length: {len(long_file_path.name)}")
+        
+        try:
+            # This might fail on systems with filename limits
+            long_file_path.touch()
+            print("✅ File creation succeeded (your system may not have strict limits)")
+            return False
+        except OSError as e:
+            if e.errno == 36:  # File name too long
+                print(f"❌ FILE NAME TOO LONG ERROR REPRODUCED: {e}")
+                return True
+            else:
+                print(f"Different OSError occurred: {e}")
+                return False
+        except Exception as e:
+            print(f"Different error occurred: {e}")
+            return False
+
+
+def test_cache_read_write_with_long_names():
+    """Test cache read/write operations that might trigger the filename issue."""
+    print("\n" + "="*50)
+    print("Testing cache read/write with potentially long filenames...")
+    
+    mode = Mode()
+    cache_file = get_cache_file(mode)
+    
+    print(f"Cache file to test: {cache_file}")
+    print(f"Does it exist? {cache_file.exists()}")
+    
+    try:
+        # This is where the original error occurs - in Cache.read()
+        cache = Cache.read(mode)
+        print("✅ Cache.read() succeeded")
+        
+        # Try to write something to test the write path too
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as tmp:
+            tmp.write("# Test file\nprint('hello')\n")
+            tmp_path = Path(tmp.name)
+            
+        try:
+            cache.write([tmp_path])
+            print("✅ Cache.write() succeeded")
+        finally:
+            # Clean up
+            tmp_path.unlink(missing_ok=True)
+            
+        return False
+    except OSError as e:
+        if e.errno == 36:  # File name too long
+            print(f"❌ CACHE FILENAME ERROR REPRODUCED: {e}")
+            return True
+        else:
+            print(f"Different OSError in cache operations: {e}")
+            return False
+    except Exception as e:
+        print(f"Different error in cache operations: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Black Cache Filename Length Issue Reproduction Script")
+    print("=" * 50)
+    
+    issue_found = False
+    
+    # Test 1: Check filename length
+    issue_found |= test_cache_filename_length()
+    
+    # Test 2: Simulate actual filesystem error
+    issue_found |= test_actual_error_simulation()
+    
+    # Test 3: Test actual cache operations
+    issue_found |= test_cache_read_write_with_long_names()
+    
+    print("\n" + "="*50)
+    if issue_found:
+        print("🚨 ISSUE SUCCESSFULLY REPRODUCED")
+        sys.exit(1)
+    else:
+        print("✅ No issues found (your environment may not be affected)")
+        sys.exit(0)

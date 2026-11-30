@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""
+Performance demonstration of the try-first-fallback optimization.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def demonstrate_performance_improvement():
+    """Demonstrate the performance improvement with the fix"""
+    print("=== Performance Improvement Demonstration ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "perf_store"
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False  # The scenario where fix matters most
+        
+        # Add artificial delay to mkdir to simulate SFTP latency
+        original_mkdir = Path.mkdir
+        mkdir_delay = 0.02  # 20ms delay to make difference visible
+        
+        def slow_mkdir(self, *args, **kwargs):
+            time.sleep(mkdir_delay)
+            return original_mkdir(self, *args, **kwargs)
+        
+        Path.mkdir = slow_mkdir
+        
+        try:
+            store = Store(backend=backend, levels={"perf/": [1]})
+            store.create()
+            
+            with store:
+                print("Storing multiple items to demonstrate performance pattern...")
+                
+                # Store items to same directory - only first should be slow
+                times = []
+                for i in range(5):
+                    start = time.time()
+                    store.store(f"perf/samedir/key{i}", f"data{i}".encode())
+                    elapsed = time.time() - start
+                    times.append(elapsed)
+                    print(f"  Store {i+1}: {elapsed:.3f}s")
+                
+                print(f"\nPerformance analysis:")
+                print(f"  First store: {times[0]:.3f}s (creates directory)")
+                print(f"  Subsequent stores avg: {sum(times[1:])/len(times[1:]):.3f}s (no mkdir needed)")
+                print(f"  Speedup ratio: {times[0]/(sum(times[1:])/len(times[1:])):.1f}x")
+                
+                # Store to new directory
+                start = time.time()
+                store.store("perf/newdir/singlekey", b"new data")
+                new_dir_time = time.time() - start
+                print(f"\n  New directory store: {new_dir_time:.3f}s (creates new directory)")
+                
+                print(f"\nKEY BENEFITS:")
+                print(f"  ✓ Store creation is fast (no upfront mkdir overhead)")
+                print(f"  ✓ Most store operations are fast (directory reuse)")
+                print(f"  ✓ Missing directories handled gracefully (fault tolerant)")
+                print(f"  ✓ No need for expensive pre-creation of all directories")
+                
+        finally:
+            Path.mkdir = original_mkdir
+
+
+def show_operational_benefits():
+    """Show the operational benefits of the approach"""
+    print("\n=== Operational Benefits ===\n")
+    
+    print("BEFORE (traditional approach):")
+    print("  - Either pre-create ALL directories upfront (slow creation)")
+    print("  - OR always call mkdir before every store (slow operations)")
+    print()
+    
+    print("AFTER (try-first-fallback approach):")
+    print("  - Store creation is fast (no upfront cost)")
+    print("  - First store to new directory pays mkdir cost (inevitable)")
+    print("  - Subsequent stores to same directory are fast (no mkdir calls)")
+    print("  - Robust against directory loss (self-healing)")
+    print()
+    
+    print("USE CASES IMPROVED:")
+    print("  ✓ Interactive store creation (fast)")
+    print("  ✓ Bulk data storage (mostly fast after warmup)")
+    print("  ✓ SFTP backends (minimizes network round-trips)")
+    print("  ✓ Unit tests (no need for special workarounds)")
+
+
+if __name__ == "__main__":
+    demonstrate_performance_improvement()
+    show_operational_benefits()
+    print("\n=== Performance Demo Complete ===")

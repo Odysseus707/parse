@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the artifact cleanup fix works in various scenarios.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+# Add the src directory to the path so we can import briefcase
+import sys
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command that simulates the real behavior"""
+    platform = 'tester'
+    output_format = 'dummy'
+    description = 'Test create command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        # Mock subprocess for testing
+        self.subprocess = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.bundle'.format(app=app)
+
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.binary'.format(app=app)
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+
+def test_scenario(name, app_requires, existing_artifacts=None):
+    """Test a specific scenario"""
+    print(f"\n=== Testing Scenario: {name} ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / 'tester'
+        platform_path.mkdir(parents=True)
+        
+        # Create an app config
+        app = AppConfig(
+            app_name='test_app',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app for reproduction',
+            sources=['src/test_app'],
+            requires=app_requires
+        )
+        
+        # Create the command
+        command = TestCreateCommand(base_path=base_path, apps={'test_app': app})
+        
+        # Simulate the bundle path and app_packages path
+        bundle_path = platform_path / 'test_app.bundle'
+        bundle_path.mkdir(parents=True)
+        app_packages_path = bundle_path / 'app_packages'
+        
+        # Create the briefcase.toml file with paths
+        briefcase_toml = bundle_path / 'briefcase.toml'
+        briefcase_toml.write_text("""
+[paths]
+app_path = "app"
+app_packages_path = "app_packages"
+support_path = "support"
+""")
+        
+        print(f"App requires: {app_requires}")
+        
+        # Create existing artifacts if specified
+        if existing_artifacts:
+            app_packages_path.mkdir(parents=True)
+            print("Creating existing artifacts:")
+            for artifact in existing_artifacts:
+                artifact_path = app_packages_path / artifact
+                if artifact.endswith('/'):
+                    # Directory
+                    artifact_path.mkdir(parents=True)
+                    print(f"  - Created directory: {artifact}")
+                else:
+                    # File
+                    artifact_path.touch()
+                    print(f"  - Created file: {artifact}")
+        
+        print("--- Running install_app_dependencies ---")
+        
+        # This should clean up old artifacts and install new ones (mocked)
+        command.install_app_dependencies(app)
+        
+        # Check results
+        print("Results:")
+        if app_packages_path.exists():
+            remaining_items = list(app_packages_path.iterdir())
+            print(f"  Items remaining in app_packages: {len(remaining_items)}")
+            for item in sorted(remaining_items):
+                item_type = "DIR" if item.is_dir() else "FILE"
+                print(f"    {item_type}: {item.name}")
+            
+            # If there were existing artifacts, they should all be gone
+            if existing_artifacts:
+                old_artifacts_remaining = []
+                for artifact in existing_artifacts:
+                    artifact_name = artifact.rstrip('/')
+                    if (app_packages_path / artifact_name).exists():
+                        old_artifacts_remaining.append(artifact_name)
+                
+                if old_artifacts_remaining:
+                    print(f"  ❌ FAIL: Old artifacts still present: {old_artifacts_remaining}")
+                    return False
+                else:
+                    print("  ✅ PASS: All old artifacts cleaned up")
+            
+            # Check that subprocess was called appropriately
+            if app_requires:
+                if command.subprocess.run.called:
+                    print("  ✅ PASS: pip install was called")
+                else:
+                    print("  ❌ FAIL: pip install was not called")
+                    return False
+            else:
+                print("  ✅ PASS: No dependencies to install")
+        else:
+            if not existing_artifacts and not app_requires:
+                print("  ✅ PASS: app_packages directory not created (expected)")
+            else:
+                print("  ❌ FAIL: app_packages directory missing unexpectedly")
+                return False
+        
+        return True
+
+
+def main():
+    print("=== Comprehensive Test Suite for Artifact Cleanup Fix ===")
+    
+    all_passed = True
+    
+    # Test Case 1: Normal case with existing artifacts
+    all_passed &= test_scenario(
+        name="Normal case with existing artifacts",
+        app_requires=['requests', 'click'],
+        existing_artifacts=[
+            'old_package-1.0.0.dist-info/',
+            'another_package-2.1.3.dist-info/',
+            'old_extension.so',
+            'legacy_module.cpython-39-x86_64-linux-gnu.so',
+            'old_module.py'
+        ]
+    )
+    
+    # Test Case 2: No existing artifacts, has dependencies
+    all_passed &= test_scenario(
+        name="No existing artifacts, has dependencies",
+        app_requires=['django', 'celery'],
+        existing_artifacts=None
+    )
+    
+    # Test Case 3: Has existing artifacts, no new dependencies  
+    all_passed &= test_scenario(
+        name="Has existing artifacts, no new dependencies",
+        app_requires=[],
+        existing_artifacts=[
+            'some_old_package-1.2.3.dist-info/',
+            'old_binary.so'
+        ]
+    )
+    
+    # Test Case 4: Empty app_packages directory
+    all_passed &= test_scenario(
+        name="Empty app_packages directory",
+        app_requires=['flask'],
+        existing_artifacts=[]
+    )
+    
+    # Test Case 5: Nested directories in artifacts
+    all_passed &= test_scenario(
+        name="Nested directories in artifacts",
+        app_requires=['numpy'],
+        existing_artifacts=[
+            'deeply/nested/structure/',
+            'complex_package-2.0.0.dist-info/',
+            'subdir/another_file.py',
+            'regular_file.txt'
+        ]
+    )
+    
+    print(f"\n{'='*60}")
+    if all_passed:
+        print("🎉 ALL TESTS PASSED! The artifact cleanup fix is working correctly.")
+        return True
+    else:
+        print("❌ SOME TESTS FAILED! The fix needs more work.")
+        return False
+
+
+if __name__ == '__main__':
+    success = main()
+    sys.exit(0 if success else 1)

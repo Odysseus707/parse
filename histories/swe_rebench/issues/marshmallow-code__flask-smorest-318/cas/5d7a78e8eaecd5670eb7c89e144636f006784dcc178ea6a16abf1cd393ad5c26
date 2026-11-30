@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Final reproduction script showing the exact issue.
+"""
+
+from flask import Flask
+from flask_smorest import Api
+import json
+
+
+def demonstrate_the_issue():
+    """Demonstrate that 304 is wrongly documented with ErrorSchema"""
+    print("=== DEMONSTRATING THE ISSUE ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    with app.app_context():
+        # Manually trigger registration of 304 response to see what gets documented
+        # This mimics what happens in _register_responses()
+        import http
+        status = http.HTTPStatus.NOT_MODIFIED  # 304
+        
+        response = {
+            "description": status.phrase,
+            "schema": api.ERROR_SCHEMA,  # This is the PROBLEM
+        }
+        
+        print(f"BEFORE prepare_response for 304 {status.name}:")
+        print(f"  Response: {response}")
+        
+        # Apply the same preparation that happens in _register_responses
+        from flask_smorest.utils import prepare_response
+        from flask_smorest.spec.constants import DEFAULT_RESPONSE_CONTENT_TYPE
+        prepare_response(response, api.spec, DEFAULT_RESPONSE_CONTENT_TYPE)
+        
+        print(f"AFTER prepare_response for 304 {status.name}:")
+        print(f"  Response: {response}")
+        
+        # Register it 
+        api.spec.components.response(status.name, response, lazy=False)
+        
+        # Generate the full spec
+        spec_dict = api.spec.to_dict()
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        if 'NOT_MODIFIED' in responses:
+            not_modified_response = responses['NOT_MODIFIED']
+            print(f"\nFINAL DOCUMENTATION for 304 NOT_MODIFIED:")
+            print(json.dumps(not_modified_response, indent=2))
+            
+            # Check if it has content (it shouldn't!)
+            has_content = 'content' in not_modified_response
+            print(f"\nISSUE CONFIRMED:")
+            print(f"  304 NOT_MODIFIED has 'content': {has_content}")
+            if has_content:
+                print(f"  Content includes schema reference: {not_modified_response['content']}")
+                print(f"  ^^^ THIS IS WRONG! HTTP 304 responses MUST NOT have message bodies!")
+        
+        # Show what it SHOULD look like according to HTTP specs
+        print(f"\nWHAT IT SHOULD LOOK LIKE:")
+        correct_304 = {
+            "description": "Not Modified"
+            # NO content, NO schema - just description
+        }
+        print(json.dumps(correct_304, indent=2))
+        
+        return has_content  # True means issue exists
+
+
+def show_other_problematic_codes():
+    """Show that other codes have the same issue"""
+    print("\n=== OTHER PROBLEMATIC CODES ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    with app.app_context():
+        import http
+        problematic_codes = [100, 101, 204, 304]  # Sample of codes without bodies
+        
+        for code in problematic_codes:
+            try:
+                status = http.HTTPStatus(code)
+                
+                # Create the same problematic response
+                response = {
+                    "description": status.phrase,
+                    "schema": api.ERROR_SCHEMA,
+                }
+                
+                from flask_smorest.utils import prepare_response
+                from flask_smorest.spec.constants import DEFAULT_RESPONSE_CONTENT_TYPE
+                prepare_response(response, api.spec, DEFAULT_RESPONSE_CONTENT_TYPE)
+                
+                api.spec.components.response(status.name, response, lazy=False)
+                
+                spec_dict = api.spec.to_dict()
+                responses = spec_dict.get('components', {}).get('responses', {})
+                
+                if status.name in responses:
+                    actual_response = responses[status.name]
+                    has_content = 'content' in actual_response
+                    
+                    status_text = "WRONG" if has_content else "CORRECT"
+                    print(f"  {code:3d} {status.name:20s}: has_content={has_content} [{status_text}]")
+                    
+            except Exception as e:
+                print(f"  {code:3d} ERROR: {e}")
+
+
+if __name__ == '__main__':
+    issue_exists = demonstrate_the_issue()
+    show_other_problematic_codes()
+    
+    print(f"\n{'='*50}")
+    print("SUMMARY:")
+    print("The issue is CONFIRMED!" if issue_exists else "Issue status unclear")
+    print("")
+    print("Root cause: In spec/__init__.py, _register_responses() registers")
+    print("ALL HTTP status codes with ERROR_SCHEMA, including those that")
+    print("must not have response bodies according to HTTP specifications:")
+    print("  - 1xx (Informational) responses")
+    print("  - 204 (No Content)")  
+    print("  - 304 (Not Modified)")
+    print("")
+    print("Fix needed: Exclude these codes from getting ERROR_SCHEMA.")

@@ -1,0 +1,146 @@
+#!/usr/bin/env python
+"""
+Better reproduction script for the multipart field names None issue.
+
+We need to create a FieldStorage object that actually has None field names
+to reproduce the exact error from the issue description.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Transcoder
+
+def create_fieldstorage_with_none_name():
+    """Create a cgi.FieldStorage that simulates having a None field name."""
+    
+    # Create a normal multipart body
+    body = b'''\
+--FOO
+Content-Disposition: form-data; name="field1"
+
+value1
+--FOO
+Content-Disposition: form-data;
+
+value2withoutname
+--FOO--'''
+
+    # Parse with cgi.FieldStorage 
+    fp = BytesIO(body)
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+    }
+    
+    fs = cgi.FieldStorage(fp=fp, environ=environ, keep_blank_values=True)
+    print(f"Parsed {len(fs.list or [])} fields")
+    for i, field in enumerate(fs.list or []):
+        print(f"Field {i}: name={repr(field.name)}, value={repr(field.value)}")
+        
+    return fs
+
+def test_direct_transcode_fs():
+    """Test the transcode_fs method directly with a FieldStorage."""
+    
+    # First, let's try to create a FieldStorage manually with None name
+    class MockField:
+        def __init__(self, name, value, filename=None):
+            self.name = name
+            self.value = value
+            self.filename = filename
+            
+    class MockFieldStorage:
+        def __init__(self, fields):
+            self.list = fields
+            
+    # Create fields, one with None name
+    fields = [
+        MockField("normal_field", "normal_value"),
+        MockField(None, "none_name_value"),  # This should cause the error
+        MockField("another_field", "another_value", "file.txt")
+    ]
+    
+    fs = MockFieldStorage(fields)
+    
+    # Try to transcode
+    t = Transcoder('latin1')
+    print("Attempting to transcode FieldStorage with None field name...")
+    try:
+        result = t.transcode_fs(fs, 'multipart/form-data; boundary=TEST')
+        print("SUCCESS: No error occurred!")
+        return True
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"REPRODUCED ORIGINAL ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+        else:
+            print(f"DIFFERENT ATTRIBUTE ERROR: {e}")
+            raise
+    except Exception as e:
+        print(f"OTHER ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        raise
+
+def test_with_real_cgi_parsing():
+    """Test with real cgi parsing that might produce None names."""
+    # Try a malformed multipart that could produce None names
+    body = b'''\
+--FOO
+Content-Disposition: form-data; name="field1"
+
+value1
+--FOO
+Content-Disposition: form-data; 
+
+value2  # Empty name attribute
+--FOO--'''
+
+    fp = BytesIO(body)
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+    }
+    
+    fs = cgi.FieldStorage(fp=fp, environ=environ, keep_blank_values=True)
+    print(f"\nReal CGI parsing produced {len(fs.list or [])} fields:")
+    for i, field in enumerate(fs.list or []):
+        print(f"Field {i}: name={repr(field.name)}, value={repr(field.value)}")
+        
+    # Try to transcode
+    t = Transcoder('latin1')
+    print("Attempting to transcode real FieldStorage...")
+    try:
+        result = t.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("SUCCESS: No error occurred!")
+        return True
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"REPRODUCED ORIGINAL ERROR: {e}")
+            return False
+        else:
+            print(f"DIFFERENT ATTRIBUTE ERROR: {e}")
+            raise
+    except Exception as e:
+        print(f"OTHER ERROR: {e}")
+        raise
+
+if __name__ == '__main__':
+    print("=" * 70)
+    print("Testing multipart None field name issue - Better reproduction")
+    print("=" * 70)
+    
+    print("\n1. Testing with manually created FieldStorage with None name:")
+    success1 = test_direct_transcode_fs()
+    
+    print("\n2. Testing with real CGI parsing:")
+    success2 = test_with_real_cgi_parsing()
+    
+    print("\n" + "=" * 70)
+    if success1 or success2:
+        print("Successfully reproduced the issue!")
+    else:
+        print("Could not reproduce the exact error, but tested the code paths.")
+    print("=" * 70)

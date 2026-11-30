@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates that when using Matrix v3 API with session reuse,
+subsequent messages are rejected as duplicates because they all use the
+same transaction ID "0".
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix, MatrixVersion
+import json
+
+def test_transaction_id_issue():
+    """Test that demonstrates the transaction ID duplication issue."""
+    
+    print("=== Matrix Transaction ID Issue Reproduction ===")
+    
+    # Create a Matrix notification instance
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#general'],
+        version=MatrixVersion.V3
+    )
+    
+    # Mock response data
+    response_data = {
+        'room_id': '!abc123:localhost',
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    # Track the URLs that get called
+    called_urls = []
+    posted_paths = []  # Track the actual path portions
+    
+    def mock_post(url, *args, **kwargs):
+        called_urls.append(url)
+        
+        # Extract just the path portion for easier analysis
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        path = parsed.path
+        posted_paths.append(path)
+        
+        print(f"Mock POST to: {url}")
+        print(f"Path: {path}")
+        
+        # Return success response
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = json.dumps({'event_id': '$event123:localhost'})
+        return mock_resp
+    
+    def mock_get(url, *args, **kwargs):
+        print(f"Mock GET to: {url}")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = json.dumps(response_data)
+        return mock_resp
+    
+    # Apply mocks
+    with patch('requests.post', side_effect=mock_post) as mock_post_fn, \
+         patch('requests.get', side_effect=mock_get) as mock_get_fn:
+        
+        print("\n--- Sending First Message ---")
+        result1 = obj.send(body="First message")
+        print(f"First message result: {result1}")
+        
+        print("\n--- Sending Second Message ---")
+        result2 = obj.send(body="Second message")  
+        print(f"Second message result: {result2}")
+        
+        print("\n--- Sending Third Message ---")
+        result3 = obj.send(body="Third message")
+        print(f"Third message result: {result3}")
+        
+        print(f"\nTotal URLs called: {len(called_urls)}")
+        print("Called URLs:")
+        for i, url in enumerate(called_urls):
+            print(f"  {i+1}: {url}")
+            
+        print("\nPosted paths (focus on send paths):")
+        send_paths = [p for p in posted_paths if '/send/' in p]
+        for i, path in enumerate(send_paths):
+            print(f"  {i+1}: {path}")
+            
+        # Check if transaction IDs are the same (the bug)
+        txn_ids = []
+        for path in send_paths:
+            # Path looks like: /_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn_id}
+            if '/send/m.room.message/' in path:
+                txn_id = path.split('/send/m.room.message/')[-1]
+                txn_ids.append(txn_id)
+                
+        print(f"\nExtracted transaction IDs: {txn_ids}")
+        
+        if len(set(txn_ids)) == 1 and len(txn_ids) > 1:
+            print("❌ BUG CONFIRMED: All messages used the same transaction ID!")
+            print("   This means subsequent messages will be treated as duplicates.")
+            return False
+        elif len(txn_ids) > 1:
+            print("✅ GOOD: Different transaction IDs used for each message")
+            return True
+        else:
+            print("? No send paths found")
+            return None
+
+if __name__ == "__main__":
+    success = test_transaction_id_issue()
+    if success is False:
+        print("\n🐛 Issue reproduced successfully!")
+        sys.exit(1)  # Exit with error to indicate bug exists
+    elif success is True:
+        print("\n✅ No issue found - transaction IDs are properly unique!")
+        sys.exit(0)
+    else:
+        print("\n? Could not determine issue status")
+        sys.exit(2)

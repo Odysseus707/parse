@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test for the path resolution fix.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path as PathLib
+
+def test_nested_directories():
+    """Test with deeply nested directories."""
+    
+    # Create a temporary directory structure
+    base_dir = PathLib(tempfile.mkdtemp(prefix="opera_nested_"))
+    nested_dir = base_dir / "level1" / "level2" / "level3" / "service"
+    nested_dir.mkdir(parents=True)
+    
+    print(f"Base directory: {base_dir}")
+    print(f"Nested service directory: {nested_dir}")
+    
+    # Create the main TOSCA file
+    main_service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_type:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/nested_script.sh
+
+topology_template:
+  node_templates:
+    my-workstation:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+
+    test_node:
+      type: test_type
+      requirements:
+        - host: my-workstation
+"""
+    
+    # Create the referenced files
+    (nested_dir / "scripts").mkdir()
+    
+    script_content = """#!/bin/bash
+echo "Running nested script"
+"""
+    
+    # Write files
+    with open(nested_dir / "service.yaml", "w") as f:
+        f.write(main_service_content)
+        
+    with open(nested_dir / "scripts" / "nested_script.sh", "w") as f:
+        f.write(script_content)
+        
+    # Make scripts executable
+    os.chmod(nested_dir / "scripts" / "nested_script.sh", 0o755)
+    
+    try:
+        # Test from base directory with relative path
+        from opera.parser import tosca
+        from pathlib import Path, PurePath
+        
+        original_cwd = os.getcwd()
+        os.chdir(base_dir)
+        
+        print("Testing nested directory access from base...")
+        try:
+            ast = tosca.load(Path.cwd(), PurePath("level1/level2/level3/service/service.yaml"))
+            print("SUCCESS: Nested directory test passed!")
+            success1 = True
+        except Exception as e:
+            print(f"ERROR in nested test: {e}")
+            success1 = False
+            
+        # Test with absolute path
+        os.chdir(original_cwd)  # Go back to original directory
+        absolute_path = nested_dir / "service.yaml"
+        print(f"Testing with absolute path: {absolute_path}")
+        try:
+            os.chdir(base_dir)
+            ast = tosca.load(Path.cwd(), PurePath(str(absolute_path)))
+            print("SUCCESS: Absolute path test passed!")
+            success2 = True
+        except Exception as e:
+            print(f"ERROR in absolute path test: {e}")
+            success2 = False
+            
+        return success1 and success2
+            
+    finally:
+        # Clean up
+        shutil.rmtree(base_dir)
+
+def test_csar_structure():
+    """Test with CSAR-like structure."""
+    
+    # Create a CSAR-like structure
+    base_dir = PathLib(tempfile.mkdtemp(prefix="opera_csar_"))
+    csar_root = base_dir / "my_service.csar"
+    csar_root.mkdir()
+    
+    # Create TOSCA structure similar to CSAR format
+    tosca_meta_dir = csar_root / "TOSCA-Metadata"
+    tosca_meta_dir.mkdir()
+    
+    # Create main service template
+    main_service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  csar_type:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: artifacts/deploy.sh
+
+topology_template:
+  node_templates:
+    my-server:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+
+    csar_component:
+      type: csar_type
+      requirements:
+        - host: my-server
+"""
+    
+    # Create artifacts directory
+    artifacts_dir = csar_root / "artifacts"
+    artifacts_dir.mkdir()
+    
+    deploy_script = """#!/bin/bash
+echo "Deploying CSAR component"
+"""
+    
+    # Write files
+    with open(csar_root / "service.yaml", "w") as f:
+        f.write(main_service_content)
+        
+    with open(artifacts_dir / "deploy.sh", "w") as f:
+        f.write(deploy_script)
+        
+    # Make script executable
+    os.chmod(artifacts_dir / "deploy.sh", 0o755)
+    
+    try:
+        from opera.parser import tosca
+        from pathlib import Path, PurePath
+        
+        original_cwd = os.getcwd()
+        os.chdir(base_dir)
+        
+        print("Testing CSAR structure...")
+        try:
+            ast = tosca.load(Path.cwd(), PurePath("my_service.csar/service.yaml"))
+            print("SUCCESS: CSAR structure test passed!")
+            return True
+        except Exception as e:
+            print(f"ERROR in CSAR test: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+            
+    finally:
+        os.chdir(original_cwd)
+        # Clean up
+        shutil.rmtree(base_dir)
+
+if __name__ == "__main__":
+    print("=== Comprehensive Path Resolution Tests ===")
+    
+    print("\n1. Testing nested directories...")
+    success1 = test_nested_directories()
+    
+    print("\n2. Testing CSAR structure...")
+    success2 = test_csar_structure()
+    
+    if success1 and success2:
+        print("\n✅ All comprehensive tests PASSED!")
+    else:
+        print(f"\n❌ Some tests FAILED (Nested: {success1}, CSAR: {success2})")

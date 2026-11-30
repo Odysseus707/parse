@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+Debug the multipixel issue
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+# Define constants
+GOOD = dqflags.pixel["GOOD"]
+DNU = dqflags.pixel["DO_NOT_USE"] 
+CHLO = dqflags.pixel["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def create_test_ramp(ngroups=4, nints=1, nrows=2, ncols=2):
+    """Create a test ramp"""
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def debug_multipixel():
+    """Debug the multipixel issue"""
+    print("Debugging multipixel issue...")
+    
+    ramp_model = create_test_ramp()
+    signal_threshold = 15000.0
+    
+    # Pixel [0,0]: group 1 exceeds
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 20000.0  # Exceeds
+    ramp_model.data[0, 2, 0, 0] = 12000.0
+    ramp_model.data[0, 3, 0, 0] = 8000.0
+    
+    # Pixel [0,1]: group 2 exceeds
+    ramp_model.data[0, 0, 0, 1] = 10000.0
+    ramp_model.data[0, 1, 0, 1] = 12000.0
+    ramp_model.data[0, 2, 0, 1] = 20000.0  # Exceeds
+    ramp_model.data[0, 3, 0, 1] = 11000.0
+    
+    print("Input data:")
+    print("Pixel [0,0]:", ramp_model.data[0, :, 0, 0])
+    print("Pixel [0,1]:", ramp_model.data[0, :, 0, 1])
+    
+    # Let's manually trace what happens in the algorithm
+    print("\nTracing algorithm...")
+    
+    # Initial flagging
+    from jwst.charge_migration.charge_migration import flag_pixels
+    new_gdq = ramp_model.groupdq.copy()
+    chargeloss_pix = (ramp_model.data > signal_threshold) & (ramp_model.groupdq != DNU)
+    print("chargeloss_pix shape:", chargeloss_pix.shape)
+    print("Groups exceeding threshold:")
+    coords = np.where(chargeloss_pix)
+    for i in range(len(coords[0])):
+        print(f"  Integration {coords[0][i]}, Group {coords[1][i]}, Row {coords[2][i]}, Col {coords[3][i]}")
+    
+    new_gdq[chargeloss_pix] = np.bitwise_or(new_gdq[chargeloss_pix], CHLO | DNU)
+    print("After initial flagging:")
+    print("Pixel [0,0] GDQ:", new_gdq[0, :, 0, 0])
+    print("Pixel [0,1] GDQ:", new_gdq[0, :, 0, 1])
+    
+    # Now apply my propagation logic manually for debugging
+    n_ints, n_grps, n_rows, n_cols = new_gdq.shape
+    print(f"\nPropagation phase - shape: ({n_ints}, {n_grps}, {n_rows}, {n_cols})")
+    
+    for integ in range(n_ints):
+        print(f"Processing integration {integ}")
+        for row in range(n_rows):
+            for col in range(n_cols):
+                # Find groups that are flagged as CHARGELOSS in this pixel
+                chargeloss_groups = np.where(np.bitwise_and(new_gdq[integ, :, row, col], CHLO))[0]
+                print(f"  Pixel [{row},{col}] - CHARGELOSS groups: {chargeloss_groups}")
+                if len(chargeloss_groups) > 0:
+                    # Get the first group that was flagged as CHARGELOSS
+                    first_chargeloss_group = chargeloss_groups[0]
+                    print(f"    First CHARGELOSS group: {first_chargeloss_group}")
+                    # Propagate CHARGELOSS flag to all subsequent groups
+                    for grp in range(first_chargeloss_group + 1, n_grps):
+                        # Only flag groups that are not already flagged as DNU
+                        if not (new_gdq[integ, grp, row, col] & DNU):
+                            print(f"    Propagating to group {grp}")
+                            new_gdq[integ, grp, row, col] = np.bitwise_or(
+                                new_gdq[integ, grp, row, col], CHLO | DNU)
+                        else:
+                            print(f"    Skipping group {grp} (already DNU)")
+
+if __name__ == "__main__":
+    debug_multipixel()

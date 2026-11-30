@@ -1,0 +1,108 @@
+edit r1/poetry_plugin_mono_repo_deps/plugin.py
+- def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
++ def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
+
+
+def modify_pyproject_toml(config: Config, poetry: Poetry, locked_repository: LockfileRepository) -> tuple[Path | None, str | None]:
+    """
+    Modify the pyproject.toml file to replace path dependencies with named dependencies.
+    Returns (backup_path, original_content) for restoration, or (None, None) if no changes made.
+    """
+    pyproject_path = poetry.pyproject.path
+    if not pyproject_path.exists():
+        return None, None
+    
+    # Read the original content
+    original_content = pyproject_path.read_text()
+    
+    # Parse the TOML
+    doc = tomlkit.parse(original_content)
+    
+    # Navigate to dependencies section
+    poetry_section = doc.get("tool", {}).get("poetry", {})
+    dependencies = poetry_section.get("dependencies", {})
+    
+    modified = False
+    
+    # Process main dependencies
+    if isinstance(dependencies, dict):
+        for dep_name, dep_value in dependencies.items():
+            if isinstance(dep_value, dict) and ("path" in dep_value or "url" in dep_value or "git" in dep_value):
+                # Check if this dependency should be replaced
+                source_type = None
+                if "path" in dep_value:
+                    source_type = "directory" if os.path.isdir(dep_value["path"]) else "file"
+                elif "url" in dep_value:
+                    source_type = "url"
+                elif "git" in dep_value:
+                    source_type = "git"
+                
+                if source_type and source_type in config.source_types:
+                    can_be_develop = source_type in ["directory", "file"] and "path" in dep_value
+                    is_develop = can_be_develop and dep_value.get("develop", False)
+                    must_be_develop = config.only_develop
+                    
+                    should_replace = not (must_be_develop and can_be_develop and not is_develop)
+                    
+                    if should_replace:
+                        # Find the package version
+                        package = find_package(locked_repository, dep_name)
+                        if package is not None:
+                            # Replace with version constraint
+                            version_constraint = config.constraint + package.version.text
+                            dependencies[dep_name] = version_constraint
+                            modified = True
+    
+    # Process group dependencies (like dev dependencies)
+    dependency_groups = poetry_section.get("group", {})
+    if isinstance(dependency_groups, dict):
+        for group_name, group_data in dependency_groups.items():
+            group_dependencies = group_data.get("dependencies", {})
+            if isinstance(group_dependencies, dict):
+                for dep_name, dep_value in group_dependencies.items():
+                    if isinstance(dep_value, dict) and ("path" in dep_value or "url" in dep_value or "git" in dep_value):
+                        # Check if this dependency should be replaced
+                        source_type = None
+                        if "path" in dep_value:
+                            source_type = "directory" if os.path.isdir(dep_value["path"]) else "file"
+                        elif "url" in dep_value:
+                            source_type = "url"
+                        elif "git" in dep_value:
+                            source_type = "git"
+                        
+                        if source_type and source_type in config.source_types:
+                            can_be_develop = source_type in ["directory", "file"] and "path" in dep_value
+                            is_develop = can_be_develop and dep_value.get("develop", False)
+                            must_be_develop = config.only_develop
+                            
+                            should_replace = not (must_be_develop and can_be_develop and not is_develop)
+                            
+                            if should_replace:
+                                # Find the package version
+                                package = find_package(locked_repository, dep_name)
+                                if package is not None:
+                                    # Replace with version constraint
+                                    version_constraint = config.constraint + package.version.text
+                                    group_dependencies[dep_name] = version_constraint
+                                    modified = True
+    
+    if modified:
+        # Write the modified content
+        pyproject_path.write_text(tomlkit.dumps(doc))
+        return pyproject_path, original_content
+    
+    return None, None
+
+
+def restore_pyproject_toml(backup_path: Path | None, original_content: str | None) -> None:
+    """Restore the original pyproject.toml content."""
+    if backup_path is not None and original_content is not None:
+        backup_path.write_text(original_content)

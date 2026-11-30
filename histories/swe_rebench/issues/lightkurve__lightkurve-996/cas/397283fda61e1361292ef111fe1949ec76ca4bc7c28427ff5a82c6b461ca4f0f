@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""
+Verify that the fix correctly handles QColumn to Quantity conversion
+"""
+
+import numpy as np
+from astropy import units as u
+from astropy.table import Table
+from astropy.units import Quantity
+import sys
+import os
+sys.path.insert(0, 'src')  # Make sure we use our modified version
+
+from lightkurve.lightcurve import QColumn
+
+
+def test_conversion_in_isolation():
+    """Test the exact conversion logic that's now in the stitch method."""
+    print("Testing conversion logic that's now in stitch method...")
+    
+    # Create the problematic scenario: mix of Quantity and QColumn
+    t1 = Table()
+    t1['time'] = [1, 2, 3]
+    t1['flux'] = u.Quantity([1.0, 1.1, 0.9], 'electron/s')  # Actual Quantity
+    t1['flux_err'] = u.Quantity([0.01, 0.01, 0.01], 'electron/s')
+    
+    t2 = Table() 
+    t2['time'] = [4, 5, 6]
+    t2['flux'] = QColumn([2.0, 2.1, 1.9], name='flux', unit=u.Unit('electron/s'))  # QColumn
+    t2['flux_err'] = QColumn([0.02, 0.02, 0.02], name='flux_err', unit=u.Unit('electron/s'))
+    
+    print("Before conversion:")
+    print(f"  T1 flux: {type(t1['flux'])}")
+    print(f"  T2 flux: {type(t2['flux'])}")
+    
+    # Apply the EXACT same conversion logic that's now in collections.py stitch method
+    normalized_tables = []
+    for table in [t1, t2]:
+        normalized_table = table.copy()
+        for colname in normalized_table.colnames:
+            col = normalized_table[colname]
+            # Convert QColumn to Quantity if the column has units
+            if isinstance(col, QColumn) and col.unit is not None:
+                quantity = Quantity(col.data, unit=col.unit, copy=False)
+                # Preserve metadata
+                quantity.info.name = col.name
+                quantity.info.description = col.description
+                quantity.info.format = col.format
+                quantity.info.meta = col.meta
+                normalized_table[colname] = quantity
+                print(f"  Converted {colname} from {type(col).__name__} to {type(quantity).__name__}")
+        normalized_tables.append(normalized_table)
+    
+    print("After conversion:")
+    print(f"  Normalized T1 flux: {type(normalized_tables[0]['flux'])}")
+    print(f"  Normalized T2 flux: {type(normalized_tables[1]['flux'])}")
+    
+    # Verify they're now compatible
+    from astropy.table import vstack
+    try:
+        result = vstack(normalized_tables, join_type='inner', metadata_conflicts='silent')
+        print(f"✅ SUCCESS: vstack worked! Result type: {type(result['flux'])}")
+        return True
+    except Exception as e:
+        print(f"❌ FAILED: vstack still fails: {e}")
+        return False
+
+
+def main():
+    print("Verifying the fix works correctly...")
+    print("=" * 50)
+    
+    success = test_conversion_in_isolation()
+    
+    print("=" * 50)
+    if success:
+        print("✅ VERIFICATION PASSED: The fix correctly handles column type conversion")
+    else:
+        print("❌ VERIFICATION FAILED: The fix does not work as expected")
+    
+    return success
+
+
+if __name__ == "__main__":
+    main()

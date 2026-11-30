@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Test edge cases for the file handle fix."""
+
+from __future__ import annotations
+from pathlib import Path
+import requests
+import responses
+from io import StringIO, BytesIO
+
+
+def test_normal_string_body():
+    """Test that normal string bodies still work."""
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == b"normal body"), "Body mismatch"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        resp = requests.post("http://example.com/endpoint", data="normal body")
+        assert resp.status_code == 200
+    
+    run()
+
+
+def test_bytes_body():
+    """Test that bytes bodies still work."""
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == b"bytes body"), "Body mismatch"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        resp = requests.post("http://example.com/endpoint", data=b"bytes body")
+        assert resp.status_code == 200
+    
+    run()
+
+
+def test_binary_file_handle():
+    """Test binary file handle (our main case)."""
+    import tempfile
+    
+    CONTENT = b"Binary content\nwith newline"
+    
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == CONTENT), f"Body mismatch: {req.body!r} != {CONTENT!r}"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        
+        with tempfile.NamedTemporaryFile(mode='wb', delete=False) as f:
+            f.write(CONTENT)
+            f.flush()
+            
+            with open(f.name, 'rb') as fp:
+                resp = requests.post("http://example.com/endpoint", data=fp)
+                assert resp.status_code == 200
+        
+        Path(f.name).unlink()
+    
+    run()
+
+
+def test_text_file_handle():
+    """Test text file handle."""
+    import tempfile
+    
+    CONTENT = "Text content\nwith unicode: ñáéíóú"
+    CONTENT_BYTES = CONTENT.encode('utf-8')
+    
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == CONTENT_BYTES), f"Body mismatch: {req.body!r} != {CONTENT_BYTES!r}"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', delete=False) as f:
+            f.write(CONTENT)
+            f.flush()
+            
+            with open(f.name, 'r', encoding='utf-8') as fp:
+                resp = requests.post("http://example.com/endpoint", data=fp)
+                assert resp.status_code == 200
+        
+        Path(f.name).unlink()
+    
+    run()
+
+
+def test_bytesio_handle():
+    """Test BytesIO handle."""
+    CONTENT = b"BytesIO content"
+    
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == CONTENT), f"Body mismatch: {req.body!r} != {CONTENT!r}"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        
+        bio = BytesIO(CONTENT)
+        resp = requests.post("http://example.com/endpoint", data=bio)
+        assert resp.status_code == 200
+    
+    run()
+
+
+def test_stringio_handle():
+    """Test StringIO handle."""
+    CONTENT = "StringIO content"
+    CONTENT_BYTES = CONTENT.encode('utf-8')
+    
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == CONTENT_BYTES), f"Body mismatch: {req.body!r} != {CONTENT_BYTES!r}"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        
+        sio = StringIO(CONTENT)
+        resp = requests.post("http://example.com/endpoint", data=sio)
+        assert resp.status_code == 200
+    
+    run()
+
+
+def test_multiple_matchers():
+    """Test that multiple matchers work with file handles."""
+    import tempfile
+    
+    CONTENT = b"Multi-matcher test"
+    
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == CONTENT), "Body mismatch"
+            
+        def match_method(req):
+            return (req.method == "POST"), "Method mismatch"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body, match_method])
+        
+        with tempfile.NamedTemporaryFile(mode='wb', delete=False) as f:
+            f.write(CONTENT)
+            f.flush()
+            
+            with open(f.name, 'rb') as fp:
+                resp = requests.post("http://example.com/endpoint", data=fp)
+                assert resp.status_code == 200
+        
+        Path(f.name).unlink()
+    
+    run()
+
+
+def test_no_match_still_works():
+    """Test that non-matching requests still fail appropriately."""
+    import tempfile
+    
+    CONTENT = b"Test content"
+    WRONG_CONTENT = b"Wrong content"
+    
+    @responses.activate
+    def run():
+        def match_body(req):
+            return (req.body == WRONG_CONTENT), "Body should not match"
+            
+        responses.post("http://example.com/endpoint", status=200, match=[match_body])
+        
+        with tempfile.NamedTemporaryFile(mode='wb', delete=False) as f:
+            f.write(CONTENT)
+            f.flush()
+            
+            try:
+                with open(f.name, 'rb') as fp:
+                    resp = requests.post("http://example.com/endpoint", data=fp)
+                    assert False, "Should have raised ConnectionError"
+            except requests.exceptions.ConnectionError:
+                # This is expected
+                pass
+        
+        Path(f.name).unlink()
+    
+    run()
+
+
+if __name__ == "__main__":
+    print("Testing normal string body...")
+    test_normal_string_body()
+    print("✓ Passed")
+    
+    print("Testing bytes body...")
+    test_bytes_body()
+    print("✓ Passed")
+    
+    print("Testing binary file handle...")
+    test_binary_file_handle()
+    print("✓ Passed")
+    
+    print("Testing text file handle...")
+    test_text_file_handle()
+    print("✓ Passed")
+    
+    print("Testing BytesIO handle...")
+    test_bytesio_handle()
+    print("✓ Passed")
+    
+    print("Testing StringIO handle...")
+    test_stringio_handle()
+    print("✓ Passed")
+    
+    print("Testing multiple matchers...")
+    test_multiple_matchers()
+    print("✓ Passed")
+    
+    print("Testing no match still works...")
+    test_no_match_still_works()
+    print("✓ Passed")
+    
+    print("\nAll edge case tests passed!")

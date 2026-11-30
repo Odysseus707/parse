@@ -1,0 +1,153 @@
+#!/usr/bin/env python
+"""
+Test by temporarily removing the assertion to see the original error.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Transcoder
+
+def test_without_assertion():
+    """Test by commenting out the assertion."""
+    
+    # Monkey patch the _encode_multipart function to remove the assertion
+    from webob.request import _encode_multipart
+    
+    # Save original
+    original_encode = _encode_multipart
+    
+    # Create a version without the assertion
+    import webob.request as req_module
+    import types
+    
+    def patched_encode_multipart(vars, content_type, fout=None):
+        """Version without the assertion."""
+        import binascii
+        import os
+        from webob.compat import (
+            PY2,
+            bytes_,
+            native_,
+            text_type,
+            url_quote,
+            quote_header_value,
+        )
+        from webob.request import CRLF
+        
+        # Extract the boundary or generate one
+        if 'boundary=' in content_type:
+            boundary = content_type.split('boundary=', 1)[1]
+            if ';' in boundary:
+                boundary = boundary.split(';', 1)[0]
+            boundary = boundary.strip('"')
+        else:
+            boundary = None
+            
+        if not boundary:
+            boundary = native_(binascii.hexlify(os.urandom(10)))
+            content_type += ('; boundary=%s' % boundary)
+            
+        if fout is None:
+            from io import BytesIO
+            fout = BytesIO()
+            
+        def w(b):
+            if isinstance(b, text_type):
+                b = bytes_(b, 'utf-8')
+            fout.write(b)
+            
+        def wt(t):
+            w(t.encode('utf-8'))
+            
+        for name, value in vars:
+            w(b'--')
+            wt(boundary)
+            w(CRLF)
+            # REMOVED ASSERTION: assert name is not None, 'Value associated with no name: %r' % value
+            if name is not None:
+                wt('Content-Disposition: form-data; name="%s"' % name)
+            else:
+                wt('Content-Disposition: form-data')  # No name
+            filename = None
+            if getattr(value, 'filename', None):
+                filename = value.filename
+            elif isinstance(value, (list, tuple)):
+                filename, value = value
+                if hasattr(value, 'read'):
+                    value = value.read()
+            if filename:
+                wt('; filename="%s"' % filename)
+            w(CRLF)
+            if hasattr(value, 'value'):
+                value = value.value
+            if hasattr(value, 'read'):
+                value = value.read()
+            if isinstance(value, text_type):
+                value = value.encode('utf-8')
+            w(CRLF)
+            w(value)
+            w(CRLF)
+        w(b'--')
+        wt(boundary)
+        w(b'--')
+        w(CRLF)
+        return content_type, fout
+    
+    # Apply the patch
+    req_module._encode_multipart = patched_encode_multipart
+    
+    try:
+        # Now run our test
+        body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+        environ = {
+            'wsgi.input': BytesIO(body),
+            'REQUEST_METHOD': 'POST',
+            'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+            'CONTENT_LENGTH': str(len(body)),
+        }
+        
+        print("Creating FieldStorage with None field names...")
+        fs = cgi.FieldStorage(
+            fp=environ['wsgi.input'],
+            environ=environ,
+            keep_blank_values=True
+        )
+        
+        print(f"FieldStorage.list: {fs.list}")
+        if fs.list:
+            for i, field in enumerate(fs.list):
+                print(f"Field {i}: name={repr(field.name)}, value={repr(getattr(field, 'value', 'NO_VALUE'))}")
+        
+        # Now test the transcode_fs method directly
+        transcoder = Transcoder('latin1')
+        
+        print("\nCalling transcode_fs - this should trigger the decode error...")
+        try:
+            result = transcoder.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+            print("SUCCESS: No error occurred")
+            return True
+        except AttributeError as e:
+            print(f"AttributeError: {e}")
+            if "'NoneType' object has no attribute 'decode'" in str(e):
+                print("SUCCESS: Reproduced the exact error from the issue!")
+                return False  # False means error occurred (which is what we want for reproduction)
+            else:
+                print("Different AttributeError")
+                return False
+        except Exception as e:
+            print(f"Other exception: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+    finally:
+        # Restore original function
+        req_module._encode_multipart = original_encode
+
+if __name__ == '__main__':
+    print("=== Test with assertion removed ===")
+    test_without_assertion()

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand how Twisted sets up the transport.
+"""
+
+import sys
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import inlineCallbacks, succeed
+from twisted.web.client import ResponseDone
+from twisted.internet import reactor
+from twisted.internet.task import deferLater
+from twisted.internet.defer import Deferred
+from twisted.internet.protocol import Protocol
+
+
+# Import treq components
+sys.path.insert(0, '/workspace/twisted__treq__22.2/src')
+import treq
+from treq.client import _BufferedResponse
+
+
+class DebugProtocol(Protocol):
+    """Protocol to debug transport setup."""
+    
+    def makeConnection(self, transport):
+        print(f"makeConnection called with transport: {transport}")
+        print(f"transport type: {type(transport)}")
+        super().makeConnection(transport)
+        
+    def dataReceived(self, data):
+        print(f"dataReceived called with: {data}")
+        print(f"self.transport: {getattr(self, 'transport', 'NO TRANSPORT')}")
+        if hasattr(self, 'transport'):
+            print(f"transport has abortConnection: {hasattr(self.transport, 'abortConnection')}")
+        super().dataReceived(data)
+
+
+def test_with_debug_protocol():
+    """Test using a debug protocol to understand transport setup."""
+    print("=== Testing with debug protocol ===")
+    
+    # Create a mock response similar to the test setup
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        print(f"deliverBody called with proto: {proto}")
+        print(f"proto type: {type(proto)}")
+        # Let's manually call makeConnection to simulate real usage
+        mock_transport = mock.Mock()
+        mock_transport.abortConnection = mock.Mock()
+        proto.makeConnection(mock_transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a simple collector that throws
+    def throwing_collector(data):
+        print(f"Collector got: {data}")
+        raise ValueError("Test exception")
+    
+    # Call collect
+    d = treq.collect(buffered_response, throwing_collector)
+    
+    try:
+        # Simulate receiving data
+        protocol.dataReceived(b'test data')
+        
+    except Exception as e:
+        print(f"dataReceived threw: {e}")
+        # Check if transport was aborted
+        if hasattr(protocol, 'transport') and protocol.transport:
+            print(f"Transport: {protocol.transport}")
+            if hasattr(protocol.transport, 'abortConnection'):
+                print("abortConnection was called:", protocol.transport.abortConnection.called)
+            else:
+                print("No abortConnection method")
+        else:
+            print("No transport found")
+    
+    # Check deferred
+    def check_result(result):
+        print(f"Deferred result: {result}")
+        
+    def check_error(failure):
+        print(f"Deferred error: {failure}")
+        
+    d.addCallbacks(check_result, check_error)
+
+
+if __name__ == "__main__":
+    test_with_debug_protocol()

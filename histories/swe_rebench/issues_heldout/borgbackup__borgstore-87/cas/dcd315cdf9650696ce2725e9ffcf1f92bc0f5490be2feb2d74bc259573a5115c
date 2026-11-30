@@ -1,0 +1,66 @@
+edit r6/src/borgstore/backends/posixfs.py
+-     def store(self, name, value):
+        if not self.opened:
+            raise BackendMustBeOpen()
+        path = self._validate_join(name)
+        tmp_dir = path.parent
+        if not self.precreate_dirs:
+            # note: tmp_dir already exists, if it was pre-created by Store.create_levels.
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+        # write to a differently named temp file in same directory first,
+        # so the store never sees partially written data.
+        with tempfile.NamedTemporaryFile(suffix=TMP_SUFFIX, dir=tmp_dir, delete=False) as f:
+            f.write(value)
+            if self.do_fsync:
+                f.flush()
+                os.fsync(f.fileno())
+            tmp_path = Path(f.name)
+        # all written and synced to disk, rename it to the final name:
+        try:
+            tmp_path.replace(path)
+        except OSError:
+            tmp_path.unlink()
+            raise
++     def store(self, name, value):
+        if not self.opened:
+            raise BackendMustBeOpen()
+        path = self._validate_join(name)
+        tmp_dir = path.parent
+        # Try to write directly first (optimization to avoid mkdir calls when directory exists)
+        # If directory is missing, we'll catch the error and create it
+        try:
+            # write to a differently named temp file in same directory first,
+            # so the store never sees partially written data.
+            with tempfile.NamedTemporaryFile(suffix=TMP_SUFFIX, dir=tmp_dir, delete=False) as f:
+                f.write(value)
+                if self.do_fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp_path = Path(f.name)
+            # all written and synced to disk, rename it to the final name:
+            tmp_path.replace(path)
+        except FileNotFoundError:
+            # The directory doesn't exist, create it and retry
+            if not self.precreate_dirs:
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+            # write to a differently named temp file in same directory first,
+            # so the store never sees partially written data.
+            with tempfile.NamedTemporaryFile(suffix=TMP_SUFFIX, dir=tmp_dir, delete=False) as f:
+                f.write(value)
+                if self.do_fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp_path = Path(f.name)
+            # all written and synced to disk, rename it to the final name:
+            try:
+                tmp_path.replace(path)
+            except OSError:
+                tmp_path.unlink()
+                raise
+        except OSError:
+            # Handle other OS errors during the initial attempt
+            try:
+                tmp_path.unlink()
+            except (OSError, NameError):
+                pass  # tmp_path might not be defined if error occurred early
+            raise

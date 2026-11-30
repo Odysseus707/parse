@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to make sure our fix doesn't break existing functionality.
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run_command(cmd, cwd=None, capture_output=True):
+    """Run a command and return result."""
+    result = subprocess.run(
+        cmd, 
+        cwd=cwd, 
+        capture_output=capture_output, 
+        text=True
+    )
+    return result
+
+
+def test_git_repo_version():
+    """Test version detection in a real git repository."""
+    print("=== Testing Git Repository Version Detection ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        repo_dir = Path(temp_dir) / "test_repo"
+        repo_dir.mkdir()
+        
+        # Initialize git repo
+        run_command(["git", "init"], cwd=repo_dir)
+        run_command(["git", "config", "user.name", "Test User"], cwd=repo_dir)
+        run_command(["git", "config", "user.email", "test@example.com"], cwd=repo_dir)
+        
+        # Create a simple setup.py
+        setup_py_content = '''
+from setuptools import setup
+setup(
+    name="test_git_package",
+    use_scm_version=True,
+    setup_requires=["setuptools_scm"],
+)
+'''
+        (repo_dir / "setup.py").write_text(setup_py_content)
+        
+        # Commit the file
+        run_command(["git", "add", "."], cwd=repo_dir)
+        run_command(["git", "commit", "-m", "Initial commit"], cwd=repo_dir)
+        
+        # Create a tag
+        run_command(["git", "tag", "v2.0.0"], cwd=repo_dir)
+        
+        # Test version detection
+        os.chdir(repo_dir)
+        try:
+            from setuptools_scm import get_version
+            version = get_version()
+            print(f"Git repo version: {version}")
+            assert version == "2.0.0", f"Expected 2.0.0, got {version}"
+            print("✓ Git repository version detection works")
+        except Exception as e:
+            print(f"✗ Error in git repo version detection: {e}")
+            return False
+            
+    return True
+
+
+def test_archival_with_valid_data():
+    """Test archival parsing with valid data."""
+    print("\n=== Testing Archival Parsing with Valid Data ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_dir = Path(temp_dir) / "test_archival"
+        test_dir.mkdir()
+        
+        # Create .git_archival.txt with valid data (simulating git archive export)
+        archival_content = """node: abc1234567890
+ref-names: tag: v3.1.4, origin/main, HEAD
+"""
+        (test_dir / ".git_archival.txt").write_text(archival_content)
+        
+        # Create setup.py
+        setup_py_content = '''
+from setuptools import setup
+setup(
+    name="test_archival_package", 
+    use_scm_version=True,
+    setup_requires=["setuptools_scm"],
+)
+'''
+        (test_dir / "setup.py").write_text(setup_py_content)
+        
+        os.chdir(test_dir)
+        try:
+            from setuptools_scm.git import parse_archival
+            from setuptools_scm.config import Configuration
+            
+            config = Configuration()
+            version_obj = parse_archival(".", config)
+            if version_obj:
+                version_str = str(version_obj.tag)
+                print(f"Archival version: {version_str}")
+                # Should extract v3.1.4 and convert to 3.1.4
+                assert "3.1.4" in version_str, f"Expected version containing 3.1.4, got {version_str}"
+                print("✓ Archival parsing with valid data works")
+            else:
+                print("✗ Archival parsing returned None")
+                return False
+        except Exception as e:
+            print(f"✗ Error in archival parsing: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+            
+    return True
+
+
+def test_fallback_to_pkg_info():
+    """Test fallback to PKG-INFO when archival fails.""" 
+    print("\n=== Testing Fallback to PKG-INFO ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_dir = Path(temp_dir) / "test_pkg_info"
+        test_dir.mkdir()
+        
+        # Create .git_archival.txt with INVALID data (like in real tarballs)
+        archival_content = """ref-names: $Format:%D$
+"""
+        (test_dir / ".git_archival.txt").write_text(archival_content)
+        
+        # Create PKG-INFO with version
+        pkg_info_content = """Metadata-Version: 2.1
+Name: test_pkg_info_package
+Version: 4.2.1
+"""
+        (test_dir / "PKG-INFO").write_text(pkg_info_content)
+        
+        # Create setup.py
+        setup_py_content = '''
+from setuptools import setup
+setup(
+    name="test_pkg_info_package",
+    use_scm_version=True,
+    setup_requires=["setuptools_scm"],
+)
+'''
+        (test_dir / "setup.py").write_text(setup_py_content)
+        
+        os.chdir(test_dir)
+        try:
+            from setuptools_scm import get_version
+            version = get_version()
+            print(f"PKG-INFO fallback version: {version}")
+            assert version == "4.2.1", f"Expected 4.2.1, got {version}"
+            print("✓ Fallback to PKG-INFO works")
+        except Exception as e:
+            print(f"✗ Error in PKG-INFO fallback: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+            
+    return True
+
+
+def test_no_version_sources():
+    """Test behavior when no version sources are available."""
+    print("\n=== Testing No Version Sources Available ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_dir = Path(temp_dir) / "test_none"
+        test_dir.mkdir()
+        
+        # Create setup.py with fallback version
+        setup_py_content = '''
+from setuptools import setup
+setup(
+    name="test_fallback_package",
+    use_scm_version={"fallback_version": "0.1.0"},
+    setup_requires=["setuptools_scm"],
+)
+'''
+        (test_dir / "setup.py").write_text(setup_py_content)
+        
+        os.chdir(test_dir)
+        try:
+            from setuptools_scm import get_version
+            version = get_version()
+            print(f"Fallback version: {version}")
+            assert version == "0.1.0", f"Expected 0.1.0, got {version}"
+            print("✓ Fallback version mechanism works")
+        except Exception as e:
+            print(f"✗ Error in fallback version: {e}")
+            return False
+            
+    return True
+
+
+def main():
+    """Run all tests."""
+    print("Running comprehensive tests for setuptools_scm fix...")
+    
+    original_cwd = os.getcwd()
+    
+    try:
+        success = True
+        success &= test_git_repo_version()
+        success &= test_archival_with_valid_data() 
+        success &= test_fallback_to_pkg_info()
+        success &= test_no_version_sources()
+        
+        if success:
+            print("\n🎉 All tests passed!")
+            return 0
+        else:
+            print("\n❌ Some tests failed!")
+            return 1
+    finally:
+        os.chdir(original_cwd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the issue:
+Utilities registered in ZCML with a factory do not respect permission attribute
+
+This script demonstrates that when a utility is registered with both a factory 
+and a permission, the permission is not enforced because the factory is not 
+wrapped with protectedFactory.
+"""
+
+import sys
+import os
+
+# Add the source directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.tests.test_zcml import _makeConfigContext
+from zope.component.security import PermissionProxy
+
+
+class ITestUtility(Interface):
+    """Test utility interface"""
+    def do_something():
+        """Do something that should be protected"""
+
+
+@implementer(ITestUtility)
+class TestUtilityFactory:
+    """Factory that creates test utilities"""
+    
+    def __init__(self):
+        self.value = "created"
+        
+    def do_something(self):
+        return "something done"
+
+
+def test_current_behavior():
+    """Test the current behavior - this should demonstrate the issue"""
+    print("Testing current behavior...")
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register utility with factory and permission
+    utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility, permission='test.permission')
+    
+    # Check what actions were registered
+    actions = cfg_ctx._actions
+    
+    print(f"Number of actions: {len(actions)}")
+    
+    # Get the registerUtility action
+    register_action = actions[0][1]  # First action
+    print(f"Action callable: {register_action['callable']}")
+    print(f"Action args: {register_action['args']}")
+    
+    # Check if component is None (it should be for factory-based registration)
+    component_arg = register_action['args'][1]  # component argument
+    factory_kwarg = register_action.get('kw', {}).get('factory')
+    
+    print(f"Component argument: {component_arg}")
+    print(f"Factory keyword argument: {factory_kwarg}")
+    
+    # The key issue: if factory is provided with permission, 
+    # the factory should be wrapped with protectedFactory
+    # Let's check if our factory is the original or wrapped
+    if factory_kwarg is TestUtilityFactory:
+        print("ISSUE CONFIRMED: Factory is the original factory, not wrapped with protectedFactory")
+        print("This means permissions won't be enforced on objects created by this factory!")
+        return False
+    else:
+        print("Factory appears to be wrapped correctly")
+        return True
+
+
+def test_comparison_with_adapter():
+    """Compare with how adapter handles the same scenario"""
+    print("\nComparing with adapter behavior...")
+    
+    from zope.component.zcml import adapter
+    from zope.component.security import protectedFactory
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register adapter with factory and permission  
+    adapter(cfg_ctx, factory=[TestUtilityFactory], provides=ITestUtility, for_=[Interface], permission='test.permission')
+    
+    actions = cfg_ctx._actions
+    print(f"Adapter actions count: {len(actions)}")
+    
+    # Find the action that registers the adapter
+    for discriminator, action_data in actions:
+        if action_data.get('args') and action_data['args'][0] == 'registerAdapter':
+            factory_arg = action_data['args'][1]
+            print(f"Adapter factory type: {type(factory_arg)}")
+            print(f"Is it the original factory? {factory_arg is TestUtilityFactory}")
+            
+            # Check if it's a protected factory
+            if hasattr(factory_arg, 'factory'):
+                print(f"Protected factory detected: {factory_arg.factory is TestUtilityFactory}")
+                return True
+            break
+    
+    print("Adapter factory not properly wrapped")
+    return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("REPRODUCING ISSUE: Utility factory permissions not respected")
+    print("=" * 60)
+    
+    # Test current utility behavior
+    utility_ok = test_current_behavior()
+    
+    # Test how adapter handles it for comparison
+    adapter_ok = test_comparison_with_adapter()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Utility respects permissions: {'YES' if utility_ok else 'NO'}")
+    print(f"Adapter respects permissions: {'YES' if adapter_ok else 'NO'}")
+    
+    if not utility_ok and adapter_ok:
+        print("\nISSUE CONFIRMED: Utilities don't respect factory permissions like adapters do!")
+        sys.exit(1)
+    else:
+        print("\nNo issue detected")
+        sys.exit(0)

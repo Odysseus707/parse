@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where ReBench doesn't fail when source info can't be obtained
+but it's reporting to ReBenchDB.
+"""
+
+import os
+import tempfile
+import shutil
+from unittest.mock import patch
+
+from rebench.environment import determine_source_details, _source
+from rebench.persistence import DataStore
+from rebench.configurator import Configurator, load_config
+from rebench.executor import Executor
+from rebench.ui import UI
+from rebench.rebench import ReBench
+
+
+def test_source_details_when_no_git_repo():
+    """Test that determine_source_details returns None values when no git repo is found"""
+    print("Testing determine_source_details when no git repo is present...")
+    
+    # Clear the cached source details
+    global _source
+    _source = None
+    
+    # Mock _exec to simulate no git repo
+    def mock_exec_no_git(cmd):
+        if cmd[0] == 'git':
+            return None  # Simulate git command failing
+        return "some output"
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_no_git):
+        source_details = determine_source_details()
+        
+        print(f"Source details returned: {source_details}")
+        
+        # Check that all critical fields are None
+        assert source_details['repoURL'] is None
+        assert source_details['commitId'] is None
+        assert source_details['branchOrTag'] is None
+        
+        print("✓ Confirmed: source details have None values when no git repo is found")
+
+
+def test_rebench_with_rebenchdb_but_no_source():
+    """Test that ReBench currently does NOT fail when ReBenchDB reporting is enabled but no source info"""
+    print("\nTesting ReBench with ReBenchDB but no source info...")
+    
+    # Create a temporary directory that's NOT a git repo
+    temp_dir = tempfile.mkdtemp()
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(temp_dir)
+        print(f"Changed to temp directory: {temp_dir}")
+        print(f"Is this a git repo? {os.path.exists('.git')}")
+        
+        # Clear the cached source details
+        global _source
+        _source = None
+        
+        # Load a simple config that enables ReBenchDB
+        config_content = """
+default_experiment: test_exp
+default_data_file: test.data
+
+benchmark_suites:
+  TestSuite:
+    gauge_adapter: RebenchLog
+    command: echo "Test output"
+    benchmarks:
+      - TestBench
+
+executors:
+  TestExec:
+    path: .
+    executable: echo
+
+experiments:
+  test_exp:
+    suites:
+      - TestSuite
+    executions:
+      - TestExec
+
+reporting:
+  rebenchdb:
+    db_url: http://localhost:12345/fake
+    project_name: TestProject
+    send_to_rebench_db: true
+"""
+        
+        config_file = os.path.join(temp_dir, 'test.conf')
+        with open(config_file, 'w') as f:
+            f.write(config_content)
+        
+        # Mock the ReBenchDB to avoid actual network calls
+        def mock_send_results(self, benchmark_data, num_measurements):
+            print(f"Mock ReBenchDB would send {num_measurements} measurements")
+            print(f"Source data being sent: {benchmark_data.get('source', 'NO SOURCE DATA')}")
+            return True, "OK"
+            
+        def mock_send_completion(self, end_time):
+            print(f"Mock ReBenchDB completion notification at {end_time}")
+            return True, "OK"
+        
+        # Patch ReBenchDB methods
+        with patch('rebench.rebenchdb.ReBenchDB.send_results', side_effect=mock_send_results) as mock_send, \
+             patch('rebench.rebenchdb.ReBenchDB.send_completion', side_effect=mock_send_completion):
+            
+            try:
+                # Parse command line arguments
+                rebench = ReBench()
+                option_parser = rebench.shell_options()
+                
+                # Use --experiment flag which is required for ReBenchDB
+                cmd_config = option_parser.parse_args([
+                    '--experiment=TestExperiment',
+                    '--quick',  # Quick execution for testing
+                    config_file
+                ])
+                
+                # Setup configurator
+                ui = UI()
+                data_store = DataStore(ui)
+                
+                raw_config = load_config(config_file)
+                cnf = Configurator(raw_config, data_store, ui, cmd_config, data_file=os.path.join(temp_dir, 'test.data'))
+                
+                print("Configuration loaded successfully")
+                print(f"Using ReBenchDB: {cnf.use_rebench_db}")
+                
+                if cnf.use_rebench_db:
+                    print("ReBenchDB is enabled - this is where the issue should manifest")
+                    
+                    # Get runs and execute
+                    runs = cnf.get_runs()
+                    print(f"Got {len(runs)} runs")
+                    
+                    # This should ideally fail but currently doesn't
+                    executor = Executor(runs, False, ui)
+                    result = executor.execute()
+                    
+                    print(f"Execution result: {result}")
+                    print("❌ ISSUE CONFIRMED: ReBench did NOT fail despite missing source info!")
+                    return True  # Issue reproduced
+                    
+            except Exception as e:
+                print(f"Exception occurred: {e}")
+                print("✅ ReBench properly failed (this would be the desired behavior)")
+                return False  # No issue - it failed as expected
+                
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == '__main__':
+    print("=== Reproducing ReBench Source Info Issue ===")
+    
+    # Test 1: Show that source details return None when no git repo
+    test_source_details_when_no_git_repo()
+    
+    # Test 2: Show that ReBench doesn't currently fail in this scenario
+    issue_exists = test_rebench_with_rebenchdb_but_no_source()
+    
+    if issue_exists:
+        print("\n🔍 ISSUE REPRODUCED SUCCESSFULLY:")
+        print("   ReBench continues execution even when source info is missing and ReBenchDB reporting is enabled")
+        print("   This should be changed to fail when reporting to ReBenchDB but source info is unavailable")
+    else:
+        print("\n❓ Issue not reproduced - ReBench may already be handling this correctly")

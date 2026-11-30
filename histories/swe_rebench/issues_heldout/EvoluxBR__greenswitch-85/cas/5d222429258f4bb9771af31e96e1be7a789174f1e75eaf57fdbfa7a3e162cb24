@@ -1,0 +1,166 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test script to verify the fix for ESLProtocol.connect socket cleanup issue.
+"""
+
+import socket as pysocket
+import mock
+import gevent
+from greenswitch import esl
+
+
+class TestOutboundSession(esl.OutboundSession):
+    """Override to prevent background greenlets from interfering."""
+    def start_event_handlers(self):
+        # Don't start the background greenlets for this test
+        pass
+
+
+def test_socket_cleanup_on_send_failure():
+    """Test that socket is properly cleaned up when send fails in connect()."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = pysocket.error("Socket closed")
+    mock_sock_file = mock.MagicMock()
+    
+    # Create an OutboundSession with the mock socket
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    outbound_session.sock_file = mock_sock_file
+    
+    print("Testing socket cleanup on send failure in connect():")
+    print(f"  Initial connected state: {outbound_session.connected}")
+    print(f"  Initial outbound_connected state: {outbound_session._outbound_connected}")
+    
+    # Try to connect - this should fail with a socket error
+    try:
+        outbound_session.connect()
+        print("ERROR: Connect should have failed!")
+        return False
+    except pysocket.error as e:
+        print(f"Socket error occurred as expected: {e}")
+    except Exception as e:
+        print(f"Other exception occurred: {type(e).__name__}: {e}")
+    
+    print(f"  Final connected state: {outbound_session.connected}")
+    print(f"  Final outbound_connected state: {outbound_session._outbound_connected}")
+    
+    # Check if socket was properly closed - this is the fix verification
+    print(f"  Socket close called: {mock_sock.close.called}")
+    print(f"  Socket file close called: {mock_sock_file.close.called}")
+    
+    # Verify the fix worked
+    success = (
+        outbound_session.connected == False and  # Should be False after failure
+        mock_sock.close.called == True and       # Socket should be closed
+        mock_sock_file.close.called == True      # Socket file should be closed
+    )
+    
+    if success:
+        print("✅ FIX VERIFIED: Socket resources were properly cleaned up!")
+    else:
+        print("❌ FIX FAILED: Socket resources were not properly cleaned up!")
+        
+    return success
+
+
+def test_successful_connect_still_works():
+    """Test that successful connect still works correctly."""
+    
+    # Create a mock socket that works normally
+    mock_sock = mock.MagicMock()
+    mock_sock_file = mock.MagicMock()
+    
+    # Mock the send method to return a successful response
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'test': 'data'}
+    
+    # Create an OutboundSession
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    outbound_session.sock_file = mock_sock_file
+    
+    # Override send method to return our mock response
+    outbound_session.send = mock.MagicMock(return_value=mock_response)
+    
+    print("\nTesting successful connect still works:")
+    print(f"  Initial connected state: {outbound_session.connected}")
+    print(f"  Initial outbound_connected state: {outbound_session._outbound_connected}")
+    
+    try:
+        result = outbound_session.connect()
+        print(f"  Connect returned: {result}")
+        print(f"  Session data set: {outbound_session.session_data}")
+    except Exception as e:
+        print(f"ERROR: Successful connect failed: {type(e).__name__}: {e}")
+        return False
+    
+    print(f"  Final connected state: {outbound_session.connected}")
+    print(f"  Final outbound_connected state: {outbound_session._outbound_connected}")
+    
+    # For successful connect, socket should NOT be closed
+    print(f"  Socket close called: {mock_sock.close.called}")
+    print(f"  Socket file close called: {mock_sock_file.close.called}")
+    
+    # Verify successful connect worked correctly
+    success = (
+        outbound_session.connected == True and           # Should remain True
+        outbound_session._outbound_connected == True and # Should be True after success
+        outbound_session.session_data == {'test': 'data'} # Should have session data
+    )
+    
+    if success:
+        print("✅ SUCCESS CASE STILL WORKS: Normal connect works correctly!")
+    else:
+        print("❌ SUCCESS CASE BROKEN: Normal connect is broken!")
+        
+    return success
+
+
+def test_already_connected_shortcut():
+    """Test that already connected sessions shortcut correctly."""
+    
+    mock_sock = mock.MagicMock()
+    mock_sock_file = mock.MagicMock()
+    
+    # Create an OutboundSession and set it as already connected
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    outbound_session.sock_file = mock_sock_file
+    outbound_session._outbound_connected = True
+    outbound_session.session_data = {'existing': 'data'}
+    
+    print("\nTesting already connected shortcut:")
+    
+    try:
+        result = outbound_session.connect()
+        print(f"  Connect returned existing data: {result}")
+    except Exception as e:
+        print(f"ERROR: Already connected shortcut failed: {type(e).__name__}: {e}")
+        return False
+        
+    # Should return existing session data without calling send
+    success = (result == {'existing': 'data'})
+    
+    if success:
+        print("✅ ALREADY CONNECTED SHORTCUT WORKS!")
+    else:
+        print("❌ ALREADY CONNECTED SHORTCUT BROKEN!")
+        
+    return success
+
+
+if __name__ == "__main__":
+    print("=== Testing Fix for Socket Cleanup Issue ===")
+    
+    test1_passed = test_socket_cleanup_on_send_failure()
+    test2_passed = test_successful_connect_still_works()
+    test3_passed = test_already_connected_shortcut()
+    
+    print(f"\n=== Test Results ===")
+    print(f"Test 1 (Cleanup on failure): {'PASS' if test1_passed else 'FAIL'}")
+    print(f"Test 2 (Success still works): {'PASS' if test2_passed else 'FAIL'}")
+    print(f"Test 3 (Shortcut works): {'PASS' if test3_passed else 'FAIL'}")
+    
+    all_passed = test1_passed and test2_passed and test3_passed
+    print(f"Overall: {'ALL TESTS PASSED ✅' if all_passed else 'SOME TESTS FAILED ❌'}")

@@ -1,0 +1,174 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the issue where utilities registered in ZCML 
+with a factory do not respect permission attribute.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.tests.test_zcml import _makeConfigContext
+
+
+def test_utility_factory_with_permission():
+    """Test that utility registration with factory and permission wraps the factory properly."""
+    
+    print("Testing utility registration with factory and permission...")
+    
+    # Define test interfaces and factory
+    class ITestUtility(Interface):
+        """Test utility interface."""
+        
+        def do_something():
+            """Do something."""
+    
+    @implementer(ITestUtility)
+    class TestUtilityFactory(object):
+        """Test utility factory."""
+        
+        def __init__(self):
+            self.value = "test"
+            
+        def do_something(self):
+            return self.value
+    
+    # Create configuration context
+    cfg_ctx = _makeConfigContext()
+    
+    # Register utility with factory and permission
+    try:
+        utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility, permission='testing.permission')
+        print("Utility registration successful")
+    except Exception as e:
+        print(f"Utility registration failed: {e}")
+        return False
+    
+    # Check the actions that were registered
+    print(f"Number of actions registered: {len(cfg_ctx._actions)}")
+    
+    # Look at the registered utility action
+    utility_action = None
+    for discriminator, action in cfg_ctx._actions:
+        if action.get('args') and len(action['args']) > 0 and action['args'][0] == 'registerUtility':
+            utility_action = action
+            break
+    
+    if utility_action is None:
+        print("ERROR: No utility registration action found!")
+        return False
+        
+    print(f"Utility action args: {utility_action['args']}")
+    
+    # Check if the factory was wrapped with protectedFactory
+    # The factory should be wrapped, but component should be None since we used factory
+    component_arg = utility_action['args'][1]  # This should be None when using factory
+    factory_kwarg = utility_action.get('kw', {}).get('factory')
+    
+    print(f"Component argument: {component_arg}")
+    print(f"Factory keyword argument: {factory_kwarg}")
+    
+    # The issue: when permission is provided with factory, the factory should be wrapped
+    # but currently it's not being wrapped
+    
+    # Let's see what the factory looks like
+    if factory_kwarg:
+        print(f"Factory type: {type(factory_kwarg)}")
+        print(f"Factory name: {getattr(factory_kwarg, '__name__', 'N/A')}")
+        if hasattr(factory_kwarg, 'factory'):
+            print(f"Original factory preserved: {factory_kwarg.factory}")
+        else:
+            print("Factory was NOT wrapped with protectedFactory (this is the bug!)")
+            return False  # This indicates the bug exists
+            
+    print("SUCCESS: Factory was properly wrapped with protectedFactory")
+    return True
+
+
+def test_utility_component_with_permission():
+    """Test that utility registration with component and permission works correctly (control test)."""
+    
+    print("\nTesting utility registration with component and permission (control test)...")
+    
+    # Define test interfaces and component
+    class ITestUtility(Interface):
+        """Test utility interface."""
+        
+        def do_something():
+            """Do something."""
+    
+    @implementer(ITestUtility)
+    class TestUtilityComponent(object):
+        """Test utility component."""
+        
+        def __init__(self):
+            self.value = "test"
+            
+        def do_something(self):
+            return self.value
+    
+    component_instance = TestUtilityComponent()
+    
+    # Create configuration context
+    cfg_ctx = _makeConfigContext()
+    
+    # Register utility with component and permission
+    try:
+        utility(cfg_ctx, component=component_instance, provides=ITestUtility, permission='testing.permission')
+        print("Utility registration successful")
+    except Exception as e:
+        print(f"Utility registration failed: {e}")
+        return False
+    
+    # Check the actions that were registered
+    print(f"Number of actions registered: {len(cfg_ctx._actions)}")
+    
+    # Look at the registered utility action
+    utility_action = None
+    for discriminator, action in cfg_ctx._actions:
+        if action.get('args') and len(action['args']) > 0 and action['args'][0] == 'registerUtility':
+            utility_action = action
+            break
+    
+    if utility_action is None:
+        print("ERROR: No utility registration action found!")
+        return False
+        
+    print(f"Utility action args: {utility_action['args']}")
+    
+    # Check if the component was wrapped with proxify
+    component_arg = utility_action['args'][1]
+    
+    print(f"Component argument type: {type(component_arg)}")
+    
+    # For component + permission, it should be wrapped
+    from zope.component.security import PermissionProxy
+    if isinstance(component_arg, PermissionProxy):
+        print("SUCCESS: Component was properly wrapped with proxify")
+        return True
+    else:
+        print("ERROR: Component was NOT wrapped with proxify")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("Reproducing ZCML Utility Permission Bug")
+    print("=" * 60)
+    
+    # Test the problematic case: factory + permission
+    factory_result = test_utility_factory_with_permission()
+    
+    # Test the working case: component + permission  
+    component_result = test_utility_component_with_permission()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Utility with factory + permission: {'PASS' if factory_result else 'FAIL (BUG)'}")
+    print(f"Utility with component + permission: {'PASS' if component_result else 'FAIL'}")
+    print("=" * 60)
+    
+    if not factory_result:
+        print("\nThe bug is confirmed: utilities with factory and permission are not properly protected!")
+        exit(1)
+    else:
+        print("\nNo bug detected.")
+        exit(0)

@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Final verification that the issue is completely resolved
+"""
+
+import requests
+import responses
+
+
+def test_original_issue_examples():
+    """Test the exact code examples from the GitHub issue."""
+    
+    print("=== Testing Original Issue Examples ===")
+    
+    # Example 1: Practical usage pattern
+    def handle_request_example():
+        try:
+            requests.get("https://example.com", timeout=1)
+            return "Request succeeded"
+        except Exception as exc:
+            request = exc.request  # <- This was None, now should be PreparedRequest
+            return f"Request to url {request.url} with body {request.body} failed."
+    
+    # Example 2: Type checking pattern  
+    def make_request(verb):
+        try:
+            requests.request(verb, "https://httpbin.org/delay/2", timeout=1)
+        except requests.ReadTimeout as exc:
+            return type(exc.request)
+    
+    # Test with responses
+    with responses.RequestsMock() as rsps:
+        rsps.get("https://example.com", body=requests.ConnectionError("Failed"))
+        rsps.post("https://httpbin.org/delay/2", body=requests.ReadTimeout())
+        
+        # Test practical usage
+        result = handle_request_example()
+        assert "Request to url https://example.com" in result
+        print("✓ Practical usage pattern works")
+        
+        # Test type checking
+        result_type = make_request("POST")
+        assert result_type == requests.models.PreparedRequest
+        print("✓ Type checking pattern works")
+
+
+def test_various_exception_types():
+    """Test that various exception types get request objects."""
+    
+    print("\n=== Testing Various Exception Types ===")
+    
+    exception_types = [
+        (requests.ReadTimeout, "Read timeout"),
+        (requests.ConnectTimeout, "Connect timeout"), 
+        (requests.ConnectionError, "Connection error"),
+        (requests.HTTPError, "HTTP error"),
+        (requests.Timeout, "General timeout"),
+    ]
+    
+    for exc_class, description in exception_types:
+        with responses.RequestsMock() as rsps:
+            rsps.get("https://test.com", body=exc_class(description))
+            
+            try:
+                requests.get("https://test.com")
+                assert False, f"Should have raised {exc_class.__name__}"
+            except exc_class as exc:
+                assert exc.request is not None, f"{exc_class.__name__} should have request object"
+                assert isinstance(exc.request, requests.models.PreparedRequest)
+                assert exc.request.url == "https://test.com/"
+                print(f"✓ {exc_class.__name__}: request object attached")
+
+
+def test_backward_compatibility():
+    """Ensure existing functionality still works."""
+    
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Normal responses should still work
+    with responses.RequestsMock() as rsps:
+        rsps.get("https://api.example.com/data", json={"key": "value"}, status=200)
+        resp = requests.get("https://api.example.com/data")
+        assert resp.status_code == 200
+        assert resp.json() == {"key": "value"}
+        print("✓ Normal responses still work")
+    
+    # Exception responses without request attachment should work
+    with responses.RequestsMock() as rsps:
+        rsps.get("https://error.example.com", body=ValueError("Some error"))
+        try:
+            requests.get("https://error.example.com")
+            assert False, "Should have raised ValueError"
+        except ValueError:
+            print("✓ Non-request exceptions handled gracefully")
+
+
+def test_edge_cases():
+    """Test edge cases and special scenarios."""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test with custom exception that already has request=None
+    with responses.RequestsMock() as rsps:
+        exc = requests.ConnectionError("Custom")
+        assert exc.request is None  # Starts as None
+        rsps.get("https://custom.com", body=exc)
+        
+        try:
+            requests.get("https://custom.com")
+        except requests.ConnectionError as caught_exc:
+            assert caught_exc.request is not None
+            assert isinstance(caught_exc.request, requests.models.PreparedRequest)
+            print("✓ Exception with None request gets populated")
+    
+    # Test with non-exception bodies (should not be affected)
+    with responses.RequestsMock() as rsps:
+        rsps.get("https://normal.com", body="Normal response")
+        resp = requests.get("https://normal.com")
+        assert resp.text == "Normal response"
+        print("✓ Non-exception responses unaffected")
+
+
+if __name__ == "__main__":
+    print("🧪 Final Verification of Issue Fix\n")
+    
+    test_original_issue_examples()
+    test_various_exception_types()
+    test_backward_compatibility()
+    test_edge_cases()
+    
+    print("\n" + "="*50)
+    print("🎉 ALL TESTS PASSED - ISSUE IS FULLY RESOLVED!")
+    print("="*50)

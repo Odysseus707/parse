@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Enhanced script to trace the full flow of the pyjwt issue."""
+
+from polylith import distributions, alias
+from functools import partial
+
+def simulate_full_flow():
+    """Simulate the full flow from check command to library detection."""
+    
+    # Simulate project data with pyjwt dependency
+    fake_project_data = {
+        "deps": {
+            "items": {"pyjwt": "2.10.1"},  # This is what's in lock file
+            "source": "poetry.lock",
+        }
+    }
+    fake_options = {"alias": [], "dists_fn": distributions.core.get_distributions}
+    
+    print("=== Full Flow Simulation ===")
+    print(f"Project deps: {fake_project_data['deps']['items']}")
+    
+    # This is what happens in distributions.collect.known_aliases_and_sub_dependencies
+    deps = fake_project_data["deps"]
+    library_alias = fake_options["alias"]
+    
+    lock_file = any(str.endswith(deps["source"], s) for s in {".lock", ".txt"})
+    print(f"Is lock file: {lock_file}")
+    
+    # Extract library names
+    names = {k for k, _v in deps["items"].items()}
+    print(f"Extracted library names: {names}")
+    
+    # Get distributions
+    fn = fake_options.get("dists_fn", distributions.core.get_distributions)
+    dists = fn()
+    
+    # Get distribution packages mapping
+    dist_packages = distributions.distributions_packages(dists)
+    print(f"PyJWT in dist_packages: {'PyJWT' in dist_packages}")
+    if 'PyJWT' in dist_packages:
+        print(f"  PyJWT maps to: {dist_packages['PyJWT']}")
+    
+    # Custom aliases (empty in our case)
+    custom_aliases = alias.parse(library_alias)
+    print(f"Custom aliases: {custom_aliases}")
+    
+    # Sub-dependencies (only if not from lock file)
+    sub_deps = distributions.distributions_sub_packages(dists) if not lock_file else {}
+    print(f"Sub-deps included: {len(sub_deps) > 0}")
+    
+    # Apply alias picking logic
+    a = alias.pick(dist_packages, names)  # This is where the bug occurs!
+    b = alias.pick(custom_aliases, names)
+    c = alias.pick(sub_deps, names) if not lock_file else set()
+    
+    # Get packages distributions (Python 3.10+ feature)
+    d = distributions.core.get_packages_distributions(names)
+    print(f"Packages distributions result: {d}")
+    
+    final_result = names.union(a, b, c, d)
+    print(f"Final known libraries: {final_result}")
+    
+    # Check if 'jwt' (the actual import) is in the result
+    has_jwt = any('jwt' in item or item == 'jwt' for item in final_result)
+    print(f"Contains 'jwt' import: {has_jwt}")
+    
+    if not has_jwt:
+        print("❌ ISSUE CONFIRMED: 'jwt' import not found in known libraries!")
+        print("   This will cause poly check --strict to report jwt as missing.")
+    else:
+        print("✅ No issue found")
+        
+    return final_result
+
+if __name__ == "__main__":
+    simulate_full_flow()

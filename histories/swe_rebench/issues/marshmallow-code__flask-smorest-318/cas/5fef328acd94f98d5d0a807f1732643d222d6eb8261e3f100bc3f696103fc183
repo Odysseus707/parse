@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Script to reproduce the 304/204 documentation issue"""
+
+from flask import Flask
+from flask.views import MethodView
+import marshmallow as ma
+from flask_smorest import Api, Blueprint
+import json
+
+
+def create_app():
+    """Create Flask app with API"""
+    app = Flask(__name__)
+    
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    class TestSchema(ma.Schema):
+        id = ma.fields.Int()
+        name = ma.fields.Str()
+
+    blp = Blueprint('test', 'test', url_prefix='/test')
+
+    @blp.route('/')
+    class TestView(MethodView):
+        @blp.response(200, TestSchema)
+        def get(self):
+            """Get test resource"""
+            return {'id': 1, 'name': 'test'}
+
+    api.register_blueprint(blp)
+    return app, api
+
+
+def main():
+    """Main function to reproduce the issue"""
+    print("=== Reproducing 304/204 Documentation Issue ===")
+    
+    app, api = create_app()
+    
+    # Create app context to initialize spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        print("\n1. Checking components.responses section:")
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        # Check for 304 and 204 responses
+        for code in [204, 304]:
+            code_name = f'NOT_MODIFIED' if code == 304 else f'NO_CONTENT' if code == 204 else str(code)
+            if hasattr(__import__('http').HTTPStatus, code_name):
+                status_name = code_name
+            else:
+                # Find the correct enum name
+                import http
+                for status in http.HTTPStatus:
+                    if status.value == code:
+                        status_name = status.name
+                        break
+            
+            if status_name in responses:
+                response_def = responses[status_name]
+                print(f"\n{code} ({status_name}) response definition:")
+                print(json.dumps(response_def, indent=2))
+                
+                # Check if it has a schema/content
+                if 'content' in response_def:
+                    print(f"  -> HAS CONTENT (INCORRECT for {code})")
+                elif 'schema' in response_def:
+                    print(f"  -> HAS SCHEMA (INCORRECT for {code})")
+                else:
+                    print(f"  -> NO CONTENT/SCHEMA (CORRECT for {code})")
+            
+        print("\n2. Checking all HTTP status codes in responses:")
+        has_content_codes = []
+        no_content_codes = []
+        
+        import http
+        for status in http.HTTPStatus:
+            if status.name in responses:
+                response_def = responses[status.name]
+                if 'content' in response_def or 'schema' in response_def:
+                    has_content_codes.append((status.value, status.name))
+                else:
+                    no_content_codes.append((status.value, status.name))
+        
+        print(f"\nCodes that incorrectly have content/schema:")
+        for code, name in sorted(has_content_codes):
+            if code in [204, 304]:
+                print(f"  {code} {name} <- PROBLEM!")
+            else:
+                print(f"  {code} {name}")
+        
+        print(f"\nCodes that correctly have no content/schema:")
+        for code, name in sorted(no_content_codes)[:10]:  # Show first 10
+            if code in [204, 304]:
+                print(f"  {code} {name} <- CORRECT")
+            else:
+                print(f"  {code} {name}")
+        if len(no_content_codes) > 10:
+            print(f"  ... and {len(no_content_codes) - 10} more")
+
+
+if __name__ == '__main__':
+    main()

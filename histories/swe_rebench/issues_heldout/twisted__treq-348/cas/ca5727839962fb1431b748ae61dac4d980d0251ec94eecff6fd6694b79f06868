@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with treq.collect() not closing transport when collector throws exception
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from twisted.web.http import PotentialDataLoss
+from twisted.internet import reactor
+from twisted.internet.task import deferLater
+
+# Import treq collect function
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception():
+    """Test that collector exception closes transport"""
+    print("Testing collector exception behavior...")
+    
+    # Mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def faulty_collector(data):
+        print(f"Collector received: {data}")
+        raise ValueError("Intentional collector error - this should close transport!")
+    
+    # Call collect
+    d = collect(buffered_response, faulty_collector)
+    
+    print("Delivering body data...")
+    try:
+        # This should trigger the exception
+        protocol.dataReceived(b'some data')
+        print("ERROR: Expected exception was not raised!")
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        
+        # Check if transport was closed
+        if hasattr(protocol, 'transport') and protocol.transport:
+            print("Checking if transport was closed...")
+            # This is where we'd check if loseConnection was called
+            # But in our mock setup, we need to simulate this differently
+            
+    # Simulate connection lost
+    print("Simulating connection lost...")
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check the deferred result
+    def check_result(result):
+        print(f"Deferred result: {result}")
+        return result
+        
+    def check_failure(failure):
+        print(f"Deferred failure: {failure}")
+        return failure
+    
+    d.addCallbacks(check_result, check_failure)
+    
+    return d
+
+
+def test_normal_collector():
+    """Test normal collector behavior for comparison"""
+    print("\nTesting normal collector behavior...")
+    
+    # Mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a normal collector
+    data_received = []
+    def normal_collector(data):
+        print(f"Normal collector received: {data}")
+        data_received.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    print("Delivering body data...")
+    protocol.dataReceived(b'hello ')
+    protocol.dataReceived(b'world!')
+    
+    # Simulate connection lost normally
+    print("Simulating connection lost...")
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check the deferred result
+    def check_result(result):
+        print(f"Normal deferred result: {result}")
+        print(f"Data collected: {data_received}")
+        return result
+        
+    def check_failure(failure):
+        print(f"Normal deferred failure: {failure}")
+        return failure
+    
+    d.addCallbacks(check_result, check_failure)
+    
+    return d
+
+
+if __name__ == "__main__":
+    print("Reproducing treq.collect() transport closing issue")
+    print("=" * 50)
+    
+    # Test normal case first
+    d1 = test_normal_collector()
+    
+    # Test exception case
+    d2 = test_collector_exception()
+    
+    def done(_):
+        print("\nAll tests completed!")
+        reactor.stop()
+    
+    # Wait for both deferreds
+    from twisted.internet.defer import gatherResults
+    gatherResults([d1, d2]).addBoth(done)
+    
+    reactor.run()

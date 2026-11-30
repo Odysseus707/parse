@@ -1,0 +1,92 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the issue with non-standard SSL ports in Twilio webhook validation.
+
+Issue: Incoming SMS webhook failing validation when using HTTPS on non-standard port (4433).
+The current implementation removes ALL ports from HTTPS URLs, but it should only remove 
+standard ports (443 for HTTPS).
+"""
+
+import sys
+sys.path.insert(0, '/workspace/twilio__twilio-python__6.31')
+
+from twilio.request_validator import RequestValidator
+
+def test_current_behavior():
+    """Test the current behavior with various port scenarios."""
+    
+    print("=== Testing Current Behavior ===")
+    
+    # Setup validator with known token
+    token = "12345"
+    validator = RequestValidator(token)
+    
+    # Test parameters from existing test
+    params = {
+        "CallSid": "CA1234567890ABCDE",
+        "Digits": "1234",
+        "From": "+14158675309",
+        "To": "+18005551212",
+        "Caller": "+14158675309",
+    }
+    
+    # Expected signature for standard HTTPS URL (no port)
+    expected_signature = "RSOYDt4T1cUTdK1PDd93/VVr8B8="
+    standard_uri = "https://mycompany.com/myapp.php?foo=1&bar=2"
+    
+    print(f"Standard HTTPS URL: {standard_uri}")
+    print(f"Expected signature: {expected_signature}")
+    result = validator.validate(standard_uri, params, expected_signature)
+    print(f"Validation result: {result}")
+    print()
+    
+    # Test HTTPS with standard port 443 - should be treated same as no port
+    standard_port_uri = "https://mycompany.com:443/myapp.php?foo=1&bar=2"
+    print(f"HTTPS with standard port 443: {standard_port_uri}")
+    result = validator.validate(standard_port_uri, params, expected_signature)
+    print(f"Validation result: {result}")
+    print()
+    
+    # Test HTTPS with non-standard port 4433 - ISSUE: This should FAIL with current implementation
+    # but according to the issue, it should PASS (port should NOT be removed for non-standard ports)
+    non_standard_port_uri = "https://mycompany.com:4433/myapp.php?foo=1&bar=2"
+    print(f"HTTPS with non-standard port 4433: {non_standard_port_uri}")
+    
+    # To properly test this, we need to know what signature Twilio would generate
+    # For non-standard ports, Twilio should INCLUDE the port in signature calculation
+    # So we compute what the expected signature SHOULD be with the port included
+    
+    computed_signature_with_port = validator.compute_signature(non_standard_port_uri, params)
+    print(f"Computed signature WITH port (what Twilio sends): {computed_signature_with_port}")
+    
+    # Test validation with signature that includes the port
+    result_with_port = validator.validate(non_standard_port_uri, params, computed_signature_with_port)
+    print(f"Validation result with port-included signature: {result_with_port}")
+    
+    # But what the current validator does is REMOVE the port and then compute signature
+    # Let's manually test what happens when we remove the port first
+    from urllib.parse import urlparse
+    from twilio.request_validator import remove_port
+    
+    parsed = urlparse(non_standard_port_uri)
+    uri_without_port = remove_port(parsed)
+    computed_signature_without_port = validator.compute_signature(uri_without_port, params)
+    print(f"Computed signature WITHOUT port (current validator behavior): {computed_signature_without_port}")
+    
+    # Test validation with signature that excludes the port  
+    result_without_port = validator.validate(non_standard_port_uri, params, computed_signature_without_port)
+    print(f"Validation result with port-excluded signature: {result_without_port}")
+    print()
+    
+    print("=== Issue Analysis ===")
+    print("The problem:")
+    print("- Twilio computes signature WITH the non-standard port (4433)")
+    print("- Current validator removes the port and computes signature WITHOUT it") 
+    print("- Signatures don't match, validation fails")
+    print()
+    print("Expected behavior:")
+    print("- For standard ports (443), port should be removed from signature calculation")
+    print("- For non-standard ports (4433), port should be kept in signature calculation")
+
+if __name__ == "__main__":
+    test_current_behavior()

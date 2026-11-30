@@ -1,0 +1,396 @@
+edit r7/test_unisphere_84_support.py
+- #!/usr/bin/env python3
+"""
+Test script to verify Unisphere 8.4 support for VMAX driver.
+This script tests both the current behavior (which should fail for 8.4) 
+and the fixed behavior (which should work for 8.4).
+"""
+
+import sys
+import unittest
+from unittest import mock
+
+# Add the project root to the path
+sys.path.insert(0, '/workspace/sodafoundation__delfin__1.1')
+
+from delfin import context
+from delfin.common import config  # noqa
+from delfin.drivers.dell_emc.vmax.vmax import VMAXStorageDriver
+
+
+# Configuration for VMAX storage (same as in the existing tests)
+VMAX_STORAGE_CONF = {
+    "storage_id": "12345",
+    "vendor": "dell_emc",
+    "model": "vmax",
+    "rest": {
+        "host": "10.0.0.1",
+        "port": 8443,
+        "username": "user",
+        "password": "cGFzc3dvcmQ="
+    },
+    "extra_attributes": {
+        "array_id": "00112233"
+    }
+}
+
+# Mock data for Unisphere 9.x (current working version)
+MOCK_SYSTEM_CAPACITY_9X = {
+    'system_capacity': {
+        'usable_total_tb': 100,
+        'usable_used_tb': 75,
+        'subscribed_total_tb': 200
+    },
+    'physicalCapacity': {
+        'total_capacity_gb': 1500
+    }
+}
+
+MOCK_ARRAY_DETAILS_9X = {
+    'model': 'VMAX250F',
+    'ucode': '5978.221.221',
+    'display_name': 'VMAX250F-00112233'
+}
+
+# Mock data for Unisphere 8.4 (older version that needs special handling)
+MOCK_SYSTEM_CAPACITY_84 = {
+    'total_usable_cap_gb': 100 * 1024,  # 100 TB in GB
+    'total_allocated_cap_gb': 75 * 1024,  # 75 TB in GB  
+    'total_subscribed_cap_gb': 200 * 1024,  # 200 TB in GB
+    'physicalCapacity': {
+        'total_capacity_gb': 1500
+    }
+}
+
+
+class TestUnisphere84Support(unittest.TestCase):
+    
+    def setUp(self):
+        """Set up test fixtures."""
+        self.context = context.get_admin_context()
+        
+    def test_current_implementation_with_unisphere_9x(self):
+        """Test that current implementation works with Unisphere 9.x"""
+        print("\n=== Testing current implementation with Unisphere 9.x ===")
+        
+        with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+            
+            # Mock Unisphere 9.x version
+            mock_version.return_value = ['V9.0.2.7', '90']
+            mock_unisphere_version.return_value = {'version': 'V9.0.2.7'}
+            mock_array.return_value = {'symmetrixId': ['00112233']}
+            mock_array_details.return_value = MOCK_ARRAY_DETAILS_9X
+            mock_capacity.return_value = MOCK_SYSTEM_CAPACITY_9X
+            
+            try:
+                driver = VMAXStorageDriver(**VMAX_STORAGE_CONF)
+                storage_info = driver.get_storage(self.context)
+                print("✓ Unisphere 9.x works correctly")
+                print(f"  Total capacity: {storage_info['total_capacity']}")
+                print(f"  Used capacity: {storage_info['used_capacity']}")
+                print(f"  Free capacity: {storage_info['free_capacity']}")
+                return True
+            except Exception as e:
+                print(f"✗ Unisphere 9.x failed unexpectedly: {e}")
+                return False
+    
+    def test_current_implementation_with_unisphere_84_should_fail(self):
+        """Test that current implementation fails with Unisphere 8.4 (before fix)"""
+        print("\n=== Testing current implementation with Unisphere 8.4 (should fail) ===")
+        
+        with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+            
+            # Mock Unisphere 8.4 version  
+            mock_version.return_value = ['V8.4.0.16', '84']
+            mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+            mock_array.return_value = {'symmetrixId': ['00112233']}
+            mock_array_details.return_value = MOCK_ARRAY_DETAILS_9X
+            mock_capacity.return_value = MOCK_SYSTEM_CAPACITY_84  # 8.4 format data
+            
+            try:
+                driver = VMAXStorageDriver(**VMAX_STORAGE_CONF)
+                storage_info = driver.get_storage(self.context)
+                print("✗ Unisphere 8.4 unexpectedly worked (this means the issue is already fixed)")
+                return False
+            except KeyError as e:
+                print(f"✓ Unisphere 8.4 correctly fails with KeyError: {e}")
+                print("  This is expected before the fix - 'system_capacity' key doesn't exist in 8.4 format")
+                return True
+            except Exception as e:
+                print(f"? Unisphere 8.4 failed with unexpected error: {e}")
+                return True
+                
+    def test_fixed_implementation_with_unisphere_84(self):
+        """Test the fixed implementation with Unisphere 8.4 (after we implement the fix)"""
+        print("\n=== Testing fixed implementation with Unisphere 8.4 ===")
+        # This test will initially fail, but should pass after we implement the fix
+        
+        with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+            
+            # Mock Unisphere 8.4 version  
+            mock_version.return_value = ['V8.4.0.16', '84']
+            mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+            mock_array.return_value = {'symmetrixId': ['00112233']}
+            mock_array_details.return_value = MOCK_ARRAY_DETAILS_9X
+            mock_capacity.return_value = MOCK_SYSTEM_CAPACITY_84  # 8.4 format data
+            
+            try:
+                driver = VMAXStorageDriver(**VMAX_STORAGE_CONF)
+                storage_info = driver.get_storage(self.context)
+                
+                # Basic validation - capacities should be positive numbers
+                assert storage_info['total_capacity'] > 0
+                assert storage_info['used_capacity'] > 0
+                assert storage_info['free_capacity'] > 0
+                assert storage_info['raw_capacity'] > 0
+                assert storage_info['subscribed_capacity'] > 0
+                
+                print("✓ Unisphere 8.4 works correctly with the fix!")
+                print(f"  Total capacity: {storage_info['total_capacity']}")
+                print(f"  Used capacity: {storage_info['used_capacity']}")
+                print(f"  Free capacity: {storage_info['free_capacity']}")
+                return True
+            except Exception as e:
+                print(f"✗ Unisphere 8.4 failed with the fix: {e}")
+                return False
+
+
+def main():
+    """Run the tests."""
+    print("Testing Unisphere 8.4 support for VMAX driver")
+    print("=" * 50)
+    
+    test_suite = TestUnisphere84Support()
+    test_suite.setUp()
+    
+    # Test 1: Current implementation with 9.x (should work)
+    test1_result = test_suite.test_current_implementation_with_unisphere_9x()
+    
+    # Test 2: Current implementation with 8.4 (should fail before fix)
+    test2_result = test_suite.test_current_implementation_with_unisphere_84_should_fail()
+    
+    # Test 3: Fixed implementation with 8.4 (will fail before fix, pass after)
+    test3_result = test_suite.test_fixed_implementation_with_unisphere_84()
+    
+    print("\n" + "=" * 50)
+    print("SUMMARY:")
+    print(f"  Unisphere 9.x test: {'PASS' if test1_result else 'FAIL'}")
+    print(f"  Unisphere 8.4 test (expected to fail before fix): {'PASS' if test2_result else 'FAIL'}")
+    print(f"  Fixed Unisphere 8.4 test: {'PASS' if test3_result else 'FAIL'}")
+    
+    if test3_result:
+        print("\n🎉 SUCCESS: Unisphere 8.4 support is working!")
+        return 0
+    else:
+        print("\n❌ ISSUE CONFIRMED: Unisphere 8.4 support needs to be implemented")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
++ #!/usr/bin/env python3
+"""
+Test script to verify Unisphere 8.4 support for VMAX driver.
+This script tests both the current behavior (which should fail for 8.4) 
+and the fixed behavior (which should work for 8.4).
+"""
+
+import sys
+from unittest import mock
+
+# Add the project root to the path
+sys.path.insert(0, '/workspace/sodafoundation__delfin__1.1')
+
+from delfin import context
+from delfin.common import config  # noqa
+from delfin.drivers.dell_emc.vmax.vmax import VMAXStorageDriver
+
+
+# Configuration for VMAX storage (same as in the existing tests)
+VMAX_STORAGE_CONF = {
+    "storage_id": "12345",
+    "vendor": "dell_emc",
+    "model": "vmax",
+    "rest": {
+        "host": "10.0.0.1",
+        "port": 8443,
+        "username": "user",
+        "password": "cGFzc3dvcmQ="
+    },
+    "extra_attributes": {
+        "array_id": "00112233"
+    }
+}
+
+# Mock data for Unisphere 9.x (current working version)
+MOCK_SYSTEM_CAPACITY_9X = {
+    'system_capacity': {
+        'usable_total_tb': 100,
+        'usable_used_tb': 75,
+        'subscribed_total_tb': 200
+    },
+    'physicalCapacity': {
+        'total_capacity_gb': 1500
+    }
+}
+
+MOCK_ARRAY_DETAILS_9X = {
+    'model': 'VMAX250F',
+    'ucode': '5978.221.221',
+    'display_name': 'VMAX250F-00112233'
+}
+
+# Mock data for Unisphere 8.4 (older version that needs special handling)
+MOCK_SYSTEM_CAPACITY_84 = {
+    'total_usable_cap_gb': 100 * 1024,  # 100 TB in GB
+    'total_allocated_cap_gb': 75 * 1024,  # 75 TB in GB  
+    'total_subscribed_cap_gb': 200 * 1024,  # 200 TB in GB
+    'physicalCapacity': {
+        'total_capacity_gb': 1500
+    }
+}
+
+# Simple context object like in the existing tests
+context = type('Context', (), {})()
+
+
+def test_current_implementation_with_unisphere_9x():
+    """Test that current implementation works with Unisphere 9.x"""
+    print("\n=== Testing current implementation with Unisphere 9.x ===")
+    
+    with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+        
+        # Mock Unisphere 9.x version
+        mock_version.return_value = ['V9.0.2.7', '90']
+        mock_unisphere_version.return_value = {'version': 'V9.0.2.7'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+        mock_array_details.return_value = MOCK_ARRAY_DETAILS_9X
+        mock_capacity.return_value = MOCK_SYSTEM_CAPACITY_9X
+        
+        try:
+            driver = VMAXStorageDriver(**VMAX_STORAGE_CONF)
+            storage_info = driver.get_storage(context)
+            print("✓ Unisphere 9.x works correctly")
+            print(f"  Total capacity: {storage_info['total_capacity']}")
+            print(f"  Used capacity: {storage_info['used_capacity']}")
+            print(f"  Free capacity: {storage_info['free_capacity']}")
+            return True
+        except Exception as e:
+            print(f"✗ Unisphere 9.x failed unexpectedly: {e}")
+            return False
+
+def test_current_implementation_with_unisphere_84_should_fail():
+    """Test that current implementation fails with Unisphere 8.4 (before fix)"""
+    print("\n=== Testing current implementation with Unisphere 8.4 (should fail) ===")
+    
+    with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+        
+        # Mock Unisphere 8.4 version  
+        mock_version.return_value = ['V8.4.0.16', '84']
+        mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+        mock_array_details.return_value = MOCK_ARRAY_DETAILS_9X
+        mock_capacity.return_value = MOCK_SYSTEM_CAPACITY_84  # 8.4 format data
+        
+        try:
+            driver = VMAXStorageDriver(**VMAX_STORAGE_CONF)
+            storage_info = driver.get_storage(context)
+            print("✗ Unisphere 8.4 unexpectedly worked (this means the issue is already fixed)")
+            return False
+        except KeyError as e:
+            print(f"✓ Unisphere 8.4 correctly fails with KeyError: {e}")
+            print("  This is expected before the fix - 'system_capacity' key doesn't exist in 8.4 format")
+            return True
+        except Exception as e:
+            print(f"? Unisphere 8.4 failed with unexpected error: {e}")
+            return True
+            
+def test_fixed_implementation_with_unisphere_84():
+    """Test the fixed implementation with Unisphere 8.4 (after we implement the fix)"""
+    print("\n=== Testing fixed implementation with Unisphere 8.4 ===")
+    # This test will initially fail, but should pass after we implement the fix
+    
+    with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+        
+        # Mock Unisphere 8.4 version  
+        mock_version.return_value = ['V8.4.0.16', '84']
+        mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+        mock_array_details.return_value = MOCK_ARRAY_DETAILS_9X
+        mock_capacity.return_value = MOCK_SYSTEM_CAPACITY_84  # 8.4 format data
+        
+        try:
+            driver = VMAXStorageDriver(**VMAX_STORAGE_CONF)
+            storage_info = driver.get_storage(context)
+            
+            # Basic validation - capacities should be positive numbers
+            assert storage_info['total_capacity'] > 0
+            assert storage_info['used_capacity'] > 0
+            assert storage_info['free_capacity'] > 0
+            assert storage_info['raw_capacity'] > 0
+            assert storage_info['subscribed_capacity'] > 0
+            
+            print("✓ Unisphere 8.4 works correctly with the fix!")
+            print(f"  Total capacity: {storage_info['total_capacity']}")
+            print(f"  Used capacity: {storage_info['used_capacity']}")
+            print(f"  Free capacity: {storage_info['free_capacity']}")
+            return True
+        except Exception as e:
+            print(f"✗ Unisphere 8.4 failed with the fix: {e}")
+            return False
+
+
+def main():
+    """Run the tests."""
+    print("Testing Unisphere 8.4 support for VMAX driver")
+    print("=" * 50)
+    
+    # Test 1: Current implementation with 9.x (should work)
+    test1_result = test_current_implementation_with_unisphere_9x()
+    
+    # Test 2: Current implementation with 8.4 (should fail before fix)
+    test2_result = test_current_implementation_with_unisphere_84_should_fail()
+    
+    # Test 3: Fixed implementation with 8.4 (will fail before fix, pass after)
+    test3_result = test_fixed_implementation_with_unisphere_84()
+    
+    print("\n" + "=" * 50)
+    print("SUMMARY:")
+    print(f"  Unisphere 9.x test: {'PASS' if test1_result else 'FAIL'}")
+    print(f"  Unisphere 8.4 test (expected to fail before fix): {'PASS' if test2_result else 'FAIL'}")
+    print(f"  Fixed Unisphere 8.4 test: {'PASS' if test3_result else 'FAIL'}")
+    
+    if test3_result:
+        print("\n🎉 SUCCESS: Unisphere 8.4 support is working!")
+        return 0
+    else:
+        print("\n❌ ISSUE CONFIRMED: Unisphere 8.4 support needs to be implemented")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

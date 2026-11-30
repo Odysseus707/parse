@@ -1,0 +1,95 @@
+#!/usr/bin/env python
+
+"""
+Test to simulate the reboot scenario that triggers MD5 recomputation.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import time
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.utils.fs import get_mtime_and_size
+
+def test_reboot_scenario():
+    """Test simulating reboot conditions that might trigger false MD5 recomputation."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Initialize git repo first (required for DVC)
+        os.chdir(test_dir)
+        subprocess.run(['git', 'init'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], check=True, capture_output=True)
+        
+        # Initialize a DVC repo
+        print("Initializing DVC repo...")
+        main(['init', '--no-scm'])
+        
+        # Create a directory with many files
+        data_dir = os.path.join(test_dir, "data", "images")
+        os.makedirs(data_dir)
+        
+        # Create 150 files
+        print("Creating test files...")
+        for i in range(150):
+            file_path = os.path.join(data_dir, f"image_{i:03d}.txt")
+            with open(file_path, 'w') as f:
+                f.write(f"This is test image file number {i}\n" * 10)
+        
+        print(f"Created {len(os.listdir(data_dir))} files")
+        
+        # Add directory to DVC to establish baseline
+        print("Adding directory to DVC...")
+        main(['add', data_dir])
+        
+        # Check initial metadata
+        print("\n=== Initial State ===")
+        orig_mtime, orig_size = get_mtime_and_size(data_dir)
+        print(f"Directory mtime: {orig_mtime}")
+        print(f"Directory size: {orig_size}")
+        
+        # Run status to populate state cache
+        print("\n=== First status (populating cache) ===")
+        main(['status'])
+        
+        # Simulate conditions that might occur on reboot:
+        # 1. Filesystem timestamp precision differences
+        # 2. Minor timing variations
+        # 3. Access time updates
+        
+        print("\n=== Simulating post-reboot conditions ===")
+        # Touch a few files to simulate minor changes
+        for i in [10, 50, 100]:
+            file_path = os.path.join(data_dir, f"image_{i:03d}.txt")
+            # Just update access time, not modify time
+            stat_result = os.stat(file_path)
+            os.utime(file_path, (time.time(), stat_result.st_mtime))  # Keep modify time same
+            
+        # Also check if directory mtime changed
+        new_mtime, new_size = get_mtime_and_size(data_dir)
+        print(f"New directory mtime: {new_mtime}")
+        print(f"New directory size: {new_size}")
+        print(f"Mtime changed: {orig_mtime != new_mtime}")
+        print(f"Size changed: {orig_size != new_size}")
+        
+        # Run status again - this might trigger recomputation
+        print("\n=== Second status (post-simulation) ===")
+        main(['status'])
+        
+        # Try one more time to see pattern
+        print("\n=== Third status ===")
+        main(['status'])
+        
+    finally:
+        # Clean up
+        os.chdir("/")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    test_reboot_scenario()

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""
+Final verification that the exact issue reported is fixed.
+Simulates the bash script scenario: `aec ec2 terminate "$instanceId"` with empty $instanceId.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from moto import mock_ec2
+from moto.ec2.models.amis import AMIS
+from moto.ec2 import ec2_backends
+
+from aec.command.ec2 import launch, terminate
+from aec.util.config import Config
+
+def simulate_bash_script_scenario():
+    """Simulate the exact scenario from the issue report."""
+    
+    print("=== Final Verification: Simulating Bash Script Scenario ===")
+    print("Original issue: `aec ec2 terminate \"$instanceId\"` with empty $instanceId")
+    
+    # Set up mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config: Config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    # Launch multiple instances (simulating a real AWS environment)
+    print("\n1. Setting up test environment with multiple instances...")
+    ami_id = AMIS[0]["ami_id"]
+    instances_launched = []
+    for i in range(5):
+        instance = launch(config, f"production-server-{i}", ami_id)
+        instances_launched.append(instance[0]["InstanceId"])
+    
+    print(f"   Successfully launched {len(instances_launched)} instances")
+    
+    # Simulate the problematic scenario: empty instanceId variable
+    empty_instance_id = ""  # This simulates the empty $instanceId from bash
+    
+    print(f"\n2. Simulating: aec ec2 terminate \"{empty_instance_id}\"")
+    print("   (This used to terminate ALL instances!)")
+    
+    try:
+        # This is the dangerous call that used to terminate everything
+        result = terminate(config, empty_instance_id)
+        print("   ❌ ERROR: Operation succeeded (this should never happen!)")
+        print(f"   Result: {result}")
+    except ValueError as e:
+        print(f"   ✅ SUCCESS: Operation safely rejected with error: {e}")
+    except Exception as e:
+        print(f"   ? Unexpected error: {e}")
+    
+    # Verify no instances were harmed
+    from aec.command.ec2 import describe
+    remaining_instances = describe(config)
+    
+    print(f"\n3. Verifying no instances were accidentally terminated...")
+    print(f"   Instances before: {len(instances_launched)}")
+    print(f"   Instances after:  {len(remaining_instances)}")
+    
+    if len(remaining_instances) == len(instances_launched):
+        print("   ✅ All instances safe - bug fix verified!")
+        success = True
+    else:
+        print("   ❌ Some instances were terminated - fix failed!")
+        success = False
+        
+    # Test that legitimate operations still work
+    print(f"\n4. Testing legitimate terminate operation...")
+    try:
+        result = terminate(config, "production-server-0")
+        print(f"   ✅ Legitimate terminate works: {len(result)} instances terminated")
+    except Exception as e:
+        print(f"   ❌ Legitimate terminate failed: {e}")
+        success = False
+    
+    mock.stop()
+    
+    print(f"\n=== Final Result ===")
+    if success:
+        print("🎉 ISSUE FIXED: Empty instance names are now safely rejected!")
+        print("   No more accidental mass terminations due to configuration errors.")
+    else:
+        print("❌ Issue not properly fixed")
+        
+    return success
+
+if __name__ == "__main__":
+    simulate_bash_script_scenario()

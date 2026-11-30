@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""
+Debug script to check if pyproject.toml is being modified correctly during build.
+"""
+
+import os
+import tempfile
+import time
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def create_test_project():
+    """Create a test project with path dependencies."""
+    
+    # Create temporary directory for our test
+    test_dir = Path(tempfile.mkdtemp(prefix="mono_repo_debug2_"))
+    print(f"Creating test project in: {test_dir}")
+    
+    # Create lib-a (dependency)
+    lib_a_dir = test_dir / "lib-a"
+    lib_a_dir.mkdir()
+    
+    # lib-a pyproject.toml
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.1.0"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+    
+    # lib-a package
+    lib_a_pkg = lib_a_dir / "lib_a"
+    lib_a_pkg.mkdir()
+    (lib_a_pkg / "__init__.py").write_text('__version__ = "0.1.0"\n')
+    
+    # Create main project (depends on lib-a via path)
+    main_dir = test_dir / "main-project"
+    main_dir.mkdir()
+    
+    # main project pyproject.toml with path dependency
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-project"
+version = "1.0.0"
+description = "Main project with path dependency"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = { path = "../lib-a", develop = true }
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+    
+    # main package
+    main_pkg = main_dir / "main_project"
+    main_pkg.mkdir()
+    (main_pkg / "__init__.py").write_text('__version__ = "1.0.0"\n')
+    
+    return test_dir, main_dir, lib_a_dir
+
+
+def debug_detailed_build(main_dir):
+    """Debug the detailed build process with file watching."""
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(main_dir)
+        
+        # Show initial pyproject.toml
+        print("=== Initial pyproject.toml ===")
+        pyproject_content = (main_dir / "pyproject.toml").read_text()
+        print(pyproject_content)
+        
+        # Run poetry lock first
+        print("Running poetry lock...")
+        result = subprocess.run([
+            sys.executable, "-m", "poetry", "lock"
+        ], capture_output=True, text=True)
+        
+        print("Lock Return code:", result.returncode)
+        
+        if result.returncode != 0:
+            print("Lock failed!")
+            print("STDERR:", result.stderr)
+            return False
+        
+        # Create a script that will monitor the pyproject.toml file during build
+        monitor_script = main_dir / "monitor_pyproject.py"
+        monitor_script.write_text("""
+import time
+import os
+from pathlib import Path
+
+pyproject_path = Path("pyproject.toml")
+backup_path = Path("pyproject.toml.bak")
+
+print("Monitoring pyproject.toml changes...")
+
+last_modified = pyproject_path.stat().st_mtime if pyproject_path.exists() else 0
+last_backup_modified = backup_path.stat().st_mtime if backup_path.exists() else 0
+
+while True:
+    try:
+        if pyproject_path.exists():
+            current_modified = pyproject_path.stat().st_mtime
+            if current_modified != last_modified:
+                print(f"[MONITOR] pyproject.toml changed at {time.ctime(current_modified)}")
+                content = pyproject_path.read_text()
+                if "path =" in content:
+                    print("[MONITOR] pyproject.toml STILL contains path dependencies")
+                else:
+                    print("[MONITOR] pyproject.toml NO LONGER contains path dependencies")
+                print(f"[MONITOR] Content preview: {content[:200]}...")
+                last_modified = current_modified
+        
+        if backup_path.exists():
+            current_backup_modified = backup_path.stat().st_mtime
+            if current_backup_modified != last_backup_modified:
+                print(f"[MONITOR] pyproject.toml.bak changed at {time.ctime(current_backup_modified)}")
+                last_backup_modified = current_backup_modified
+        
+        time.sleep(0.1)
+    except KeyboardInterrupt:
+        break
+    except FileNotFoundError:
+        pass
+""")
+        
+        # Start the monitor in background
+        print("Starting file monitor...")
+        monitor_proc = subprocess.Popen([
+            sys.executable, "monitor_pyproject.py"
+        ])
+        
+        try:
+            # Give monitor time to start
+            time.sleep(1)
+            
+            # Run poetry build
+            print("Running poetry build...")
+            result = subprocess.run([
+                sys.executable, "-m", "poetry", "build"
+            ], capture_output=True, text=True, timeout=30)
+            
+            print("Build Return code:", result.returncode)
+            print("Build STDOUT:", result.stdout)
+            if result.stderr:
+                print("Build STDERR:", result.stderr)
+            
+        finally:
+            # Stop the monitor
+            monitor_proc.terminate()
+            try:
+                monitor_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                monitor_proc.kill()
+        
+        return result.returncode == 0
+    finally:
+        os.chdir(old_cwd)
+
+
+def main():
+    """Main function to debug the detailed issue."""
+    print("=== Detailed debugging of pyproject.toml modification timing ===")
+    
+    # Create test project
+    test_dir, main_dir, lib_a_dir = create_test_project()
+    
+    try:
+        # Debug the detailed build process
+        success = debug_detailed_build(main_dir)
+        
+        return 0 if success else 1
+            
+    finally:
+        # Cleanup
+        print(f"\nCleaning up {test_dir}")
+        shutil.rmtree(test_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

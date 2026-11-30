@@ -1,0 +1,141 @@
+edit r2/poetry_plugin_mono_repo_deps/plugin.py
+- class MonoRepoDepsPlugin(ApplicationPlugin):
+    def __init__(self) -> None:
+        super().__init__()
+
+    def activate(self, application: Application) -> None:
+        self._application = application
+        dispatcher = application.event_dispatcher
+        if dispatcher is not None:
+            dispatcher.add_listener(COMMAND, self.handle_command)
+        else:  # pragma: no cover
+            pass
+
+    def handle_command(self, event: Event, _event_name: str, _dispatcher: EventDispatcher) -> None:
+        try:
+            poetry = self._application.poetry
+        except RuntimeError:
+            # should only happen if poetry runs outside poetry folder structure
+            # as we modify poetry lock files, the plugin can only work in poetry folders
+            # and is only relevant for commands that work in poetry folders
+            # thus, either the command is not relevant
+            # or, the command would fail itself
+            return
+
+        config = load_config(poetry)
+
+        event = cast(ConsoleEvent, event)  # because we listen to COMMANDs
+        io = event.io
+        if config is None:  # pragma: no cover
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies by named dependencies as no tool configuration section "
+                    "found.</debug>"
+                )
+            return
+        command = event.command
+        if command.name not in config.commands:
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies with named dependencies for command "
+                    f"{command.name}.</debug>"
+                )
+            return
+
+        if io.is_debug():  # pragma: no cover
+            io.write_line("<debug>Replacing path dependencies with named dependencies.</debug>")
+
+        # Temporarily modify pyproject.toml for commands that include it in distributions
+        with modified_pyproject_toml(poetry, config):
+            # for build
+            self.update_locked_repository(io, config)
+            # for export
+            self.update_lock_data(config)
+        return None
++ class MonoRepoDepsPlugin(ApplicationPlugin):
+    def __init__(self) -> None:
+        super().__init__()
+        self._original_pyproject_content: str | None = None
+        self._pyproject_path: Path | None = None
+
+    def activate(self, application: Application) -> None:
+        self._application = application
+        dispatcher = application.event_dispatcher
+        if dispatcher is not None:
+            dispatcher.add_listener(COMMAND, self.handle_command)
+            dispatcher.add_listener(TERMINATE, self.cleanup_pyproject)
+        else:  # pragma: no cover
+            pass
+
+    def handle_command(self, event: Event, _event_name: str, _dispatcher: EventDispatcher) -> None:
+        try:
+            poetry = self._application.poetry
+        except RuntimeError:
+            # should only happen if poetry runs outside poetry folder structure
+            # as we modify poetry lock files, the plugin can only work in poetry folders
+            # and is only relevant for commands that work in poetry folders
+            # thus, either the command is not relevant
+            # or, the command would fail itself
+            return
+
+        config = load_config(poetry)
+
+        event = cast(ConsoleEvent, event)  # because we listen to COMMANDs
+        io = event.io
+        if config is None:  # pragma: no cover
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies by named dependencies as no tool configuration section "
+                    "found.</debug>"
+                )
+            return
+        command = event.command
+        if command.name not in config.commands:
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies with named dependencies for command "
+                    f"{command.name}.</debug>"
+                )
+            return
+
+        if io.is_debug():  # pragma: no cover
+            io.write_line("<debug>Replacing path dependencies with named dependencies.</debug>")
+
+        # Temporarily modify pyproject.toml for commands that include it in distributions
+        self.modify_pyproject_toml(poetry, config)
+        
+        # for build
+        self.update_locked_repository(io, config)
+        # for export
+        self.update_lock_data(config)
+        return None
+
+    def cleanup_pyproject(self, event: Event, _event_name: str, _dispatcher: EventDispatcher) -> None:
+        """Cleanup modified pyproject.toml on command termination."""
+        if self._original_pyproject_content is not None and self._pyproject_path is not None:
+            if self._pyproject_path.exists():
+                self._pyproject_path.write_text(self._original_pyproject_content)
+            self._original_pyproject_content = None
+            self._pyproject_path = None
+
+    def modify_pyproject_toml(self, poetry: Poetry, config: Config) -> None:
+        """Modify pyproject.toml file for the duration of the command."""
+        pyproject_path = poetry.pyproject_path
+        self._pyproject_path = pyproject_path
+        
+        # Read original content
+        if pyproject_path.exists():
+            self._original_pyproject_content = pyproject_path.read_text()
+        else:
+            self._original_pyproject_content = None
+            
+        # Parse the TOML
+        import tomlkit
+        toml_data = tomlkit.parse(self._original_pyproject_content or "")
+        
+        # Modify dependencies
+        locked_repository = poetry._locker.locked_repository()
+        modify_dependencies_in_toml(toml_data, config, locked_repository)
+        
+        # Write modified content
+        pyproject_path.write_text(tomlkit.dumps(toml_data))

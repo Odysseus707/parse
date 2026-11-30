@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for session cookie path issue.
+This script demonstrates that session cookies currently use path='/'
+instead of using the ASGI root_path when the application is submounted.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def update_session(request):
+    data = {"key": "value"}
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def test_current_behavior():
+    """Test that demonstrates current behavior - session cookie uses path=/"""
+    print("=== Testing Current Behavior ===")
+    
+    # Test without root_path (normal case)
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app)
+    
+    response = client.post("/update_session", json={"some": "data"})
+    set_cookie = response.headers["set-cookie"]
+    print(f"Normal case Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        assert path == "/", f"Expected path='/' but got '{path}'"
+        print("✓ Normal case correctly uses path='/'")
+    else:
+        print("✗ Could not find path in Set-Cookie header")
+    
+
+def test_submounted_behavior():
+    """Test that demonstrates the issue - session cookie should use root_path"""
+    print("\n=== Testing Submounted Behavior (Issue) ===")
+    
+    # Test with root_path (submounted case)
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1")
+    
+    response = client.post("/update_session", json={"some": "data"})
+    set_cookie = response.headers["set-cookie"]
+    print(f"Submounted case Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        
+        # This is the current incorrect behavior
+        if path == "/":
+            print("✗ ISSUE CONFIRMED: Cookie incorrectly uses path='/' instead of '/api/v1'")
+            return False
+        elif path == "/api/v1":
+            print("✓ FIXED: Cookie correctly uses path='/api/v1'")
+            return True
+        else:
+            print(f"? Unexpected path: {path}")
+            return False
+    else:
+        print("✗ Could not find path in Set-Cookie header")
+        return False
+
+
+def test_edge_cases():
+    """Test edge cases for root_path"""
+    print("\n=== Testing Edge Cases ===")
+    
+    test_cases = [
+        ("/", "Root path should become '/'"),
+        ("", "Empty root_path should become '/'"), 
+        ("/nested/app", "Nested path should be preserved"),
+        ("/trailing/", "Trailing slash handling"),
+    ]
+    
+    for root_path, description in test_cases:
+        print(f"\nTesting root_path='{root_path}': {description}")
+        app = create_app()
+        app.add_middleware(SessionMiddleware, secret_key="example")
+        client = TestClient(app, root_path=root_path)
+        
+        response = client.post("/update_session", json={"test": "data"})
+        set_cookie = response.headers["set-cookie"]
+        path_match = re.search(r"; path=([^;]+);", set_cookie)
+        if path_match:
+            path = path_match.group(1)
+            print(f"  Cookie path: {path}")
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    issue_exists = not test_submounted_behavior()
+    test_edge_cases()
+    
+    if issue_exists:
+        print("\n🔍 ISSUE CONFIRMED: Session cookies use hardcoded path='/' instead of ASGI root_path")
+        exit(1)
+    else:
+        print("\n✅ ISSUE FIXED: Session cookies correctly use ASGI root_path")
+        exit(0)

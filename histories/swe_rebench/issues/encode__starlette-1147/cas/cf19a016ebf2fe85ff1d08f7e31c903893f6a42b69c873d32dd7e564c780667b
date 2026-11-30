@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+
+"""
+Test script to reproduce the session cookie path issue.
+This script demonstrates that session cookies always use path=/ 
+instead of respecting the ASGI root_path.
+"""
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+async def set_session(request):
+    """Endpoint to set a session value"""
+    request.session["test"] = "value"
+    return JSONResponse({"session_set": True})
+
+
+async def get_session(request):
+    """Endpoint to get session values"""
+    return JSONResponse({"session": dict(request.session)})
+
+
+def create_test_app():
+    """Create a test application with session middleware"""
+    app = Starlette()
+    app.add_route("/set", set_session, methods=["POST"])
+    app.add_route("/get", get_session, methods=["GET"])
+    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
+    return app
+
+
+def test_session_cookie_path_normal():
+    """Test session cookie path for normally mounted app"""
+    print("=== Testing normal app mounting ===")
+    app = create_test_app()
+    client = TestClient(app)
+    
+    # Set a session
+    response = client.post("/set")
+    print(f"Response status: {response.status_code}")
+    
+    # Check the Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    import re
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        expected_path = "/"
+        if cookie_path == expected_path:
+            print("✓ Cookie path is correct for normal mounting")
+        else:
+            print(f"✗ Cookie path is WRONG: got '{cookie_path}', expected '{expected_path}'")
+    else:
+        print("✗ No path found in Set-Cookie header")
+
+
+def test_session_cookie_path_submounted():
+    """Test session cookie path for submounted app"""
+    print("\n=== Testing submounted app ===")
+    app = create_test_app()
+    # Mount the app at /api/v1 using root_path
+    client = TestClient(app, root_path="/api/v1")
+    
+    # Set a session
+    response = client.post("/set")
+    print(f"Response status: {response.status_code}")
+    
+    # Check the Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    import re
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        expected_path = "/api/v1"  # This is what we want
+        if cookie_path == expected_path:
+            print("✓ Cookie path is correct for submounted app")
+        else:
+            print(f"✗ Cookie path is WRONG: got '{cookie_path}', expected '{expected_path}'")
+            print("  This demonstrates the bug - cookie path should respect root_path!")
+    else:
+        print("✗ No path found in Set-Cookie header")
+
+
+if __name__ == "__main__":
+    test_session_cookie_path_normal()
+    test_session_cookie_path_submounted()

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+More realistic reproduction of the treq.collect() transport closing issue.
+"""
+
+import sys
+sys.path.insert(0, 'src')
+
+from twisted.internet import defer
+from twisted.internet.testing import StringTransport
+from twisted.web.http_headers import Headers
+from twisted.internet.task import Clock
+
+from treq.content import collect, _BodyCollector
+
+
+class RealisticMockResponse:
+    """A more realistic mock response that simulates delayed data delivery."""
+    
+    def __init__(self, body_chunks=None):
+        self.version = b'HTTP/1.1'
+        self.code = 200
+        self.phrase = b'OK'
+        self.headers = Headers({b'content-type': [b'text/plain']})
+        self.length = sum(len(chunk) for chunk in body_chunks) if body_chunks else 100
+        self.body_chunks = body_chunks or [b'chunk1', b'chunk2', b'chunk3']
+        self.scheduled_calls = []
+        
+    def deliverBody(self, protocol):
+        """Schedule body chunks to be delivered over time."""
+        self.protocol = protocol
+        self.transport = StringTransport()
+        protocol.makeConnection(self.transport)
+        
+        # Schedule chunks to arrive one by one (simulating network)
+        clock = Clock()
+        for i, chunk in enumerate(self.body_chunks):
+            # Schedule delivery with delay
+            delayed_call = clock.callLater(i * 0.1, self._deliver_chunk, protocol, chunk)
+            self.scheduled_calls.append(delayed_call)
+            
+    def _deliver_chunk(self, protocol, chunk):
+        """Actually deliver a chunk to the protocol."""
+        try:
+            protocol.dataReceived(chunk)
+        except Exception as e:
+            print(f"Exception in protocol.dataReceived: {e}")
+            # This is where the transport should be closed!
+            pass
+
+
+def test_current_behavior():
+    """Test current behavior - transport should NOT be closed (bug)."""
+    print("=== Testing Current Behavior ===")
+    
+    response = RealisticMockResponse([b'data1', b'data2', b'data3'])
+    
+    def failing_collector(data):
+        if data == b'data2':  # Fail on second chunk
+            raise ValueError(f"Intentional failure on chunk: {data}")
+        print(f"Collected: {data}")
+    
+    try:
+        d = collect(response, failing_collector)
+        # Trigger the scheduled deliveries manually since we're not running the reactor
+        for call in response.scheduled_calls:
+            if call.active():
+                call.cancel()
+                try:
+                    response._deliver_chunk(response.protocol, response.body_chunks[response.scheduled_calls.index(call)])
+                except ValueError:
+                    pass  # Expected exception
+                    
+        print(f"Transport disconnected: {response.transport.disconnected}")
+        print(f"This demonstrates the BUG - transport should be closed but isn't")
+        return response.transport.disconnected
+    except Exception as e:
+        print(f"Error in test: {e}")
+        return False
+
+
+def test_expected_behavior():
+    """Show what should happen - transport should be closed."""
+    print("\n=== What Should Happen ===")
+    print("When collector raises exception:")
+    print("1. Exception should propagate to caller") 
+    print("2. Transport should be closed to prevent resource leak")
+    print("3. No more data should be processed")
+
+
+class FixedBodyCollector(_BodyCollector):
+    """Fixed version that closes transport on collector exception."""
+    
+    def dataReceived(self, data):
+        try:
+            self.collector(data)
+        except Exception as e:
+            # Close transport when collector fails
+            if hasattr(self, 'transport') and self.transport:
+                self.transport.loseConnection()
+            # Re-raise the exception
+            raise
+
+
+def test_fixed_behavior():
+    """Test our fixed version."""
+    print("\n=== Testing Fixed Behavior Concept ===")
+    
+    # Create a protocol instance with our fixed collector
+    finished_deferred = defer.Deferred()
+    transport = StringTransport()
+    
+    def failing_collector(data):
+        if data == b'data2':
+            raise ValueError("Intentional failure")
+        print(f"Fixed collector got: {data}")
+    
+    protocol = FixedBodyCollector(finished_deferred, failing_collector)
+    protocol.makeConnection(transport)
+    
+    try:
+        protocol.dataReceived(b'data1')  # Should work
+        print("First chunk processed successfully")
+        protocol.dataReceived(b'data2')  # Should fail and close transport
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        print(f"Transport disconnected after exception: {transport.disconnected}")
+        return transport.disconnected
+    
+    return False
+
+
+if __name__ == "__main__":
+    print("Reproducing treq.collect() transport closing issue")
+    print("=" * 50)
+    
+    # Test current (buggy) behavior
+    current_result = test_current_behavior()
+    
+    # Show expected behavior
+    test_expected_behavior()
+    
+    # Test fixed concept
+    fixed_result = test_fixed_behavior()
+    
+    print(f"\nResults:")
+    print(f"Current behavior (BUG): Transport closed = {current_result}")
+    print(f"Fixed behavior (GOAL): Transport closed = {fixed_result}")
+    
+    if not current_result and fixed_result:
+        print("\n✓ Successfully demonstrated the issue and the fix!")
+    else:
+        print("\n? Something unexpected happened")

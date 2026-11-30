@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Test that our fix resolves the 3D vs 4D shape issue.
+"""
+
+import numpy as np
+import nibabel
+from nilearn.maskers import NiftiMasker
+from fmralign.pairwise_alignment import PairwiseAlignment
+from fmralign.preprocessing import ParcellationMasker
+from nilearn.image import concat_imgs
+
+
+def create_3d_image(shape=(10, 10, 10)):
+    """Create a simple 3D image."""
+    data = np.random.rand(*shape).astype(np.float32)
+    affine = np.eye(4)
+    return nibabel.Nifti1Image(data, affine)
+
+
+def create_mask(shape=(10, 10, 10)):
+    """Create a mask image."""
+    data = np.ones(shape)
+    affine = np.eye(4)
+    return nibabel.Nifti1Image(data, affine)
+
+
+def test_parcellation_masker_directly():
+    """Test the ParcellationMasker directly with 3D and 4D images."""
+    print("Testing ParcellationMasker with mixed 3D/4D images...")
+    
+    # Create test data
+    mask_img = create_mask((8, 8, 8))
+    
+    # 3D image
+    img_3d = create_3d_image((8, 8, 8))
+    print(f"3D image shape: {img_3d.shape}")
+    
+    # 4D image with singleton dimension (equivalent to 3D)
+    img_4d_singleton = concat_imgs([img_3d])  # Creates (8, 8, 8, 1)
+    print(f"4D singleton image shape: {img_4d_singleton.shape}")
+    
+    # Another 3D image
+    img_3d_2 = create_3d_image((8, 8, 8))
+    print(f"Another 3D image shape: {img_3d_2.shape}")
+    
+    try:
+        # Test with mixed 3D and 4D singleton images - should work now
+        pm = ParcellationMasker(mask=mask_img)
+        print("Fitting ParcellationMasker with mixed 3D and 4D singleton images...")
+        pm.fit([img_3d, img_4d_singleton, img_3d_2])
+        print("SUCCESS: ParcellationMasker handled mixed 3D/4D shapes!")
+        return True
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        return False
+
+
+def test_pairwise_alignment_scenarios():
+    """Test various PairwiseAlignment scenarios that should now work."""
+    print("\nTesting PairwiseAlignment scenarios...")
+    
+    mask_img = create_mask((8, 8, 8))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    scenarios = [
+        ("3D vs 3D", create_3d_image((8, 8, 8)), create_3d_image((8, 8, 8))),
+        ("3D vs 4D singleton", create_3d_image((8, 8, 8)), concat_imgs([create_3d_image((8, 8, 8))])),
+        ("4D singleton vs 3D", concat_imgs([create_3d_image((8, 8, 8))]), create_3d_image((8, 8, 8))),
+        ("4D singleton vs 4D singleton", concat_imgs([create_3d_image((8, 8, 8))]), concat_imgs([create_3d_image((8, 8, 8))])),
+    ]
+    
+    results = []
+    for name, source, target in scenarios:
+        print(f"\n  Testing {name}:")
+        print(f"    Source shape: {source.shape}")
+        print(f"    Target shape: {target.shape}")
+        
+        try:
+            alignment = PairwiseAlignment(alignment_method="identity", mask=masker)
+            alignment.fit(source, target)
+            print(f"    ✓ SUCCESS")
+            results.append(True)
+        except Exception as e:
+            print(f"    ✗ FAILED: {type(e).__name__}: {e}")
+            results.append(False)
+    
+    return all(results)
+
+
+def test_should_still_fail():
+    """Test that genuinely incompatible shapes still fail."""
+    print("\nTesting that genuinely incompatible shapes still fail...")
+    
+    mask_img = create_mask((8, 8, 8))
+    
+    # 3D image
+    img_3d = create_3d_image((8, 8, 8))
+    
+    # 4D image with multiple timepoints (NOT equivalent to 3D)
+    img_4d_multi = concat_imgs([create_3d_image((8, 8, 8)), create_3d_image((8, 8, 8))])  # (8, 8, 8, 2)
+    print(f"3D image shape: {img_3d.shape}")
+    print(f"4D multi-timepoint image shape: {img_4d_multi.shape}")
+    
+    try:
+        pm = ParcellationMasker(mask=mask_img)
+        print("Testing ParcellationMasker with truly incompatible shapes...")
+        pm.fit([img_3d, img_4d_multi])
+        print("UNEXPECTED: Should have failed but didn't!")
+        return False
+    except NotImplementedError as e:
+        if "different shapes" in str(e):
+            print("✓ CORRECT: Incompatible shapes correctly rejected")
+            return True
+        else:
+            print(f"✗ WRONG ERROR: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ UNEXPECTED ERROR TYPE: {type(e).__name__}: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING THE FIX FOR 3D vs 4D SHAPE ISSUE")
+    print("=" * 70)
+    
+    # Test 1: Direct ParcellationMasker test
+    success1 = test_parcellation_masker_directly()
+    
+    # Test 2: PairwiseAlignment scenarios
+    success2 = test_pairwise_alignment_scenarios()
+    
+    # Test 3: Ensure we still catch real incompatibilities
+    success3 = test_should_still_fail()
+    
+    print("\n" + "=" * 70)
+    print("SUMMARY:")
+    print(f"Test 1 (ParcellationMasker mixed 3D/4D): {'PASS' if success1 else 'FAIL'}")
+    print(f"Test 2 (PairwiseAlignment scenarios): {'PASS' if success2 else 'FAIL'}")
+    print(f"Test 3 (Still reject incompatible shapes): {'PASS' if success3 else 'FAIL'}")
+    
+    overall_success = success1 and success2 and success3
+    print(f"\nOVERALL: {'✓ ALL TESTS PASS' if overall_success else '✗ SOME TESTS FAIL'}")
+    print("=" * 70)

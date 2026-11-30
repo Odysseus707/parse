@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Comprehensive test to verify various scenarios work with the fix"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+print("Running comprehensive tests...")
+
+def test_basic_scheduling():
+    """Test basic scheduling still works"""
+    print("Testing basic scheduling...")
+    loop = asyncio.new_event_loop()
+    
+    def run_test():
+        scheduler = AsyncIOThreadSafeScheduler(loop)
+        result = []
+        
+        def action(_, state):
+            result.append(state)
+            
+        scheduler.schedule(action, state="test")
+        loop.call_later(0.1, loop.stop)
+        loop.run_forever()
+        
+        assert result == ["test"]
+        print("✅ Basic scheduling works")
+    
+    thread = threading.Thread(target=run_test)
+    thread.start()
+    thread.join()
+
+def test_dispose_functionality():
+    """Test that dispose still cancels scheduled actions"""
+    print("Testing dispose functionality...")
+    loop = asyncio.new_event_loop()
+    
+    def run_test():
+        scheduler = AsyncIOThreadSafeScheduler(loop)
+        result = []
+        
+        def action(_, state):
+            result.append(state)
+            
+        disposable = scheduler.schedule_relative(0.5, action, state="delayed")
+        disposable.dispose()  # Cancel immediately
+        
+        loop.call_later(0.7, loop.stop)
+        loop.run_forever()
+        
+        # Should be empty because action was cancelled
+        assert result == []
+        print("✅ Dispose functionality works")
+    
+    thread = threading.Thread(target=run_test)
+    thread.start()
+    thread.join()
+
+def test_no_deadlock_with_complex_chain():
+    """Test the original deadlock scenario with more complexity"""
+    print("Testing no deadlock with complex chain...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    src = Subject()
+    messages_received = []
+    completed = False
+    
+    def on_next(msg):
+        messages_received.append(msg)
+        if len(messages_received) < 3:  # Limit iterations
+            src.on_next(msg + "!")
+    
+    def on_completed():
+        nonlocal completed
+        completed = True
+        loop.stop()
+    
+    # Complex chain that previously caused deadlock
+    obs = src.pipe(
+        ops.delay(0.05, scheduler=scheduler),
+        ops.map(lambda x: x.upper()),
+        ops.delay(0.05, scheduler=scheduler),
+        ops.map(lambda x: f"[{x}]")
+    )
+    
+    obs.subscribe(on_next, on_completed=on_completed)
+    
+    # Start the chain
+    loop.call_soon(src.on_next, "start")
+    
+    # Run for limited time
+    loop.call_later(2.0, loop.stop)
+    loop.run_forever()
+    
+    print(f"Messages received: {messages_received}")
+    print(f"Completed: {completed}")
+    print("✅ No deadlock with complex chain")
+
+def test_thread_safety():
+    """Test that the scheduler still works from different threads"""
+    print("Testing thread safety...")
+    loop = asyncio.new_event_loop()
+    
+    def run_loop():
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+    
+    loop_thread = threading.Thread(target=run_loop)
+    loop_thread.start()
+    
+    # Give loop time to start
+    time.sleep(0.1)
+    
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    result = []
+    
+    def action(_, state):
+        result.append(f"thread_{state}")
+    
+    # Schedule from main thread
+    disposable1 = scheduler.schedule(action, state="main")
+    
+    # Schedule from another thread
+    def schedule_from_other_thread():
+        disposable2 = scheduler.schedule(action, state="other")
+    
+    thread = threading.Thread(target=schedule_from_other_thread)
+    thread.start()
+    thread.join()
+    
+    # Let actions execute
+    time.sleep(0.1)
+    
+    # Stop loop
+    loop.call_soon_threadsafe(loop.stop)
+    loop_thread.join(timeout=1.0)
+    
+    assert len(result) == 2
+    assert "thread_main" in result
+    assert "thread_other" in result
+    print("✅ Thread safety maintained")
+
+if __name__ == "__main__":
+    try:
+        test_basic_scheduling()
+        test_dispose_functionality()
+        test_no_deadlock_with_complex_chain()
+        test_thread_safety()
+        print("\n🎉 ALL TESTS PASSED! The fix works correctly.")
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        raise

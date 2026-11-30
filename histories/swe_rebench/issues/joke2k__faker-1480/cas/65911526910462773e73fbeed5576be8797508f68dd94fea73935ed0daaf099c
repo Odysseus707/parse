@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Debug script to understand what's happening during pickle/unpickle."""
+
+import pickle
+from faker import Faker
+
+
+class DebugUniqueProxy:
+    """Debug version of UniqueProxy to see what attributes are accessed."""
+    
+    def __init__(self, proxy):
+        self._proxy = proxy
+        self._seen = {}
+        self._sentinel = object()
+        print(f"DebugUniqueProxy.__init__ called with proxy={type(proxy)}")
+
+    def clear(self):
+        self._seen = {}
+
+    def __getattr__(self, name: str):
+        print(f"DebugUniqueProxy.__getattr__ called with name='{name}'")
+        # Avoid infinite recursion during unpickling by not delegating special attributes
+        if name.startswith('__') and name.endswith('__'):
+            print(f"  -> Blocking special attribute {name}")
+            raise AttributeError(f"'{self.__class__.__name__}' object has no attribute '{name}'")
+        
+        print(f"  -> Delegating {name} to proxy")
+        obj = getattr(self._proxy, name)
+        if callable(obj):
+            return self._wrap(name, obj)
+        else:
+            raise TypeError("Accessing non-functions through .unique is not supported.")
+
+    def _wrap(self, name, function):
+        def wrapper(*args, **kwargs):
+            return function(*args, **kwargs)
+        return wrapper
+
+    def __getstate__(self):
+        print("DebugUniqueProxy.__getstate__ called")
+        return {
+            '_seen': self._seen,
+            '_sentinel': self._sentinel
+        }
+
+    def __setstate__(self, state):
+        print("DebugUniqueProxy.__setstate__ called")
+        self._seen = state['_seen']
+        self._sentinel = state['_sentinel']
+        self._proxy = None  # Will be set later
+
+
+# Monkey patch for debugging
+import faker.proxy
+original_unique_proxy = faker.proxy.UniqueProxy
+faker.proxy.UniqueProxy = DebugUniqueProxy
+
+try:
+    print("=== Creating Faker object ===")
+    fake = Faker(['en_US', 'en_GB'])
+    print(f"Fake object created: {type(fake)}")
+    print(f"Unique proxy type: {type(fake.unique)}")
+    
+    print("\\n=== Testing unique functionality ===")
+    name = fake.unique.name()
+    print(f"Generated unique name: {name}")
+    
+    print("\\n=== Pickling ===")
+    pickled_data = pickle.dumps(fake)
+    print("Pickling successful")
+    
+    print("\\n=== Unpickling ===")
+    unpickled_fake = pickle.loads(pickled_data)
+    print("Unpickling successful")
+    
+finally:
+    # Restore original
+    faker.proxy.UniqueProxy = original_unique_proxy

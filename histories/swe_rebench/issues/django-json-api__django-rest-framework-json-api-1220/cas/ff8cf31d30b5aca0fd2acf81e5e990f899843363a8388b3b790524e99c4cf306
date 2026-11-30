@@ -1,0 +1,173 @@
+#!/usr/bin/env python
+"""
+Test case that verifies the browsable API include validation fix.
+This test would fail before the fix and pass after the fix.
+"""
+
+import os
+import sys
+import django
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+def test_browsable_api_rendering_with_invalid_include():
+    """
+    Test that browsable API rendering with invalid include parameter 
+    doesn't throw unhandled exceptions.
+    
+    This test verifies the fix for the issue where browsable API would
+    cause unhandled ParseError exceptions instead of returning proper
+    400 responses like direct API calls.
+    """
+    print("Testing browsable API rendering with invalid include parameter...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.generics import GenericAPIView
+    from rest_framework.response import Response
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer
+    from rest_framework.exceptions import ParseError
+    
+    # Create a serializer WITHOUT included_serializers (key to reproducing the issue)
+    class TestSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+        # IMPORTANT: No included_serializers defined - this triggers the validation error
+    
+    # Create a view that uses this serializer
+    class TestView(GenericAPIView):
+        serializer_class = TestSerializer
+        
+        def get_queryset(self):
+            return BasicModel.objects.none()
+    
+    # Create request with INVALID include parameter (this triggers validation)
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'nonexistent_field'})
+    request = Request(django_request)
+    
+    # Create view instance
+    view = TestView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Create response data (what would normally be returned)
+    response_data = {'data': [], 'meta': {}}
+    response = Response(response_data)
+    
+    print("   Attempting browsable API rendering with invalid include...")
+    
+    # Before the fix: This would throw ParseError that wasn't caught
+    # After the fix: This should handle the ParseError gracefully
+    try:
+        renderer = BrowsableAPIRenderer()
+        renderer_context = {
+            'view': view,
+            'request': request,
+            'response': response,
+            'args': (),
+            'kwargs': {}
+        }
+        
+        # This is the call that would fail with unhandled ParseError before the fix
+        rendered_content = renderer.render(response_data, 'text/html', renderer_context)
+        
+        print("   ✓ Browsable API rendering completed successfully")
+        print("   ✓ No unhandled ParseError exceptions occurred")
+        return True
+        
+    except ParseError as e:
+        print(f"   ✗ ParseError was not handled: {e}")
+        print("   This would be the bug - unhandled exception in browsable API")
+        return False
+        
+    except Exception as e:
+        print(f"   ✗ Unexpected error during rendering: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_direct_api_still_works():
+    """Test that direct API behavior is unchanged"""
+    print("\nTesting that direct API validation still works...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.generics import GenericAPIView
+    from rest_framework.exceptions import ParseError
+    
+    # Same setup as above
+    class TestSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    class TestView(GenericAPIView):
+        serializer_class = TestSerializer
+        
+        def get_queryset(self):
+            return BasicModel.objects.none()
+    
+    # Create request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'nonexistent_field'})
+    request = Request(django_request)
+    
+    # Create view instance
+    view = TestView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    print("   Testing direct serializer validation...")
+    
+    # This should still raise ParseError as expected
+    try:
+        serializer = view.get_serializer()  # This triggers validation
+        print("   ✗ Validation should have failed but didn't")
+        return False
+    except ParseError as e:
+        print(f"   ✓ Direct API validation correctly raises ParseError: {e}")
+        return True
+    except Exception as e:
+        print(f"   ✗ Unexpected error: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == '__main__':
+    print("Testing browsable API include validation fix...\n")
+    
+    # Test 1: Browsable API should not throw unhandled exceptions
+    browsable_api_fixed = test_browsable_api_rendering_with_invalid_include()
+    
+    # Test 2: Direct API should still work correctly  
+    direct_api_works = test_direct_api_still_works()
+    
+    print(f"\nResults:")
+    print(f"  Browsable API fix working: {'✓' if browsable_api_fixed else '✗'}")
+    print(f"  Direct API still works: {'✓' if direct_api_works else '✗'}")
+    
+    if browsable_api_fixed and direct_api_works:
+        print("\n🎉 All tests passed! The fix works correctly.")
+        print("   - Browsable API no longer throws unhandled ParseError exceptions")
+        print("   - Direct API validation behavior is unchanged")
+    else:
+        print("\n❌ Some tests failed:")
+        if not browsable_api_fixed:
+            print("   - Browsable API still has unhandled exception issues")
+        if not direct_api_works:
+            print("   - Direct API validation was broken by the fix")
+    
+    print("\nDone!")

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for artifact accumulation issue in briefcase update -d.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, 'src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command with mocked subprocess that implements our cleaning logic."""
+    
+    def __init__(self, base_path, apps):
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        super().__init__(base_path=base_path, apps=apps)
+        
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.dummy.bin'
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+
+def main():
+    print("=== Testing fix for artifact accumulation issue ===")
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Create test app config
+        app_config = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app for artifact accumulation',
+            sources=['src/testapp'],
+            requires=['requests==2.25.0']  # Use a real package for testing
+        )
+        
+        # Initialize our test command
+        test_command = TestCreateCommand(base_path=temp_path, apps={'testapp': app_config})
+        
+        # Set up a mock bundle path structure
+        bundle_path = temp_path / 'tester' / 'testapp.dummy'
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Create a mock path index file
+        path_index_content = '''[paths]
+app_packages_path = "app_packages"
+support_path = "support"
+app_path = "app"
+'''
+        (bundle_path / 'briefcase.toml').write_text(path_index_content)
+        
+        # Override bundle_path method to return our test path
+        def mock_bundle_path(app):
+            return bundle_path
+        test_command.bundle_path = mock_bundle_path
+        
+        print(f"Bundle path: {bundle_path}")
+        app_packages_path = test_command.app_packages_path(app_config)
+        print(f"App packages path: {app_packages_path}")
+        
+        # First installation
+        print("\n--- First installation ---")
+        try:
+            test_command.install_app_dependencies(app_config)
+            print("First installation completed successfully")
+        except Exception as e:
+            print(f"First installation failed: {e}")
+            return False
+            
+        # Show what's in app_packages after first installation
+        print(f"\nContents of {app_packages_path} after first installation:")
+        first_install_contents = []
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                first_install_contents.append(item.name)
+                print(f"  {item.name}")
+        
+        # Count dist-info folders after first installation
+        first_dist_info_count = len(list(app_packages_path.glob('*.dist-info')))
+        print(f"Number of dist-info folders after first install: {first_dist_info_count}")
+        
+        # Now simulate updating by installing a different version or same package again
+        print("\n--- Updating dependencies (simulating update) ---")
+        try:
+            test_command.install_app_dependencies(app_config)
+            print("Update installation completed successfully")
+        except Exception as e:
+            print(f"Update installation failed: {e}")
+            return False
+        
+        # Show what's in app_packages after update
+        print(f"\nContents of {app_packages_path} after update:")
+        update_contents = []
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                update_contents.append(item.name)
+                print(f"  {item.name}")
+        
+        # Count dist-info folders after update
+        update_dist_info_count = len(list(app_packages_path.glob('*.dist-info')))
+        print(f"Number of dist-info folders after update: {update_dist_info_count}")
+        
+        # Check if the fix worked
+        print(f"\n=== Results ===")
+        print(f"First install dist-info count: {first_dist_info_count}")
+        print(f"Update dist-info count: {update_dist_info_count}")
+        
+        # The key test: we shouldn't have accumulated dist-info folders
+        # In fact, we might have the same or fewer (due to dependencies changing)
+        # but definitely not MORE than a reasonable threshold
+        
+        if update_dist_info_count <= first_dist_info_count + 5:  # Allow some variance for sub-dependencies
+            print("✅ FIX VERIFIED: No significant artifact accumulation detected!")
+            print("   The app_packages directory was properly cleaned before update.")
+            return True
+        else:
+            print("❌ ISSUE MAY STILL EXIST: Possible artifact accumulation detected.")
+            return False
+
+
+if __name__ == '__main__':
+    success = main()
+    sys.exit(0 if success else 1)

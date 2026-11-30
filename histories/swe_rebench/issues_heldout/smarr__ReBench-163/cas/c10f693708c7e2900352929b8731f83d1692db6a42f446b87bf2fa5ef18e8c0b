@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the fix works correctly.
+"""
+
+import os
+import tempfile
+import shutil
+from unittest.mock import patch
+
+from rebench.environment import determine_source_details, _source, set_source_root
+from rebench.persistence import DataStore
+from rebench.configurator import Configurator, load_config
+from rebench.ui import UI
+from rebench.rebench import ReBench
+
+
+def test_source_root_functionality():
+    """Test that determine_source_details can use a custom source root"""
+    print("=== Testing --source-root functionality ===")
+    
+    # Clear cached source details
+    global _source
+    _source = None
+    
+    # Test without source root (should fail in non-git directory)
+    temp_dir = tempfile.mkdtemp()
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(temp_dir)
+        print(f"Testing in non-git directory: {temp_dir}")
+        
+        # Mock git commands to fail
+        def mock_exec_no_git(cmd):
+            if cmd[0] == 'git':
+                return None
+            return "some output"
+        
+        with patch('rebench.environment._exec', side_effect=mock_exec_no_git):
+            source_details = determine_source_details()
+            print(f"Source details without source root: {source_details}")
+            assert source_details['repoURL'] is None
+            assert source_details['commitId'] is None
+            print("✓ Without source root: source details are None as expected")
+        
+        # Now test with actual git repo as source root
+        os.chdir(original_cwd)
+        # Point to the actual ReBench git repo
+        rebench_root = original_cwd
+        
+        source_details = determine_source_details(rebench_root)
+        print(f"Source details with ReBench root: {source_details}")
+        
+        # Should have actual git information
+        assert source_details['repoURL'] is not None
+        assert source_details['commitId'] is not None
+        print("✓ With source root: source details are populated correctly")
+        
+        # Test global source root setting
+        set_source_root(rebench_root)
+        _source = None  # Clear cache
+        source_details_global = determine_source_details()
+        assert source_details_global['repoURL'] is not None
+        print("✓ Global source root setting works")
+        
+        return True
+        
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        set_source_root(None)  # Reset
+        _source = None
+
+
+def test_rebench_fails_with_incomplete_source_and_rebenchdb():
+    """Test that ReBench now fails when ReBenchDB is enabled but source info is missing"""
+    print("\n=== Testing ReBench failure with incomplete source + ReBenchDB ===")
+    
+    # Create a temporary directory that's NOT a git repo
+    temp_dir = tempfile.mkdtemp()
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(temp_dir)
+        print(f"Changed to temp directory: {temp_dir}")
+        print(f"Is this a git repo? {os.path.exists('.git')}")
+        
+        # Clear cached source details
+        global _source
+        _source = None
+        
+        # Copy the persistency.conf to our temp directory
+        import shutil
+        conf_src = os.path.join(original_cwd, 'rebench', 'tests', 'persistency.conf')
+        conf_dst = os.path.join(temp_dir, 'persistency.conf')
+        shutil.copy(conf_src, conf_dst)
+        
+        # Also copy test-vm1.py to temp directory
+        vm_src = os.path.join(original_cwd, 'rebench', 'tests', 'test-vm1.py')
+        vm_dst = os.path.join(temp_dir, 'test-vm1.py')
+        shutil.copy(vm_src, vm_dst)
+        
+        # Make test-vm1.py executable
+        import stat
+        st = os.stat(vm_dst)
+        os.chmod(vm_dst, st.st_mode | stat.S_IEXEC)
+        
+        # Mock _exec to simulate no git repo (make git commands fail)
+        def mock_exec_no_git(cmd):
+            if cmd[0] == 'git':
+                return None  # Simulate git command failing
+            return "some output"
+        
+        # Mock the ReBenchDB to avoid actual network calls
+        def mock_send_results(self, benchmark_data, num_measurements):
+            print(f"Mock ReBenchDB would send {num_measurements} measurements")
+            return True, "OK"
+            
+        def mock_send_completion(self, end_time):
+            print(f"Mock ReBenchDB completion notification at {end_time}")
+            return True, "OK"
+        
+        # Patch environment functions and ReBenchDB methods
+        with patch('rebench.environment._exec', side_effect=mock_exec_no_git), \
+             patch('rebench.rebenchdb.ReBenchDB.send_results', side_effect=mock_send_results), \
+             patch('rebench.rebenchdb.ReBenchDB.send_completion', side_effect=mock_send_completion):
+            
+            try:
+                # Parse command line arguments with ReBenchDB enabled
+                rebench = ReBench()
+                option_parser = rebench.shell_options()
+                
+                # Use --experiment flag and --send to enable ReBenchDB
+                cmd_config = option_parser.parse_args([
+                    '--experiment=TestExperiment',
+                    '--send',  # Enable sending to ReBenchDB
+                    '--quick',  # Quick execution for testing
+                    'persistency.conf'
+                ])
+                
+                # Setup configurator
+                ui = UI()
+                data_store = DataStore(ui)
+                
+                # Load config and modify it to include ReBenchDB
+                raw_config = load_config('persistency.conf')
+                
+                # Add ReBenchDB configuration programmatically
+                raw_config['reporting'] = {
+                    'rebenchdb': {
+                        'db_url': 'http://localhost:12345/fake',
+                        'project_name': 'TestProject',
+                        'record_all': True
+                    }
+                }
+                
+                # This should now fail because source info is missing and ReBenchDB is enabled
+                cnf = Configurator(raw_config, data_store, ui, cmd_config, data_file='test_persistency.data')
+                
+                print("Configuration loaded successfully")
+                print(f"Using ReBenchDB: {cnf.use_rebench_db}")
+                
+                if cnf.use_rebench_db:
+                    print("Attempting to get persistence store (this should trigger validation)...")
+                    
+                    # This should now raise an error due to our validation
+                    persistence = data_store.get('test_persistency.data', cnf)
+                    
+                    print("❌ ERROR: ReBench did NOT fail as expected!")
+                    return False  # Fix didn't work
+                    
+            except Exception as e:
+                error_str = str(e)
+                print(f"Exception occurred (expected): {error_str}")
+                
+                # Check if it's the right kind of error
+                if "Cannot report to ReBenchDB without complete source information" in error_str:
+                    print("✅ SUCCESS: ReBench properly failed with source validation error!")
+                    print("✅ The fix is working correctly")
+                    return True
+                else:
+                    print(f"❓ Different error than expected: {error_str}")
+                    return False
+                
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_rebench_works_with_source_root():
+    """Test that ReBench works when --source-root is provided"""
+    print("\n=== Testing ReBench works with --source-root ===")
+    
+    # Create a temporary directory that's NOT a git repo
+    temp_dir = tempfile.mkdtemp()
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(temp_dir)
+        print(f"Changed to temp directory: {temp_dir}")
+        
+        # Copy the persistency.conf to our temp directory
+        import shutil
+        conf_src = os.path.join(original_cwd, 'rebench', 'tests', 'persistency.conf')
+        conf_dst = os.path.join(temp_dir, 'persistency.conf')
+        shutil.copy(conf_src, conf_dst)
+        
+        # Also copy test-vm1.py to temp directory
+        vm_src = os.path.join(original_cwd, 'rebench', 'tests', 'test-vm1.py')
+        vm_dst = os.path.join(temp_dir, 'test-vm1.py')
+        shutil.copy(vm_src, vm_dst)
+        
+        # Make test-vm1.py executable
+        import stat
+        st = os.stat(vm_dst)
+        os.chmod(vm_dst, st.st_mode | stat.S_IEXEC)
+        
+        # Mock the ReBenchDB to avoid actual network calls
+        def mock_send_results(self, benchmark_data, num_measurements):
+            print(f"Mock ReBenchDB would send {num_measurements} measurements")
+            source_data = benchmark_data.get('source', {})
+            if source_data.get('repoURL') and source_data.get('commitId'):
+                print("✅ Source information is complete!")
+                return True, "OK"
+            else:
+                print("❌ Source information is incomplete!")
+                return False, "Missing source info"
+            
+        def mock_send_completion(self, end_time):
+            print(f"Mock ReBenchDB completion notification at {end_time}")
+            return True, "OK"
+        
+        # Patch ReBenchDB methods but NOT the environment (so git commands work with source-root)
+        with patch('rebench.rebenchdb.ReBenchDB.send_results', side_effect=mock_send_results), \
+             patch('rebench.rebenchdb.ReBenchDB.send_completion', side_effect=mock_send_completion):
+            
+            try:
+                # Parse command line arguments with --source-root pointing to actual git repo
+                rebench = ReBench()
+                option_parser = rebench.shell_options()
+                
+                # Use --experiment flag, --send, and --source-root
+                cmd_config = option_parser.parse_args([
+                    '--experiment=TestExperiment',
+                    '--send',  # Enable sending to ReBenchDB
+                    '--source-root', original_cwd,  # Point to actual git repo
+                    '--quick',  # Quick execution for testing
+                    'persistency.conf'
+                ])
+                
+                # Setup configurator
+                ui = UI()
+                data_store = DataStore(ui)
+                
+                # Load config and modify it to include ReBenchDB
+                raw_config = load_config('persistency.conf')
+                
+                # Add ReBenchDB configuration programmatically
+                raw_config['reporting'] = {
+                    'rebenchdb': {
+                        'db_url': 'http://localhost:12345/fake',
+                        'project_name': 'TestProject',
+                        'record_all': True
+                    }
+                }
+                
+                cnf = Configurator(raw_config, data_store, ui, cmd_config, data_file='test_persistency.data')
+                
+                print("Configuration loaded successfully")
+                print(f"Using ReBenchDB: {cnf.use_rebench_db}")
+                
+                if cnf.use_rebench_db:
+                    print("Attempting to get persistence store with --source-root...")
+                    
+                    # This should work now because we provided --source-root
+                    persistence = data_store.get('test_persistency.data', cnf)
+                    print("✅ SUCCESS: ReBench worked with --source-root!")
+                    return True
+                    
+            except Exception as e:
+                error_str = str(e)
+                print(f"Exception occurred: {error_str}")
+                print("❌ ReBench failed even with --source-root")
+                return False
+                
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    print("=== Verifying ReBench Fix ===")
+    
+    # Test 1: Source root functionality
+    test1_passed = test_source_root_functionality()
+    
+    # Test 2: ReBench fails appropriately without source info
+    test2_passed = test_rebench_fails_with_incomplete_source_and_rebenchdb()
+    
+    # Test 3: ReBench works with --source-root
+    test3_passed = test_rebench_works_with_source_root()
+    
+    print(f"\n=== RESULTS ===")
+    print(f"Test 1 (Source Root Functionality): {'✅ PASS' if test1_passed else '❌ FAIL'}")
+    print(f"Test 2 (Fail Without Source Info): {'✅ PASS' if test2_passed else '❌ FAIL'}")
+    print(f"Test 3 (Work With --source-root): {'✅ PASS' if test3_passed else '❌ FAIL'}")
+    
+    if all([test1_passed, test2_passed, test3_passed]):
+        print("\n🎉 ALL TESTS PASSED! The fix is working correctly.")
+    else:
+        print("\n❌ Some tests failed. The fix needs more work.")

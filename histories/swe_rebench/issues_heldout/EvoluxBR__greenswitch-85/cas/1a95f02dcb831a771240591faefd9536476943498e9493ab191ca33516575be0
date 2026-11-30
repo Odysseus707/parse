@@ -1,0 +1,120 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test the exact scenario described in the issue.
+"""
+
+import mock
+from greenswitch import esl
+
+
+def test_exact_issue_scenario():
+    """Test the exact scenario: OutboundSession.connect with socket exception."""
+    
+    print("Testing exact issue scenario...")
+    print("Creating OutboundSession that will fail on connect()...")
+    
+    # Create a mock socket that simulates a closed socket
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = ConnectionResetError("[Errno 104] Connection reset by peer")
+    
+    # Mock sock_file
+    sock_file_mock = mock.MagicMock() 
+    sock_file_mock.readline.return_value = b""
+    
+    # Create OutboundSession (this is what gets created in _handle_call)
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    session.sock_file = sock_file_mock
+    
+    # Track if cleanup happened
+    cleanup_calls = []
+    
+    def track_sock_close():
+        cleanup_calls.append('sock.close')
+        print("  sock.close() called")
+        
+    def track_sock_file_close():
+        cleanup_calls.append('sock_file.close') 
+        print("  sock_file.close() called")
+        
+    sock_mock.close = track_sock_close
+    sock_file_mock.close = track_sock_file_close
+    
+    # This is the exact call from the stack trace:
+    # File ".../esl.py", line 596, in _handle_call
+    #   session.connect()
+    # File ".../esl.py", line 362, in connect  
+    #   resp = self.send('connect')
+    
+    print("Calling session.connect() (should fail and cleanup)...")
+    
+    try:
+        session.connect()  # This is line 596 from the stack trace
+        print("ERROR: connect() should have failed!")
+        return False
+    except Exception as e:
+        print(f"Caught exception (as expected): {type(e).__name__}: {e}")
+        
+        # Check that cleanup happened
+        expected_calls = ['sock.close', 'sock_file.close']
+        if set(cleanup_calls) == set(expected_calls):
+            print("✓ Socket cleanup happened correctly")
+            return True
+        else:
+            print(f"✗ Missing cleanup calls. Expected: {expected_calls}, Got: {cleanup_calls}")
+            return False
+
+
+def test_stop_after_failed_connect():
+    """Test that stop() still works correctly after a failed connect()."""
+    
+    print("\nTesting stop() after failed connect()...")
+    
+    # Create a mock socket that fails on send
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = BrokenPipeError("Socket closed")
+    
+    # Mock sock_file
+    sock_file_mock = mock.MagicMock()
+    sock_file_mock.readline.return_value = b""
+    
+    # Create OutboundSession
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    session.sock_file = sock_file_mock
+    
+    # Try to connect (should fail)
+    try:
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except BrokenPipeError:
+        print("Connect failed as expected")
+    
+    # Now call stop() - this should not crash
+    print("Calling stop() after failed connect()...")
+    try:
+        session.stop()
+        print("✓ stop() completed without crashing")
+        return True
+    except Exception as e:
+        print(f"ERROR: stop() crashed: {type(e).__name__}: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing exact issue scenario from bug report...")
+    print("=" * 60)
+    
+    test1_result = test_exact_issue_scenario()
+    test2_result = test_stop_after_failed_connect()
+    
+    print("\n" + "=" * 60)
+    if test1_result and test2_result:
+        print("✓ ISSUE FIXED - The exact scenario now works correctly!")
+        exit(0)
+    else:
+        print("✗ ISSUE NOT FIXED - Problems remain")
+        exit(1)

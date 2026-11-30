@@ -1,0 +1,99 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the multipart field names None issue.
+This version forces Python 2 behavior to reproduce the decode error.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Request, Transcoder
+from webob.compat import PY2
+
+# Force Python 2 behavior for the decode function in Transcoder
+# We'll monkey patch the transcode_fs method to simulate Python 2 behavior
+
+# Store the original method
+from webob.request import Transcoder
+original_transcode_fs = Transcoder.transcode_fs
+
+def patched_transcode_fs(self, fs, content_type):
+    # Force Python 2 behavior even in Python 3
+    def decode(b):
+        if b is None:
+            return None  # This is what should happen
+        return b.decode(self.charset, self.errors)
+
+    data = []
+    for field in fs.list or ():
+        print(f"Processing field: name={repr(field.name)}, value={repr(field.value)}")
+        field.name = decode(field.name)  # This should fail if field.name is None
+        if field.filename:
+            field.filename = decode(field.filename)
+            data.append((field.name, field))
+        else:
+            data.append((field.name, decode(field.value)))
+
+    # Use the original encode function
+    from webob.request import _encode_multipart
+    # But we need to patch it too to allow None names for this test
+    import webob.request
+    original_encode = webob.request._encode_multipart
+    
+    def test_encode_multipart(vars, content_type, fout=None):
+        # Minimal encode that just collects the data
+        return content_type, BytesIO(b'test')
+    
+    webob.request._encode_multipart = test_encode_multipart
+    
+    try:
+        content_type, fout = _encode_multipart(
+            data,
+            content_type,
+            fout=BytesIO()
+        )
+    finally:
+        webob.request._encode_multipart = original_encode
+        
+    return fout
+
+# Apply the patch
+Transcoder.transcode_fs = patched_transcode_fs
+
+try:
+    # Create a dummy Transcoder and call transcode_fs directly
+    t = Transcoder('latin1')
+    
+    # Manually create a mock FieldStorage-like object with None name
+    class MockField:
+        def __init__(self, name, value):
+            self.name = name
+            self.value = value
+            self.filename = None
+    
+    class MockFS:
+        def __init__(self):
+            self.list = [MockField('normal_field', 'value1'), MockField(None, 'value2')]
+    
+    mock_fs = MockFS()
+    
+    # This should now trigger the original decode error
+    print("Testing with patched transcode_fs to simulate Python 2 behavior...")
+    result = t.transcode_fs(mock_fs, 'multipart/form-data; boundary=FOO')
+    print("SUCCESS: No error occurred")
+    
+except AttributeError as e:
+    if "'NoneType' object has no attribute 'decode'" in str(e):
+        print("REPRODUCED ORIGINAL ERROR:", str(e))
+        import traceback
+        traceback.print_exc()
+    else:
+        print("DIFFERENT ERROR:", str(e))
+        import traceback
+        traceback.print_exc()
+except Exception as e:
+    print("OTHER ERROR:", str(e))
+    import traceback
+    traceback.print_exc()
+finally:
+    # Restore the original method
+    Transcoder.transcode_fs = original_transcode_fs

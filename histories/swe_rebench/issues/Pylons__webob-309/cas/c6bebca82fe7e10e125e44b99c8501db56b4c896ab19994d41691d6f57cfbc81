@@ -1,0 +1,94 @@
+#!/usr/bin/env python
+"""
+Detailed debug to find where the error occurs.
+"""
+
+import io
+from webob.request import Transcoder
+import cgi
+import traceback
+
+# Mock PY2 to be True to force the Python 2 decode behavior
+import webob.request
+original_PY2 = webob.request.PY2
+webob.request.PY2 = True
+
+def debug_detailed():
+    """Debug exactly where the error occurs."""
+    
+    print("Detailed debugging...")
+    
+    # Create a multipart body with a field that has no name
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create environ dict
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+    
+    # Parse with FieldStorage directly to get fields with None names
+    fp = io.BytesIO(body)
+    fs = cgi.FieldStorage(fp=fp, environ=environ, keep_blank_values=True)
+    
+    print(f"Number of fields: {len(fs.list)}")
+    for i, field in enumerate(fs.list):
+        print(f"Field {i}: name={field.name} (type: {type(field.name)}), value={field.value} (type: {type(field.value)})")
+    
+    # Create a Transcoder
+    t = Transcoder('latin1')
+    
+    # Manually walk through what transcode_fs does
+    print("\nManually walking through transcode_fs logic:")
+    if webob.request.PY2:
+        def decode(b):
+            print(f"PY2 decode called with: {b} (type: {type(b)})")
+            if hasattr(b, 'decode'):
+                result = b.decode(t.charset, t.errors)
+                print(f"  decode result: {result} (type: {type(result)})")
+                return result
+            else:
+                print(f"  no decode method, returning unchanged")
+                return b
+    else:
+        def decode(b):
+            print(f"Non-PY2 decode called with: {b} (type: {type(b)})")
+            return b
+    
+    print("\nProcessing fields:")
+    try:
+        for field in fs.list or ():
+            print(f"Processing field: name={field.name}, value={field.value}")
+            
+            # This is line 1718-1719 in our fixed version
+            if field.name is not None:
+                print(f"  field.name is not None, calling decode")
+                field.name = decode(field.name)
+            else:
+                print(f"  field.name is None, skipping decode")
+                
+            # This is line 1720-1721
+            if field.filename:
+                print(f"  field.filename is truthy, calling decode")
+                field.filename = decode(field.filename)
+                # data.append((field.name, field))
+            else:
+                print(f"  field.filename is falsy, calling decode on field.value")
+                print(f"    field.value = {field.value} (type: {type(field.value)})")
+                decoded_value = decode(field.value)
+                # data.append((field.name, decoded_value))
+                
+    except Exception as e:
+        print(f"Exception during manual processing: {e}")
+        traceback.print_exc()
+    
+    # Restore original PY2 value
+    webob.request.PY2 = original_PY2
+
+if __name__ == '__main__':
+    debug_detailed()

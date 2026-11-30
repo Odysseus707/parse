@@ -1,0 +1,148 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+Script to test that the rate limit fix works correctly.
+
+This script verifies that:
+1. Core API classes still return core rate limits (backward compatibility)
+2. Search API classes now return search rate limits (fixed issue)
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3 import GitHub
+from github3.search import CodeSearchResult, IssueSearchResult, RepositorySearchResult, UserSearchResult
+from github3.models import GitHubCore
+
+
+def create_minimal_search_data():
+    """Create minimal data that won't cause initialization errors."""
+    # For CodeSearchResult
+    code_data = {
+        'name': 'test.py',
+        'path': 'test.py',
+        'sha': 'abc123',
+        'url': 'https://api.github.com/repos/test/test/contents/test.py',
+        'git_url': 'https://api.github.com/repos/test/test/git/blobs/abc123',
+        'html_url': 'https://github.com/test/test/blob/master/test.py',
+        'repository': {}
+    }
+    
+    # For IssueSearchResult - need to provide minimal issue data
+    issue_data = {
+        'score': 1.0,
+        'url': 'https://api.github.com/repos/test/test/issues/1',
+        'number': 1,
+        'state': 'open',
+        'title': 'Test issue'
+    }
+    
+    # For RepositorySearchResult
+    repo_data = {
+        'score': 1.0,
+        'id': 12345,
+        'name': 'test-repo',
+        'full_name': 'test/test-repo',
+        'owner': {'login': 'test'}
+    }
+    
+    # For UserSearchResult
+    user_data = {
+        'score': 1.0,
+        'login': 'testuser',
+        'id': 12345
+    }
+    
+    return code_data, issue_data, repo_data, user_data
+
+
+def test_fix():
+    """Test that the fix works correctly."""
+    
+    # Create a GitHub instance (unauthenticated)
+    gh = GitHub()
+    
+    print("=== Testing Rate Limit Fix ===")
+    
+    # Get raw rate limit data
+    rate_limit_data = gh._json(gh._get('https://api.github.com/rate_limit'), 200)
+    core_limit = rate_limit_data.get('resources', {}).get('core', {})
+    search_limit = rate_limit_data.get('resources', {}).get('search', {})
+    
+    expected_core_remaining = core_limit.get('remaining', 0)
+    expected_search_remaining = search_limit.get('remaining', 0)
+    
+    print(f"Core rate limit remaining: {expected_core_remaining}")
+    print(f"Search rate limit remaining: {expected_search_remaining}")
+    
+    # Test 1: Core classes should still return core rate limit
+    print("\n--- Testing Core Classes ---")
+    core_instance = GitHubCore({}, gh)
+    core_remaining = core_instance.ratelimit_remaining
+    print(f"GitHubCore rate limit remaining: {core_remaining}")
+    
+    if core_remaining == expected_core_remaining:
+        print("✅ Core classes still return core rate limit (backward compatibility maintained)")
+    else:
+        print("❌ Core classes return wrong rate limit")
+        return False
+    
+    # Test 2: Search classes should now return search rate limit
+    print("\n--- Testing Search Classes ---")
+    
+    try:
+        code_data, issue_data, repo_data, user_data = create_minimal_search_data()
+        
+        # Create search result instances
+        code_result = CodeSearchResult(code_data, gh)
+        issue_result = IssueSearchResult(issue_data, gh)
+        repo_result = RepositorySearchResult(repo_data, gh)
+        user_result = UserSearchResult(user_data, gh)
+        
+        # Check their rate limit resource settings
+        print(f"CodeSearchResult._ratelimit_resource: {code_result._ratelimit_resource}")
+        print(f"IssueSearchResult._ratelimit_resource: {issue_result._ratelimit_resource}")
+        print(f"RepositorySearchResult._ratelimit_resource: {repo_result._ratelimit_resource}")
+        print(f"UserSearchResult._ratelimit_resource: {user_result._ratelimit_resource}")
+        
+        # Check their rate limit values
+        code_remaining = code_result.ratelimit_remaining
+        issue_remaining = issue_result.ratelimit_remaining
+        repo_remaining = repo_result.ratelimit_remaining
+        user_remaining = user_result.ratelimit_remaining
+        
+        print(f"CodeSearchResult rate limit remaining: {code_remaining}")
+        print(f"IssueSearchResult rate limit remaining: {issue_remaining}")
+        print(f"RepositorySearchResult rate limit remaining: {repo_remaining}")
+        print(f"UserSearchResult rate limit remaining: {user_remaining}")
+        
+        # Verify they all return search rate limit
+        all_correct = (
+            code_remaining == expected_search_remaining and
+            issue_remaining == expected_search_remaining and
+            repo_remaining == expected_search_remaining and
+            user_remaining == expected_search_remaining
+        )
+        
+        if all_correct:
+            print("✅ All search classes now return search rate limit (issue fixed!)")
+            return True
+        else:
+            print("❌ Some search classes still return wrong rate limit")
+            return False
+            
+    except Exception as e:
+        print(f"❌ Error creating search instances: {e}")
+        return False
+
+
+if __name__ == '__main__':
+    success = test_fix()
+    if success:
+        print("\n🎉 All tests passed! The fix works correctly.")
+        sys.exit(0)
+    else:
+        print("\n💥 Some tests failed.")
+        sys.exit(1)

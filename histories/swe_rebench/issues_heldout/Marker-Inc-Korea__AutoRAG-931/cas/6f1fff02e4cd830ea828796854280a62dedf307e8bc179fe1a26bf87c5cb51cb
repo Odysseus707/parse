@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the Upstage Embedding fix works correctly.
+This tests that:
+1. OpenAI models still work with truncation
+2. Solar/Upstage models skip truncation gracefully
+3. All the fixed locations behave correctly
+"""
+
+import sys
+import os
+
+# Add the autorag path
+sys.path.insert(0, '/workspace/Marker-Inc-Korea__AutoRAG__0.3')
+
+def test_helper_function():
+    """Test the new helper function"""
+    print("Testing is_openai_model_support_tokenizer helper function...")
+    
+    from autorag.utils.util import is_openai_model_support_tokenizer
+    
+    # Test OpenAI models (should return True)
+    openai_models = [
+        "text-embedding-ada-002",
+        "text-embedding-3-small",
+        "text-embedding-3-large"
+    ]
+    
+    for model in openai_models:
+        result = is_openai_model_support_tokenizer(model)
+        print(f"  {model}: {result}")
+        assert result == True, f"OpenAI model {model} should be supported"
+    
+    # Test unsupported models (should return False)
+    unsupported_models = [
+        "solar-embedding-1-large",
+        "some-random-model",
+        "unsupported-model-name"
+    ]
+    
+    for model in unsupported_models:
+        result = is_openai_model_support_tokenizer(model)
+        print(f"  {model}: {result}")
+        assert result == False, f"Unsupported model {model} should not be supported"
+    
+    print("✓ Helper function works correctly")
+    return True
+
+def test_util_py_fix():
+    """Test the fix in autorag/utils/util.py"""
+    print("\nTesting fix in autorag/utils/util.py...")
+    
+    from autorag.utils.util import is_openai_model_support_tokenizer, embedding_query_content
+    from unittest.mock import Mock
+    
+    # Create mock OpenAI embedding
+    class MockOpenAIEmbedding:
+        def __init__(self, model_name):
+            self.model_name = model_name
+            self.embed_batch_size = 128
+            
+        def get_text_embedding_batch(self, texts):
+            # Return dummy embeddings
+            return [[0.1] * 768 for _ in texts]
+    
+    # Test with OpenAI model (should apply truncation)
+    openai_embedding = MockOpenAIEmbedding("text-embedding-ada-002")
+    try:
+        # This should work without error
+        result = embedding_query_content(
+            queries=["test query"],
+            contents_list=[["test content"]],
+            embedding_model=openai_embedding,
+            batch=128
+        )
+        print("  ✓ OpenAI model works with truncation")
+    except Exception as e:
+        print(f"  ✗ OpenAI model failed: {e}")
+        return False
+    
+    # Test with unsupported model (should skip truncation gracefully)
+    unsupported_embedding = MockOpenAIEmbedding("solar-embedding-1-large")
+    try:
+        # This should work without trying to truncate (skip truncation)
+        result = embedding_query_content(
+            queries=["test query"],
+            contents_list=[["test content"]],
+            embedding_model=unsupported_embedding,
+            batch=128
+        )
+        print("  ✓ Unsupported model skips truncation gracefully")
+    except Exception as e:
+        print(f"  ✗ Unsupported model failed: {e}")
+        return False
+    
+    return True
+
+def test_generation_py_fix():
+    """Test the fix in autorag/evaluation/metric/generation.py"""
+    print("\nTesting fix in autorag/evaluation/metric/generation.py...")
+    
+    from autorag.evaluation.metric.generation import sem_score
+    from unittest.mock import Mock
+    
+    # Create mock OpenAI embedding
+    class MockOpenAIEmbedding:
+        def __init__(self, model_name):
+            self.model_name = model_name
+            self.embed_batch_size = 128
+            
+        def get_text_embedding_batch(self, texts, show_progress=False):
+            # Return dummy embeddings
+            return [[0.1] * 768 for _ in texts]
+    
+    # Test with OpenAI model
+    openai_embedding = MockOpenAIEmbedding("text-embedding-ada-002")
+    try:
+        # This should work
+        result = sem_score(
+            predicted=["test prediction"],
+            reference=["test reference"],
+            embedding_model=openai_embedding,
+            batch=16
+        )
+        print("  ✓ OpenAI model works in sem_score")
+    except Exception as e:
+        # Some other error might occur, but not the tiktoken error
+        if "Could not automatically map" in str(e):
+            print(f"  ✗ OpenAI model failed with tiktoken error: {e}")
+            return False
+        else:
+            print(f"  ? Other error (not tiktoken related): {e}")
+    
+    # Test with unsupported model
+    unsupported_embedding = MockOpenAIEmbedding("solar-embedding-1-large")
+    try:
+        # This should work without tiktoken error
+        result = sem_score(
+            predicted=["test prediction"],
+            reference=["test reference"],
+            embedding_model=unsupported_embedding,
+            batch=16
+        )
+        print("  ✓ Unsupported model works in sem_score (skips truncation)")
+    except Exception as e:
+        # Check if it's the tiktoken error we're trying to fix
+        if "Could not automatically map" in str(e):
+            print(f"  ✗ Unsupported model failed with tiktoken error: {e}")
+            return False
+        else:
+            print(f"  ? Other error (not tiktoken related): {e}")
+    
+    return True
+
+def test_vectordb_fixes():
+    """Test the fixes in vectordb files"""
+    print("\nTesting fixes in vectordb files...")
+    
+    from autorag.vectordb.base import BaseVectorStore
+    from autorag.nodes.retrieval.vectordb import VectorDB
+    from unittest.mock import Mock, patch
+    
+    # Test BaseVectorStore.truncated_inputs
+    print("  Testing BaseVectorStore.truncated_inputs...")
+    
+    class MockOpenAIEmbedding:
+        def __init__(self, model_name):
+            self.model_name = model_name
+    
+    class TestVectorStore(BaseVectorStore):
+        def __init__(self, embedding_model_name):
+            # Mock the embedding
+            self.embedding = MockOpenAIEmbedding(embedding_model_name)
+            self.embedding_batch = 100
+            self.similarity_metric = "cosine"
+        
+        async def add(self, ids, texts):
+            pass
+            
+        async def query(self, queries, top_k, **kwargs):
+            return [], []
+            
+        async def fetch(self, ids):
+            return []
+            
+        async def is_exist(self, ids):
+            return []
+            
+        async def delete(self, ids):
+            pass
+    
+    # Test with OpenAI model (should apply truncation)
+    try:
+        vector_store_openai = TestVectorStore("text-embedding-ada-002")
+        result = vector_store_openai.truncated_inputs(["test text"])
+        print("    ✓ OpenAI model handled correctly")
+    except Exception as e:
+        if "Could not automatically map" in str(e):
+            print(f"    ✗ OpenAI model failed with tiktoken error: {e}")
+            return False
+        else:
+            print(f"    ? Other error with OpenAI model: {e}")
+    
+    # Test with unsupported model (should skip truncation)
+    try:
+        vector_store_unsupported = TestVectorStore("solar-embedding-1-large")
+        result = vector_store_unsupported.truncated_inputs(["test text"])
+        print("    ✓ Unsupported model skips truncation correctly")
+    except Exception as e:
+        if "Could not automatically map" in str(e):
+            print(f"    ✗ Unsupported model failed with tiktoken error: {e}")
+            return False
+        else:
+            print(f"    ? Other error with unsupported model: {e}")
+    
+    return True
+
+def main():
+    print("=" * 70)
+    print("Verifying Upstage Embedding Fix")
+    print("=" * 70)
+    
+    # Test 1: Helper function
+    test1_passed = test_helper_function()
+    
+    # Test 2: util.py fix
+    test2_passed = test_util_py_fix()
+    
+    # Test 3: generation.py fix  
+    test3_passed = test_generation_py_fix()
+    
+    # Test 4: vectordb fixes
+    test4_passed = test_vectordb_fixes()
+    
+    print("\n" + "=" * 70)
+    print("VERIFICATION RESULTS")
+    print("=" * 70)
+    print(f"Helper function test: {'✓ PASSED' if test1_passed else '✗ FAILED'}")
+    print(f"util.py fix test: {'✓ PASSED' if test2_passed else '✗ FAILED'}")
+    print(f"generation.py fix test: {'✓ PASSED' if test3_passed else '✗ FAILED'}")
+    print(f"vectordb fixes test: {'✓ PASSED' if test4_passed else '✗ FAILED'}")
+    
+    all_passed = test1_passed and test2_passed and test3_passed and test4_passed
+    
+    if all_passed:
+        print("\n🎉 ALL TESTS PASSED!")
+        print("The fix successfully resolves the Upstage Embedding issue.")
+        print("OpenAI models still work, and unsupported models skip truncation gracefully.")
+        return True
+    else:
+        print("\n❌ SOME TESTS FAILED!")
+        print("The fix needs more work.")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

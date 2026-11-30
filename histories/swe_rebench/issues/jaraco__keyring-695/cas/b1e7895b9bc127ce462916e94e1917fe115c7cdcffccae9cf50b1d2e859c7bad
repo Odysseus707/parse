@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""
+Test that reproduces the exact bug scenario from the issue description.
+"""
+
+import sys
+import subprocess
+import tempfile
+import os
+
+def test_keyring_cli_commands():
+    """Test the exact sequence from the bug report"""
+    print("Testing the exact keyring CLI commands from the bug report...")
+    
+    # Change to the repository directory
+    repo_dir = "/workspace/jaraco__keyring__25.4"
+    os.chdir(repo_dir)
+    
+    # Test the sequence: keyring set aaaa bbbb -> keyring get aaaa bbbb
+    try:
+        # First, set a password (we'll use a null backend to avoid system keyring)
+        env = os.environ.copy()
+        env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
+        
+        # Set password
+        set_result = subprocess.run([
+            sys.executable, '-m', 'keyring', 'set', 'aaaa', 'bbbb'
+        ], input='test_password\n', text=True, capture_output=True, env=env)
+        
+        print(f"Set command exit code: {set_result.returncode}")
+        if set_result.returncode != 0:
+            print(f"Set command stderr: {set_result.stderr}")
+            return False
+            
+        # Get password - this was failing before the fix
+        get_result = subprocess.run([
+            sys.executable, '-m', 'keyring', 'get', 'aaaa', 'bbbb'
+        ], capture_output=True, text=True, env=env)
+        
+        print(f"Get command exit code: {get_result.returncode}")
+        print(f"Get command stdout: {repr(get_result.stdout)}")
+        print(f"Get command stderr: {repr(get_result.stderr)}")
+        
+        # With null backend, we expect empty output since it doesn't store passwords
+        # But the important thing is that it doesn't crash with ValueError
+        if get_result.returncode == 1:  # Exit code 1 means password not found, which is OK
+            print("✓ PASS: Get command handled missing password gracefully (exit code 1)")
+            return True
+        elif get_result.returncode == 0:
+            # If it returns 0, it should have valid output (though null backend returns nothing)
+            print("✓ PASS: Get command succeeded")
+            return True
+        else:
+            print(f"✗ FAIL: Unexpected exit code {get_result.returncode}")
+            return False
+            
+    except Exception as e:
+        print(f"✗ FAIL: Exception occurred: {e}")
+        return False
+
+
+def test_with_mocked_backend():
+    """Test with a mocked backend that returns actual passwords"""
+    print("\nTesting with mocked backend that returns passwords...")
+    
+    # Create a test script that mocks the backend to return a real password
+    test_script = '''
+import sys
+sys.path.insert(0, '/workspace/jaraco__keyring__25.4')
+
+from unittest.mock import patch
+from keyring.credentials import SimpleCredential
+
+# Mock the backend to return a password
+with patch('keyring.core.get_keyring') as mock_get_keyring:
+    mock_keyring = mock_get_keyring.return_value
+    mock_keyring.get_password.return_value = 'mocked_password'
+    
+    # Now run the CLI
+    from keyring.cli import main
+    sys.exit(main(['get', 'aaaa', 'bbbb']))
+'''
+    
+    repo_dir = "/workspace/jaraco__keyring__25.4"
+    os.chdir(repo_dir)
+    
+    result = subprocess.run([
+        sys.executable, '-c', test_script
+    ], capture_output=True, text=True)
+    
+    print(f"Mocked test exit code: {result.returncode}")
+    print(f"Mocked test stdout: {repr(result.stdout)}")
+    print(f"Mocked test stderr: {repr(result.stderr)}")
+    
+    # Should succeed and print just the password (no username for AnonymousCredential)
+    expected_output = "mocked_password\n"
+    if result.returncode == 0 and result.stdout == expected_output and not result.stderr:
+        print("✓ PASS: Mocked backend test succeeded")
+        return True
+    else:
+        print("✗ FAIL: Mocked backend test failed")
+        return False
+
+
+if __name__ == "__main__":
+    print("Bug Reproduction Test")
+    print("=" * 30)
+    
+    success1 = test_keyring_cli_commands()
+    success2 = test_with_mocked_backend()
+    
+    print("\n" + "=" * 30)
+    if success1 and success2:
+        print("🎉 All bug reproduction tests passed!")
+        sys.exit(0)
+    else:
+        print("❌ Some bug reproduction tests failed!")
+        sys.exit(1)

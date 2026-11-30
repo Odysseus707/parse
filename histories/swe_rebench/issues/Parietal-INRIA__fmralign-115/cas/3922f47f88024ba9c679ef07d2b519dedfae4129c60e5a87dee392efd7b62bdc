@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the inconsistency between 3D inputs and 4D templates issue.
+
+The issue: When dealing with one contrast, input images are usually 3D 
+however the template is initialized as a 1 sample 4D image which raises 
+an error when comparing the shapes during preprocessing.
+"""
+
+import numpy as np
+import nibabel
+from nilearn.image import concat_imgs, index_img
+from fmralign.template_alignment import TemplateAlignment
+from fmralign.tests.utils import random_niimg
+
+
+def test_3d_vs_4d_shape_inconsistency():
+    """Reproduce the issue with 3D inputs and 4D templates."""
+    print("Creating test data...")
+    
+    # Create sample 3D images (single contrast)
+    n_contrasts = 1
+    im, mask_img = random_niimg((6, 5, 3))  # 3D image
+    
+    # Create multiple subjects with 3D images
+    sub_1 = im  # 3D image
+    sub_2 = nibabel.Nifti1Image(2 * im.get_fdata(), im.affine)  # Another 3D image
+    sub_3 = nibabel.Nifti1Image(3 * im.get_fdata(), im.affine)  # Another 3D image
+    
+    print(f"Sub 1 shape: {sub_1.shape}")  # Should be (6, 5, 3) - 3D
+    print(f"Sub 2 shape: {sub_2.shape}")  # Should be (6, 5, 3) - 3D
+    print(f"Sub 3 shape: {sub_3.shape}")  # Should be (6, 5, 3) - 3D
+    
+    # Try to fit TemplateAlignment with 3D images as list of lists
+    # This simulates the case where each subject has one 3D contrast
+    try:
+        print("\nTesting TemplateAlignment with 3D inputs...")
+        algo = TemplateAlignment(mask=mask_img)
+        
+        # Input format: list of lists where each sublist contains 3D images
+        # This represents multiple subjects, each with one or more 3D contrasts
+        imgs_3d = [[sub_1], [sub_2], [sub_3]]
+        print(f"Input format: list of {len(imgs_3d)} lists of 3D images")
+        
+        algo.fit(imgs_3d)
+        print("SUCCESS: TemplateAlignment.fit() worked with 3D inputs")
+        
+        # Check template shape
+        print(f"Template shape: {algo.template.shape}")
+        
+        # Try to transform - this is where the issue might occur
+        print("\nTesting transform with 3D inputs...")
+        predicted_imgs = algo.transform(
+            [[sub_1]],  # New subject with 3D images
+            train_index=[0],
+            test_index=[0]
+        )
+        print("SUCCESS: TemplateAlignment.transform() worked with 3D inputs")
+        
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    return True
+
+
+def test_mixed_3d_4d_scenario():
+    """Test scenario where we mix 3D inputs with potential 4D templates."""
+    print("\n" + "="*60)
+    print("Testing mixed 3D/4D scenario...")
+    
+    # Create sample data
+    im, mask_img = random_niimg((6, 5, 3))
+    
+    # Create 4D images by repeating the 3D image
+    sub_1_4d = concat_imgs([im])  # Creates (6, 5, 3, 1) - 4D with 1 sample
+    sub_2_4d = concat_imgs([nibabel.Nifti1Image(2 * im.get_fdata(), im.affine)])
+    sub_3_4d = concat_imgs([nibabel.Nifti1Image(3 * im.get_fdata(), im.affine)])
+    
+    print(f"4D Sub 1 shape: {sub_1_4d.shape}")  # Should be (6, 5, 3, 1) - 4D
+    print(f"4D Sub 2 shape: {sub_2_4d.shape}")  # Should be (6, 5, 3, 1) - 4D
+    print(f"4D Sub 3 shape: {sub_3_4d.shape}")  # Should be (6, 5, 3, 1) - 4D
+    
+    try:
+        print("\nTesting TemplateAlignment with 4D inputs...")
+        algo = TemplateAlignment(mask=mask_img)
+        
+        imgs_4d = [sub_1_4d, sub_2_4d, sub_3_4d]
+        algo.fit(imgs_4d)
+        print("SUCCESS: TemplateAlignment.fit() worked with 4D inputs")
+        print(f"Template shape: {algo.template.shape}")
+        
+    except Exception as e:
+        print(f"ERROR with 4D: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+
+def test_shape_comparison_issue():
+    """Test the specific shape comparison issue in preprocessing."""
+    print("\n" + "="*60)
+    print("Testing shape comparison issue in preprocessing...")
+    
+    from fmralign.preprocessing import ParcellationMasker
+    from fmralign.tests.utils import random_niimg
+    
+    # Create 3D and 4D images with same spatial dimensions but different shapes
+    im_3d, mask_img = random_niimg((6, 5, 3))  # 3D: (6, 5, 3)
+    im_4d, _ = random_niimg((6, 5, 3, 1))      # 4D: (6, 5, 3, 1)
+    
+    print(f"3D image shape: {im_3d.shape}")
+    print(f"4D image shape: {im_4d.shape}")
+    
+    # Mix them together - this should trigger the shape error
+    mixed_images = [im_3d, im_4d]
+    
+    try:
+        print("\nTesting ParcellationMasker with mixed 3D/4D images...")
+        parcel_masker = ParcellationMasker(mask=mask_img)
+        parcel_masker.fit(mixed_images)
+        print("SUCCESS: No error occurred")
+        return True
+    except NotImplementedError as e:
+        print(f"EXPECTED ERROR: {e}")
+        print("This confirms the shape consistency issue!")
+        return True  # This is the expected behavior we want to fix
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+if __name__ == "__main__":
+    print("Reproducing 3D/4D shape inconsistency issue...")
+    print("="*60)
+    
+    success1 = test_3d_vs_4d_shape_inconsistency()
+    success2 = test_mixed_3d_4d_scenario()
+    success3 = test_shape_comparison_issue()
+    
+    print("\n" + "="*60)
+    print("SUMMARY:")
+    print(f"3D vs 4D test: {'PASS' if success1 else 'FAIL'}")
+    print(f"Mixed scenario test: {'PASS' if success2 else 'FAIL'}")
+    print(f"Shape comparison test: {'PASS' if success3 else 'FAIL'}")
+    
+    if success3:
+        print("\nThe shape comparison issue has been reproduced!")
+        print("The error occurs when mixing 3D and 4D images in preprocessing.")

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand what's happening in the exception handling.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from treq.client import _BufferedResponse
+from treq import collect
+
+
+class FailingCollector:
+    """A collector that fails after receiving some data."""
+    
+    def __init__(self, fail_after_chunks=1):
+        self.chunks_received = 0
+        self.fail_after_chunks = fail_after_chunks
+        
+    def __call__(self, data):
+        self.chunks_received += 1
+        print(f"Collector received chunk {self.chunks_received}: {data}")
+        if self.chunks_received >= self.fail_after_chunks:
+            print("About to raise ValueError")
+            raise ValueError("Intentional failure in collector")
+
+
+class MockTransport:
+    """Mock transport to track if loseConnection is called."""
+    
+    def __init__(self):
+        self.lose_connection_called = False
+        self.write_calls = []
+        
+    def loseConnection(self):
+        print("DEBUG: Transport.loseConnection() called!")
+        self.lose_connection_called = True
+        
+    def write(self, data):
+        self.write_calls.append(data)
+
+
+def test_collect_debug():
+    """Debug the collect function step by step."""
+    
+    print("=== Debugging collect() with failing collector ===")
+    
+    # Mock response setup
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up mock transport
+        protocol.transport = MockTransport()
+        print(f"Protocol created with transport: {protocol.transport}")
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create failing collector
+    failing_collector = FailingCollector(fail_after_chunks=2)
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    print(f"Collect called, got deferred: {d}")
+    
+    print("Sending data chunks...")
+    
+    # Send first chunk - should succeed
+    print("About to send chunk1...")
+    protocol.dataReceived(b'chunk1')
+    print("Sent chunk1 successfully")
+    
+    # Send second chunk - should trigger failure
+    print("About to send chunk2...")
+    try:
+        protocol.dataReceived(b'chunk2')
+        print("ERROR: Should have thrown exception!")
+    except Exception as e:
+        print(f"Exception caught in main test: {e}")
+        print(f"Transport loseConnection called: {protocol.transport.lose_connection_called}")
+    
+    print(f"Chunks received by collector: {failing_collector.chunks_received}")
+
+
+if __name__ == "__main__":
+    test_collect_debug()

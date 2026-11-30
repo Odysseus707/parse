@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""
+Test the fix for deploy_file with parameters and explode_archive=True
+"""
+
+import os
+import subprocess
+import tempfile
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+from unittest.mock import Mock, patch
+import urllib.parse
+
+def test_url_construction_after_fix():
+    """Test that the URL is constructed correctly after the fix"""
+    print("=== Testing URL Construction After Fix ===")
+    
+    # Test case 1: explode_archive=False (should use matrix parameters)
+    print("\n1. Testing explode_archive=False (matrix parameters):")
+    url1 = "http://example.com/artifactory/test-repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    
+    # Simulate the fixed logic
+    if parameters:
+        # This mimics the else branch (explode_archive=False)
+        from artifactory import encode_matrix_parameters
+        url1 += ";%s" % encode_matrix_parameters(parameters)
+    
+    print(f"   URL: {url1}")
+    parsed1 = urllib.parse.urlparse(url1)
+    print(f"   Path: {parsed1.path}")
+    print(f"   Params: {parsed1.params}")
+    
+    # Test case 2: explode_archive=True (should use query parameters)
+    print("\n2. Testing explode_archive=True (query parameters):")
+    url2 = "http://example.com/artifactory/test-repo/test.tar"
+    
+    if parameters:
+        # This mimics the if branch (explode_archive=True)
+        query_string = urllib.parse.urlencode(parameters)
+        url2 += "?" + query_string
+    
+    print(f"   URL: {url2}")
+    parsed2 = urllib.parse.urlparse(url2)
+    print(f"   Path: {parsed2.path}")
+    print(f"   Query: {parsed2.query}")
+
+def test_deploy_with_fix():
+    """Test the deploy method with the fix"""
+    print("\n=== Testing Deploy Method With Fix ===")
+    
+    # Create a temporary directory for our test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_file = os.path.join(temp_dir, "test-file")
+        test_tar = os.path.join(temp_dir, "test.tar")
+        
+        # Create a test file and tar it
+        with open(test_file, "w") as f:
+            f.write("test content")
+        
+        # Create tar file
+        subprocess.check_call(["tar", "cf", test_tar, "-C", temp_dir, "test-file"])
+        print(f"Created tar file: {test_tar}")
+        
+        # Test explode_archive=True case
+        print("\nTesting explode_archive=True with parameters...")
+        base_path = Mock()
+        base_path.__str__ = Mock(return_value="http://example.com/artifactory/test-repo/test.tar")
+        base_path.session = Mock()
+        base_path.verify = True
+        base_path.cert = None
+        base_path.timeout = None
+        
+        accessor = _ArtifactoryAccessor()
+        
+        with open(test_tar, "rb") as fobj:
+            # Mock rest_put_stream to capture the URL that gets passed
+            original_rest_put_stream = accessor.rest_put_stream
+            
+            captured_url = []
+            def mock_rest_put_stream(url, *args, **kwargs):
+                captured_url.append(url)
+                # Return success response
+                return '{"success": true}', 201
+            
+            with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+                try:
+                    accessor.deploy(
+                        base_path,
+                        fobj,
+                        parameters={"deb.architecture": "amd64"},
+                        explode_archive=True
+                    )
+                    print("✓ Deploy succeeded!")
+                    if captured_url:
+                        print(f"  URL sent to server: {captured_url[0]}")
+                        parsed = urllib.parse.urlparse(captured_url[0])
+                        print(f"  Path component: {parsed.path}")
+                        print(f"  Query component: {parsed.query}")
+                        # Verify it uses query parameters
+                        if '?' in captured_url[0] and ';' not in parsed.path:
+                            print("  ✓ Correctly using query parameters")
+                        else:
+                            print("  ✗ Still using matrix parameters")
+                    
+                except Exception as e:
+                    print(f"✗ Deploy failed: {e}")
+                    return False
+        
+        # Test explode_archive=False case (should still work)
+        print("\nTesting explode_archive=False with parameters...")
+        with open(test_tar, "rb") as fobj:
+            captured_url = []
+            def mock_rest_put_stream_2(url, *args, **kwargs):
+                captured_url.append(url)
+                return '{"success": true}', 201
+                
+            with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream_2):
+                try:
+                    accessor.deploy(
+                        base_path,
+                        fobj,
+                        parameters={"deb.architecture": "amd64"},
+                        explode_archive=False
+                    )
+                    print("✓ Deploy succeeded!")
+                    if captured_url:
+                        print(f"  URL sent to server: {captured_url[0]}")
+                        parsed = urllib.parse.urlparse(captured_url[0])
+                        print(f"  Path component: {parsed.path}")
+                        print(f"  Params component: {parsed.params}")
+                        # Verify it uses matrix parameters
+                        if ';' in captured_url[0] and '?' not in parsed.query:
+                            print("  ✓ Correctly using matrix parameters")
+                        else:
+                            print("  ✗ Unexpected parameter format")
+                    
+                except Exception as e:
+                    print(f"✗ Deploy failed: {e}")
+                    return False
+                    
+        return True
+
+if __name__ == "__main__":
+    test_url_construction_after_fix()
+    success = test_deploy_with_fix()
+    if success:
+        print("\n🎉 All tests passed!")
+    else:
+        print("\n❌ Some tests failed!")

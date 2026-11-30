@@ -1,0 +1,132 @@
+edit r5/src/xirr/math.py
+- def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        result = scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), -0.999999999999999, 1e20)
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
++ def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    # Try multiple root-finding methods in order of preference
+    xnpv_func = lambda r: xnpv(valuesPerDate, r)
+    
+    # Method 1: Newton's method with initial guess 0
+    try:
+        result = scipy.optimize.newton(xnpv_func, 0)
+        if not isinstance(result, complex) and abs(result) < 1e10:
+            return result
+    except (RuntimeError, OverflowError, ValueError):
+        pass  # Continue to next method
+    
+    # Method 2: Try secant method (doesn't require bracketing)
+    try:
+        result = scipy.optimize.root_scalar(xnpv_func, method='secant', x0=-0.5, x1=0.5)
+        if result.converged and not isinstance(result.root, complex) and abs(result.root) < 1e10:
+            return result.root
+    except (RuntimeError, OverflowError, ValueError):
+        pass  # Continue to next method
+    
+    # Method 3: Try to find proper brackets for brentq
+    try:
+        # Search for brackets by expanding ranges
+        bounds_to_try = [
+            (-1.0, 1.0),
+            (-2.0, 2.0),
+            (-0.9, 10.0),
+            (-2.0, 100.0),
+            (-0.999, 1000.0)
+        ]
+        
+        for lower, upper in bounds_to_try:
+            try:
+                f_lower = xnpv_func(lower)
+                f_upper = xnpv_func(upper)
+                
+                # Check if we have different signs
+                if f_lower * f_upper < 0:
+                    result = scipy.optimize.brentq(xnpv_func, lower, upper)
+                    if not isinstance(result, complex) and abs(result) < 1e10:
+                        return result
+            except (RuntimeError, OverflowError, ValueError):
+                continue  # Try next bounds
+                
+    except (RuntimeError, OverflowError, ValueError):
+        pass  # Continue to final fallback
+    
+    # Method 4: Final fallback - try wider ranges for bracketing
+    try:
+        # Very wide search
+        lower, upper = -0.999999999999999, 1e20
+        f_lower = xnpv_func(lower)
+        f_upper = xnpv_func(upper)
+        
+        # If signs are the same, try to move bounds to find sign change
+        if f_lower * f_upper > 0:
+            # Try to find a better upper bound
+            test_points = [1.0, 5.0, 10.0, 50.0, 100.0, 1000.0]
+            for point in test_points:
+                try:
+                    f_point = xnpv_func(point)
+                    if f_lower * f_point < 0:
+                        result = scipy.optimize.brentq(xnpv_func, lower, point)
+                        if not isinstance(result, complex) and abs(result) < 1e10:
+                            return result
+                except (RuntimeError, OverflowError, ValueError):
+                    continue
+            
+            # Try to find a better lower bound
+            test_points = [-0.9, -0.5, -0.1, -0.01]
+            for point in test_points:
+                try:
+                    f_point = xnpv_func(point)
+                    if f_point * f_upper < 0:
+                        result = scipy.optimize.brentq(xnpv_func, point, upper)
+                        if not isinstance(result, complex) and abs(result) < 1e10:
+                            return result
+                except (RuntimeError, OverflowError, ValueError):
+                    continue
+        else:
+            # Signs are different, proceed with brentq
+            result = scipy.optimize.brentq(xnpv_func, lower, upper)
+            if not isinstance(result, complex) and abs(result) < 1e10:
+                return result
+                
+    except (RuntimeError, OverflowError, ValueError):
+        pass  # All methods failed
+    
+    # If all methods fail, return None
+    return None

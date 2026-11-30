@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+
+import numpy as np
+import numpy_groupies as npg
+from numpy_groupies.utils_numpy import input_validation
+
+print("=== CHECKING WHAT ACTUALLY HAPPENS IN INPUT_VALIDATION ===")
+
+# Exact same test case
+x = np.array([
+    [ 1.,  2.],  # row 0 -> group 1
+    [ 4.,  4.],  # row 1 -> group 2
+    [ 5.,  2.],  # row 2 -> group 2  
+    [np.nan, 3.], # row 3 -> group 0
+    [ 8.,  7.]]  # row 4 -> group 1
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+func = 'nanmax'
+
+# Call input_validation exactly as aggregate does
+group_idx_valid, a_valid, flat_size, ndim_idx, size, unravel_shape = input_validation(
+    group_idx, x, size=None, order='C', axis=axis, func=func
+)
+
+print(f"Results from input_validation:")
+print(f"  group_idx_valid: {group_idx_valid}")
+print(f"  a_valid: {a_valid}")
+print(f"  flat_size: {flat_size}")
+print(f"  ndim_idx: {ndim_idx}")
+print(f"  size: {size}")
+print(f"  unravel_shape: {unravel_shape}")
+
+# What we expect from our manual calculation
+print(f"\nWhat we expect:")
+expected_group_idx = [2, 3, 4, 5, 4, 5, 0, 1, 2, 3]
+expected_a = [1., 2., 4., 4., 5., 2., np.nan, 3., 8., 7.]
+print(f"  group_idx_valid: {expected_group_idx}")
+print(f"  a_valid: {expected_a}")
+
+print(f"\nDo they match?")
+print(f"  group_idx matches: {list(group_idx_valid) == expected_group_idx}")
+print(f"  a_valid matches: {list(a_valid) == expected_a}")
+
+# Let's also trace through input_validation step by step to see where divergence occurs
+print(f"\n=== TRACING INPUT_VALIDATION STEP BY STEP ===")
+
+# Manually walk through input_validation
+if not isinstance(x, (int, float, complex)) and not hasattr(x, '__array__'):
+    a_check = np.asanyarray(x)
+else:
+    a_check = x
+    
+if not hasattr(group_idx, '__array__'):
+    group_idx_check = np.asanyarray(group_idx)
+else:
+    group_idx_check = group_idx
+
+print(f"Initial conversion:")
+print(f"  group_idx_check: {group_idx_check}")
+print(f"  a_check: {a_check}")
+
+ndim_idx_check = np.ndim(group_idx_check)
+ndim_a_check = np.ndim(a_check)
+print(f"  ndim_idx_check: {ndim_idx_check}")
+print(f"  ndim_a_check: {ndim_a_check}")
+
+# axis is 0, which is < ndim_a_check (2), so we go into the axis handling
+axis_normalized = axis if axis >= 0 else ndim_a_check + axis
+print(f"  axis_normalized: {axis_normalized}")
+
+if axis_normalized >= 0:
+    print(f"  Checking conditions...")
+    print(f"    ndim_idx_check ({ndim_idx_check}) > 1: {ndim_idx_check > 1}")
+    print(f"    a_check.shape[axis_normalized] ({a_check.shape[axis_normalized]}) != len(group_idx_check) ({len(group_idx_check)}): {a_check.shape[axis_normalized] != len(group_idx_check)}")
+    print(f"    Both should be False for our case")
+    
+    if ndim_idx_check <= 1 and a_check.shape[axis_normalized] == len(group_idx_check):
+        print(f"    Conditions met, calling _ravel_group_idx...")
+        
+        # Import and call _ravel_group_idx
+        from numpy_groupies.utils_numpy import _ravel_group_idx
+        raveled_idx, new_size = _ravel_group_idx(group_idx_check, a_check, axis_normalized, None, 'C', method="offset")
+        print(f"    _ravel_group_idx result:")
+        print(f"      raveled_idx: \n{raveled_idx}")
+        print(f"      new_size: {new_size}")
+        print(f"      raveled_idx.ravel(): {raveled_idx.ravel()}")
+        
+        # But wait, input_validation uses method="ravel" by default, not "offset"!
+        print(f"\n    BUT input_validation uses method='offset' by default!")
+        raveled_idx_ravel, new_size_ravel = _ravel_group_idx(group_idx_check, a_check, axis_normalized, None, 'C', method="ravel")
+        print(f"    With method='ravel':")
+        print(f"      raveled_idx_ravel: \n{raveled_idx_ravel}")
+        print(f"      raveled_idx_ravel.ravel(): {raveled_idx_ravel.ravel()}")
+
+# Actually, let me check what the default method is in input_validation
+print(f"\nChecking the actual code path in input_validation...")
+
+# The condition that triggers the axis handling:
+is_form_3 = group_idx_check.ndim == 1 and a_check.ndim > 1 and axis_normalized is not None
+print(f"is_form_3: {is_form_3}")
+
+if is_form_3:
+    # This is our case!
+    orig_shape = a_check.shape
+    print(f"orig_shape: {orig_shape}")
+    
+    # Check if func contains "arg"
+    if isinstance(func, str) and "arg" in func:
+        unravel_shape_check = orig_shape
+    else:
+        unravel_shape_check = None
+    print(f"unravel_shape_check: {unravel_shape_check}")
+    
+    # Call _ravel_group_idx - what method does it use?
+    from numpy_groupies.utils_numpy import _ravel_group_idx
+    print(f"Calling _ravel_group_idx with default method...")
+    group_idx_result, size_result = _ravel_group_idx(group_idx_check, a_check, axis_normalized, None, 'C', method="ravel")  # DEFAULT IS "ravel"!
+    print(f"  group_idx_result: \n{group_idx_result}")
+    print(f"  size_result: {size_result}")
+    
+    flat_size_result = np.prod(size_result)
+    ndim_idx_result = ndim_a_check
+    size_final = orig_shape if is_form_3 and not callable(func) and "cum" in func else size_result
+    print(f"  flat_size_result: {flat_size_result}")
+    print(f"  ndim_idx_result: {ndim_idx_result}")
+    print(f"  size_final: {size_final}")
+    
+    # Return values
+    final_group_idx = group_idx_result.ravel()
+    final_a = a_check.ravel()
+    print(f"  RETURNED group_idx: {final_group_idx}")
+    print(f"  RETURNED a: {final_a}")
+    print(f"  These should match what input_validation gave us above...")

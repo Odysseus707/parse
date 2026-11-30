@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""
+Reproduce the EXACT issue: 3D inputs vs 4D templates during preprocessing.
+"""
+
+import numpy as np
+import nibabel
+from nilearn.maskers import NiftiMasker
+from fmralign.template_alignment import TemplateAlignment
+from nilearn.image import concat_imgs, index_img
+from fmralign.pairwise_alignment import PairwiseAlignment
+
+
+def create_3d_image(shape=(10, 10, 10)):
+    """Create a simple 3D image."""
+    data = np.random.rand(*shape).astype(np.float32)
+    affine = np.eye(4)
+    return nibabel.Nifti1Image(data, affine)
+
+
+def create_mask(shape=(10, 10, 10)):
+    """Create a mask image."""
+    data = np.ones(shape)
+    affine = np.eye(4)
+    return nibabel.Nifti1Image(data, affine)
+
+
+def test_pairwise_alignment_3d_vs_4d():
+    """Test PairwiseAlignment directly with 3D vs 4D mismatch."""
+    print("Testing PairwiseAlignment with 3D input vs 4D template...")
+    
+    # Create test data
+    mask_img = create_mask((8, 8, 8))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # 3D input image (single contrast)
+    img_3d = create_3d_image((8, 8, 8))
+    print(f"3D input shape: {img_3d.shape}")
+    
+    # 4D template (created by averaging multiple images, even if just one)
+    # This simulates what happens in template creation
+    template_4d = concat_imgs([img_3d])  # Results in (8, 8, 8, 1) - 4D!
+    print(f"4D template shape: {template_4d.shape}")
+    
+    try:
+        # This is where the error should occur
+        alignment = PairwiseAlignment(alignment_method="identity", mask=masker)
+        print("Fitting PairwiseAlignment with 3D source and 4D target...")
+        alignment.fit(img_3d, template_4d)
+        print("SUCCESS: PairwiseAlignment fit completed!")
+        return True
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        if "different shapes" in str(e):
+            print("✓ CONFIRMED: Shape mismatch error during preprocessing!")
+            return True
+        return False
+
+
+def test_full_template_workflow():
+    """Test the full template alignment workflow that should trigger the issue."""
+    print("\nTesting full template alignment workflow...")
+    
+    # Create test data
+    mask_img = create_mask((8, 8, 8))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Simulate the scenario: each subject has ONE 3D contrast
+    # Subject 1
+    subj1_contrast = [create_3d_image((8, 8, 8))]
+    # Subject 2  
+    subj2_contrast = [create_3d_image((8, 8, 8))]
+    # Subject 3
+    subj3_contrast = [create_3d_image((8, 8, 8))]
+    
+    print("Input data:")
+    print(f"  Subject 1: {len(subj1_contrast)} contrast(s), shapes: {[img.shape for img in subj1_contrast]}")
+    print(f"  Subject 2: {len(subj2_contrast)} contrast(s), shapes: {[img.shape for img in subj2_contrast]}")
+    print(f"  Subject 3: {len(subj3_contrast)} contrast(s), shapes: {[img.shape for img in subj3_contrast]}")
+    
+    # Format for TemplateAlignment
+    subjects_data = [subj1_contrast, subj2_contrast, subj3_contrast]
+    
+    try:
+        # Fit template (this might work)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker, n_iter=1)
+        print("Fitting TemplateAlignment...")
+        algo.fit(subjects_data)
+        print(f"Template created with shape: {algo.template.shape}")
+        
+        # Now try to transform - this is where the 3D vs 4D issue should appear
+        print("\nTesting transform step...")
+        new_subject_contrasts = [create_3d_image((8, 8, 8))]  # New subject with 1 contrast
+        train_index = [0]  # Use first template image for training
+        test_index = [0]   # Predict first template image
+        
+        print(f"New subject contrasts: {[img.shape for img in new_subject_contrasts]}")
+        print(f"Template shape: {algo.template.shape}")
+        
+        predictions = algo.transform(new_subject_contrasts, train_index, test_index)
+        print("SUCCESS: Transform completed!")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("REPRODUCING THE EXACT 3D INPUTS vs 4D TEMPLATES ISSUE")
+    print("=" * 70)
+    
+    # Test 1: Direct PairwiseAlignment test
+    success1 = test_pairwise_alignment_3d_vs_4d()
+    
+    # Test 2: Full workflow test
+    success2 = test_full_template_workflow()
+    
+    print("\n" + "=" * 70)
+    print("SUMMARY:")
+    print(f"Test 1 (Pairwise 3D vs 4D): {'REPRODUCES ISSUE' if success1 else 'NO ERROR'}")
+    print(f"Test 2 (Full workflow): {'WORKS' if success2 else 'FAILS'}")
+    print("=" * 70)

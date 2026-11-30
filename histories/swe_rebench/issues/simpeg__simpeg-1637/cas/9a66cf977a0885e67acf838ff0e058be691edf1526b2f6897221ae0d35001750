@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""
+Test the core fix for the multiple receiver issue.
+"""
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+from scipy.constants import mu_0
+
+def create_simulation_with_maps(thicknesses, sigma, survey):
+    """Create simulation with proper mappings"""
+    nlayers = len(thicknesses) + 1
+    
+    # Create wire map for parameters
+    wire_map = maps.Wires(
+        ("sigma", nlayers),
+        ("mu", nlayers), 
+        ("thicknesses", nlayers - 1),
+    )
+    
+    sigma_map = maps.ExpMap(nP=nlayers) * wire_map.sigma
+    mu_map = maps.ExpMap(nP=nlayers) * wire_map.mu
+    thicknesses_map = maps.ExpMap(nP=nlayers - 1) * wire_map.thicknesses
+    
+    # Create model vector
+    m_1D = np.r_[
+        np.log(sigma), np.log(np.ones(nlayers) * mu_0), np.log(thicknesses)
+    ]
+    
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        sigmaMap=sigma_map,
+        muMap=mu_map,
+        thicknessesMap=thicknesses_map,
+    )
+    
+    return simulation, m_1D
+
+def test_original_issue():
+    """Test the exact scenario from the issue description"""
+    print("Testing the exact issue scenario...")
+    
+    # Model setup similar to tutorial
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Original single receiver (should work)
+    print("1. Single receiver test:")
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    
+    # Single receiver case
+    receiver_locations_single = np.array([10.0, 0.0, 30.0])  # Original
+    
+    receiver_single = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_single, orientation="z", component="both"
+    )
+    source_single = fdem.sources.MagDipole(
+        [receiver_single], frequency=frequencies[0], location=source_location
+    )
+    survey_single = fdem.Survey([source_single])
+    
+    simulation_single, m_1D_single = create_simulation_with_maps(thicknesses, sigma, survey_single)
+    
+    try:
+        dpred_single = simulation_single.dpred(m_1D_single)
+        print(f"   ✅ Single receiver PASSED. Shape: {dpred_single.shape}")
+    except Exception as e:
+        print(f"   ❌ Single receiver FAILED: {e}")
+        return False
+    
+    # Multiple receiver case (the bug)
+    print("2. Multiple receiver test (the bug fix):")
+    receiver_locations_multi = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # Fixed version
+    
+    receiver_multi = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_multi, orientation="z", component="both"
+    )
+    source_multi = fdem.sources.MagDipole(
+        [receiver_multi], frequency=frequencies[0], location=source_location
+    )
+    survey_multi = fdem.Survey([source_multi])
+    
+    simulation_multi, m_1D_multi = create_simulation_with_maps(thicknesses, sigma, survey_multi)
+    
+    try:
+        dpred_multi = simulation_multi.dpred(m_1D_multi)
+        print(f"   ✅ Multiple receiver PASSED. Shape: {dpred_multi.shape}")
+        return True
+    except Exception as e:
+        print(f"   ❌ Multiple receiver FAILED: {e}")
+        return False
+
+def test_different_components():
+    """Test with different receiver components"""
+    print("\nTesting different receiver components...")
+    
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    components = ["real", "imag", "both"]
+    
+    for component in components:
+        print(f"   Testing component '{component}':")
+        receiver = fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations, orientation="z", component=component
+        )
+        source = fdem.sources.MagDipole(
+            [receiver], frequency=frequencies[0], location=source_location
+        )
+        survey = fdem.Survey([source])
+        
+        simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+        
+        try:
+            dpred = simulation.dpred(m_1D)
+            print(f"      ✅ Component '{component}' PASSED. Shape: {dpred.shape}")
+        except Exception as e:
+            print(f"      ❌ Component '{component}' FAILED: {e}")
+            return False
+    
+    return True
+
+def test_different_orientations():
+    """Test with different receiver orientations"""
+    print("\nTesting different receiver orientations...")
+    
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    orientations = ["x", "y", "z"]
+    
+    for orientation in orientations:
+        print(f"   Testing orientation '{orientation}':")
+        receiver = fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations, orientation=orientation, component="both"
+        )
+        source = fdem.sources.MagDipole(
+            [receiver], frequency=frequencies[0], location=source_location
+        )
+        survey = fdem.Survey([source])
+        
+        simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+        
+        try:
+            dpred = simulation.dpred(m_1D)
+            print(f"      ✅ Orientation '{orientation}' PASSED. Shape: {dpred.shape}")
+        except Exception as e:
+            print(f"      ❌ Orientation '{orientation}' FAILED: {e}")
+            return False
+    
+    return True
+
+if __name__ == "__main__":
+    print("Testing the fix for fdem.Simulation1DLayered multiple receiver bug...\n")
+    
+    success1 = test_original_issue()
+    success2 = test_different_components()
+    success3 = test_different_orientations()
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Original issue fix: {'✅ PASS' if success1 else '❌ FAIL'}")
+    print(f"Different components: {'✅ PASS' if success2 else '❌ FAIL'}")
+    print(f"Different orientations: {'✅ PASS' if success3 else '❌ FAIL'}")
+    
+    if success1 and success2 and success3:
+        print("\n🎉 ALL TESTS PASSED! The bug fix is working correctly.")
+    else:
+        print("\n⚠️  Some tests failed. The fix may need more work.")

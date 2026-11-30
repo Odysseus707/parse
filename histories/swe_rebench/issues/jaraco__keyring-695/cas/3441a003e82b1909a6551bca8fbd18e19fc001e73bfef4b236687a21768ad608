@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+Test that simulates the exact issue scenario from the bug report.
+"""
+
+import sys
+import io
+from contextlib import redirect_stdout
+
+# Add the keyring module to path
+sys.path.insert(0, '/workspace/jaraco__keyring__25.4')
+
+from keyring import credentials
+from keyring.cli import CommandLineTool
+
+def capture_output(func, *args, **kwargs):
+    """Capture stdout from a function call"""
+    f = io.StringIO()
+    with redirect_stdout(f):
+        func(*args, **kwargs)
+    return f.getvalue()
+
+def simulate_keyring_get_command():
+    """
+    Simulate the exact scenario:
+    $ keyring set aaaa bbbb
+    Password for 'bbbb' in 'aaaa': <enter password>
+    $ keyring get aaaa bbbb
+    """
+    print("Simulating: keyring get aaaa bbbb")
+    print("Expected: Should return the password without error")
+    
+    # Create CLI tool with the exact parameters from the issue
+    cli = CommandLineTool()
+    cli.operation = 'get'
+    cli.get_mode = 'password'  # Default mode
+    cli.output_format = 'plain'
+    cli.service = 'aaaa'
+    cli.username = 'bbbb'
+    
+    # Mock the _get_password method to simulate what would happen
+    # when get_password() finds the stored password
+    def mock_get_password():
+        # This simulates finding the password that was set
+        return credentials.AnonymousCredential("previously_set_password")
+    
+    cli._get_password = mock_get_password
+    
+    # This should work without raising ValueError
+    try:
+        output = capture_output(cli.do_get)
+        print(f"Actual output: {repr(output)}")
+        
+        # Should only print the password (no username for anonymous credentials)
+        expected = "previously_set_password\n"
+        if output == expected:
+            print("✓ SUCCESS: keyring get worked correctly!")
+            return True
+        else:
+            print(f"✗ WRONG OUTPUT: got {repr(output)}, expected {repr(expected)}")
+            return False
+            
+    except ValueError as e:
+        if "Anonymous credential has no username" in str(e):
+            print(f"✗ ORIGINAL BUG REPRODUCED: {e}")
+            return False
+        else:
+            print(f"✗ UNEXPECTED ERROR: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ UNEXPECTED ERROR: {e}")
+        return False
+
+def simulate_keyring_get_json_command():
+    """
+    Simulate: keyring --mode=password --format=json get aaaa bbbb
+    """
+    print("\nSimulating: keyring --mode=password --format=json get aaaa bbbb")
+    print("Expected: Should return JSON with null username and password")
+    
+    # Create CLI tool with JSON format
+    cli = CommandLineTool()
+    cli.operation = 'get'
+    cli.get_mode = 'password'
+    cli.output_format = 'json'
+    cli.service = 'aaaa'
+    cli.username = 'bbbb'
+    
+    # Mock the _get_password method
+    def mock_get_password():
+        return credentials.AnonymousCredential("test_password_json")
+    
+    cli._get_password = mock_get_password
+    
+    # This should work without raising ValueError
+    try:
+        output = capture_output(cli.do_get)
+        print(f"Actual output: {output.strip()}")
+        
+        # Parse JSON output
+        import json
+        parsed = json.loads(output.strip())
+        expected = {"username": None, "password": "test_password_json"}
+        
+        if parsed == expected:
+            print("✓ SUCCESS: keyring get --format=json worked correctly!")
+            return True
+        else:
+            print(f"✗ WRONG OUTPUT: got {parsed}, expected {expected}")
+            return False
+            
+    except ValueError as e:
+        if "Anonymous credential has no username" in str(e):
+            print(f"✗ ORIGINAL BUG REPRODUCED: {e}")
+            return False
+        else:
+            print(f"✗ UNEXPECTED ERROR: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ UNEXPECTED ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def simulate_keyring_get_creds_command():
+    """
+    Simulate: keyring --mode=creds get aaaa bbbb
+    """
+    print("\nSimulating: keyring --mode=creds get aaaa bbbb")
+    print("Expected: Should return username and password")
+    
+    # Create CLI tool with creds mode
+    cli = CommandLineTool()
+    cli.operation = 'get'
+    cli.get_mode = 'creds'
+    cli.output_format = 'plain'
+    cli.service = 'aaaa'
+    cli.username = 'bbbb'
+    
+    # Mock the _get_creds method
+    def mock_get_creds():
+        return credentials.SimpleCredential("actual_user", "found_password")
+    
+    cli._get_creds = mock_get_creds
+    
+    # This should work as before
+    try:
+        output = capture_output(cli.do_get)
+        print(f"Actual output: {repr(output)}")
+        
+        # Should print both username and password
+        expected = "actual_user\nfound_password\n"
+        if output == expected:
+            print("✓ SUCCESS: keyring get --mode=creds worked correctly!")
+            return True
+        else:
+            print(f"✗ WRONG OUTPUT: got {repr(output)}, expected {repr(expected)}")
+            return False
+            
+    except Exception as e:
+        print(f"✗ UNEXPECTED ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    print("=== Testing the fix for 'Anonymous credential has no username' issue ===\n")
+    
+    success1 = simulate_keyring_get_command()
+    success2 = simulate_keyring_get_json_command()
+    success3 = simulate_keyring_get_creds_command()
+    
+    if success1 and success2 and success3:
+        print("\n🎉 ALL TESTS PASSED - Issue is FIXED!")
+        sys.exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED - Issue still exists")
+        sys.exit(1)

@@ -1,0 +1,111 @@
+#!/usr/bin/env python
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+
+def _makeConfigContext():
+    """Test context that captures actions."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_fix():
+    class IMyUtility(Interface):
+        pass
+    
+    @implementer(IMyUtility)
+    class MyFactory(object):
+        def __call__(self):
+            return "created utility"
+    
+    context = _makeConfigContext()
+    utility(context, factory=MyFactory, provides=IMyUtility, permission='zope.View')
+    
+    # Find the utility registration action
+    register_action = None
+    for args, kw in context._actions:
+        if kw.get('discriminator') == ('utility', IMyUtility, ''):
+            register_action = (args, kw)
+            break
+    
+    if register_action:
+        args, kw = register_action
+        func_args = kw.get('args', ())
+        factory_kwarg = kw.get('kw', {}).get('factory')
+        
+        print(f"Function args: {func_args}")
+        print(f"Factory kwarg: {factory_kwarg}")
+        print(f"Factory type: {type(factory_kwarg)}")
+        print(f"Factory has .factory attr: {hasattr(factory_kwarg, 'factory')}")
+        if hasattr(factory_kwarg, 'factory'):
+            print(f"Original factory: {factory_kwarg.factory}")
+        
+        # Check if fix worked
+        if hasattr(factory_kwarg, 'factory') and factory_kwarg.factory is MyFactory:
+            print("SUCCESS: Factory is now wrapped with protectedFactory!")
+            return True
+        elif factory_kwarg is MyFactory:
+            print("FAIL: Factory is still unwrapped")
+            return False
+        else:
+            print("UNKNOWN: Unexpected factory state")
+            return False
+
+
+def test_utility_with_component_and_permission():
+    """Ensure we didn't break existing component behavior."""
+    print("\nTesting utility with component (not factory) and permission...")
+    
+    class IMyUtility(Interface):
+        pass
+    
+    @implementer(IMyUtility)
+    class MyComponent(object):
+        pass
+    
+    component_instance = MyComponent()
+    context = _makeConfigContext()
+    utility(context, component=component_instance, provides=IMyUtility, permission='zope.View')
+    
+    # Find the utility registration action
+    register_action = None
+    for args, kw in context._actions:
+        if kw.get('discriminator') == ('utility', IMyUtility, ''):
+            register_action = (args, kw)
+            break
+    
+    if register_action:
+        args, kw = register_action
+        func_args = kw.get('args', ())
+        component_arg = func_args[1]  # The component argument
+        factory_kwarg = kw.get('kw', {}).get('factory')
+        
+        print(f"Component arg: {component_arg}")
+        print(f"Component type: {type(component_arg)}")
+        print(f"Factory kwarg: {factory_kwarg}")
+        
+        # Component should be wrapped with PermissionProxy, factory should be None
+        from zope.component.security import PermissionProxy
+        if isinstance(component_arg, PermissionProxy) and factory_kwarg is None:
+            print("SUCCESS: Component is wrapped with PermissionProxy as expected!")
+            return True
+        else:
+            print("FAIL: Component wrapping not working correctly")
+            return False
+
+
+if __name__ == '__main__':
+    print("Testing the fix...")
+    factory_result = test_fix()
+    component_result = test_utility_with_component_and_permission()
+    
+    print(f"\nResults:")
+    print(f"Utility with factory+permission: {'FIXED' if factory_result else 'NOT FIXED'}")
+    print(f"Utility with component+permission: {'WORKING' if component_result else 'BROKEN'}")

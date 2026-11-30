@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Test to verify that transport is closed when collector throws exception.
+This test could be added to the official test suite.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.trial.unittest import TestCase
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from treq.content import _BodyCollector
+
+
+class MockTransport:
+    """Mock transport that tracks connection state."""
+    def __init__(self):
+        self.loseConnection_called = False
+        
+    def loseConnection(self):
+        self.loseConnection_called = True
+
+
+class CollectorTransportCloseTest(TestCase):
+    """Test that transport is closed when collector throws exception."""
+    
+    def test_collector_exception_closes_transport(self):
+        """
+        When the collector function throws an exception, the transport should be closed
+        and the deferred should fail with that exception.
+        """
+        # Setup
+        finished = Deferred()
+        results = []
+        failures = []
+        finished.addCallback(results.append)
+        finished.addErrback(failures.append)
+        
+        # Create collector that throws exception
+        def failing_collector(data):
+            raise ValueError("Intentional collector failure")
+        
+        # Create BodyCollector
+        collector = _BodyCollector(finished, failing_collector)
+        
+        # Simulate real protocol lifecycle
+        transport = MockTransport()
+        collector.makeConnection(transport)
+        
+        # Test - when collector throws exception
+        self.assertRaises(ValueError, collector.dataReceived, b"test data")
+        
+        # Verify transport was closed
+        self.assertTrue(transport.loseConnection_called,
+                       "Transport should be closed when collector throws exception")
+        
+        # Verify deferred was failed with the correct exception
+        self.assertEqual(len(results), 0, "Should not have successful result")
+        self.assertEqual(len(failures), 1, "Should have exactly one failure")
+        self.assertTrue("Intentional collector failure" in str(failures[0]),
+                       "Failure should contain original exception message")
+
+    def test_normal_operation_unchanged(self):
+        """
+        Normal operation should continue to work unchanged.
+        """
+        # Setup
+        finished = Deferred()
+        results = []
+        failures = []
+        finished.addCallback(results.append)
+        finished.addErrback(failures.append)
+        
+        # Create normal collector
+        data_received = []
+        def normal_collector(data):
+            data_received.append(data)
+        
+        # Create BodyCollector
+        collector = _BodyCollector(finished, normal_collector)
+        
+        # Simulate real protocol lifecycle
+        transport = MockTransport()
+        collector.makeConnection(transport)
+        
+        # Test normal operation
+        collector.dataReceived(b"chunk1")
+        collector.dataReceived(b"chunk2")
+        collector.connectionLost(Failure(ResponseDone()))
+        
+        # Verify normal behavior
+        self.assertEqual(data_received, [b"chunk1", b"chunk2"],
+                        "Normal data collection should work")
+        self.assertEqual(len(results), 1, "Should have successful result")
+        self.assertEqual(len(failures), 0, "Should have no failures")
+        # Note: We don't check transport state here as it depends on connectionLost handling
+
+
+if __name__ == "__main__":
+    import sys
+    from twisted.scripts.trial import run
+    # Run the test
+    sys.argv = ["trial", __name__]
+    run()

@@ -1,0 +1,103 @@
+edit r3/poetry_plugin_mono_repo_deps/plugin.py
+-         return None
+
+    def update_locked_repository(self, io: IO, config: Config) -> None:
++         return None
+
+    def modify_pyproject_toml_for_build(self, io: IO, config: Config, poetry: Poetry) -> Path | None:
+        """Modify pyproject.toml to replace path dependencies with named dependencies for build."""
+        pyproject_path = poetry.pyproject.file.path
+        backup_path = pyproject_path.with_suffix('.toml.bak')
+        
+        # Read the original pyproject.toml
+        try:
+            with open(pyproject_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            
+            # Parse with tomlkit to preserve formatting
+            doc = tomlkit.parse(content)
+            
+            # Backup original file
+            with open(backup_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+            
+            # Modify dependencies
+            if "tool" in doc and "poetry" in doc["tool"] and "dependencies" in doc["tool"]["poetry"]:
+                self._modify_dependencies_in_table(doc["tool"]["poetry"]["dependencies"], io, config, poetry)
+            
+            # Also check dev dependencies
+            if "tool" in doc and "poetry" in doc["tool"]:
+                if "group" in doc["tool"]["poetry"]:
+                    for group_name, group_data in doc["tool"]["poetry"]["group"].items():
+                        if isinstance(group_data, dict) and "dependencies" in group_data:
+                            self._modify_dependencies_in_table(group_data["dependencies"], io, config, poetry)
+                elif "dev-dependencies" in doc["tool"]["poetry"]:
+                    self._modify_dependencies_in_table(doc["tool"]["poetry"]["dev-dependencies"], io, config, poetry)
+            
+            # Write modified pyproject.toml
+            with open(pyproject_path, 'w', encoding='utf-8') as f:
+                f.write(tomlkit.dumps(doc))
+                
+            io.write_line("# Modified pyproject.toml to replace path dependencies with named dependencies")
+            return backup_path
+            
+        except Exception as e:
+            io.write_error_line(f"Warning: Failed to modify pyproject.toml: {e}")
+            if backup_path.exists():
+                backup_path.unlink(missing_ok=True)
+            return None
+
+    def _modify_dependencies_in_table(self, dependencies_table: tomlkit.items.Table, io: IO, config: Config, poetry: Poetry) -> None:
+        """Modify dependencies in a TOML table."""
+        locked_repository = poetry._locker.locked_repository()
+        
+        # Get list of keys to avoid modification during iteration
+        dep_names = list(dependencies_table.keys())
+        
+        for dep_name in dep_names:
+            dep_value = dependencies_table[dep_name]
+            
+            # Check if this is a path dependency (dict with path key)
+            if isinstance(dep_value, dict) and ("path" in dep_value or "url" in dep_value or "git" in dep_value):
+                source_type = None
+                if "path" in dep_value:
+                    source_type = "directory" if Path(dep_value["path"]).is_dir() else "file"
+                elif "url" in dep_value:
+                    source_type = "url"
+                elif "git" in dep_value:
+                    source_type = "git"
+                
+                # Create a temporary Dependency object to check if it should be replaced
+                temp_dep = Dependency(dep_name, "*")
+                temp_dep._source_type = source_type
+                if "develop" in dep_value:
+                    temp_dep._develop = dep_value["develop"]
+                else:
+                    temp_dep._develop = False
+                    
+                if is_to_be_replaced_dependency(config, temp_dep):
+                    # Find the locked package to get the version
+                    package = find_package(locked_repository, dep_name)
+                    if package is not None:
+                        # Replace with version constraint
+                        constraint = config.constraint + package.version.text
+                        dependencies_table[dep_name] = constraint
+                        io.write_line(
+                            f"# Replacing path dependency {dep_name} in pyproject.toml with {dep_name} ({constraint})"
+                        )
+                    else:
+                        io.write_error_line(f"Failed to find version for path dependency {dep_name}")
+
+    def restore_pyproject_toml(self, backup_path: Path, original_path: Path) -> None:
+        """Restore the original pyproject.toml from backup."""
+        try:
+            with open(backup_path, 'r', encoding='utf-8') as src:
+                with open(original_path, 'w', encoding='utf-8') as dst:
+                    dst.write(src.read())
+            backup_path.unlink(missing_ok=True)
+        except Exception as e:
+            # If we can't restore, at least try to remove the backup
+            backup_path.unlink(missing_ok=True)
+            raise e
+
+    def update_locked_repository(self, io: IO, config: Config) -> None:

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Create a realistic reproduction of the stitching issue.
+"""
+
+import numpy as np
+from astropy import units as u
+from astropy.table import Column
+from lightkurve.lightcurve import LightCurve, QColumn
+from lightkurve.collections import LightCurveCollection
+
+def create_light_curve_with_quantity_columns():
+    """Create a light curve with Quantity columns (typical of downloaded LCs)."""
+    time = np.arange(1, 5) * u.day
+    flux = np.ones(4) * u.electron/u.s
+    flux_err = np.zeros(4) * u.electron/u.s
+    quality = np.array([0, 0, 1, 0])  # Regular int column
+    
+    lc = LightCurve(time=time, flux=flux, flux_err=flux_err, quality=quality)
+    return lc
+
+def create_light_curve_that_produces_qcolumns():
+    """Create a light curve that will have QColumn objects."""
+    # This mimics what happens in QTimeSeries when columns don't have units
+    # and don't have .value attribute initially
+    
+    # Create data without units that will become QColumn
+    time_data = np.arange(5, 9)
+    flux_data = np.ones(4) * 2
+    quality_data = np.array([1, 0, 0, 1])
+    
+    # Force creation of QColumn objects by directly instantiating them
+    # This simulates what happens internally in QTimeSeries
+    time_col = Column(data=time_data, unit=u.day, name='time')
+    flux_col = Column(data=flux_data, unit=u.electron/u.s, name='flux') 
+    quality_col = Column(data=quality_data, name='quality')  # No unit
+    
+    # Manually convert some to QColumn to simulate the issue
+    quality_qcol = QColumn(
+        data=quality_col.data,
+        name=quality_col.name,
+        dtype=quality_col.dtype,
+        description=quality_col.description,
+        format=quality_col.format,
+        meta=quality_col.meta,
+        copy=False,
+    )
+    
+    # Create light curve with mixed types
+    lc = LightCurve()
+    lc.add_column(time_col, name='time')
+    lc.add_column(flux_col, name='flux') 
+    lc.add_column(quality_qcol, name='quality')
+    # Add flux_err as regular quantity
+    lc['flux_err'] = np.zeros(4) * u.electron/u.s
+    
+    return lc
+
+def test_mixed_types_stitch():
+    """Test stitching light curves with mixed column types."""
+    print("Creating light curves with different column types...")
+    
+    lc1 = create_light_curve_with_quantity_columns()
+    print("LC1 column types:")
+    for colname in lc1.colnames:
+        col = lc1[colname]
+        print(f"  {colname}: {type(col)}")
+    
+    lc2 = create_light_curve_that_produces_qcolumns() 
+    print("\nLC2 column types:")
+    for colname in lc2.colnames:
+        col = lc2[colname]
+        print(f"  {colname}: {type(col)}")
+    
+    # Put them in a collection and try to stitch
+    lcc = LightCurveCollection([lc1, lc2])
+    print("\nAttempting to stitch...")
+    
+    try:
+        result = lcc.stitch()
+        print(f"Success! Stitched light curve has {len(result)} data points")
+        return True
+    except Exception as e:
+        print(f"Error: {type(e).__name__}: {e}")
+        # Check if this is our target error
+        if "unmergeable object classes" in str(e):
+            print("✓ Successfully reproduced the target error!")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    test_mixed_types_stitch()

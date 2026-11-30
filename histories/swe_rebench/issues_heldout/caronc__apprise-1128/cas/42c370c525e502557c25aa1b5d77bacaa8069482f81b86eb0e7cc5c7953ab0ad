@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates that when using the same Matrix instance to send
+multiple messages, all messages use the same transaction ID (0), causing
+subsequent messages to be rejected as duplicates by the Matrix server.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_transaction_id_issue():
+    """Test that demonstrates the transaction ID reuse issue."""
+    
+    print("Testing Matrix v3 transaction ID issue...")
+    
+    # Mock successful responses
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.content = b'{"event_id": "$test_event_id"}'
+    mock_response.headers = {'Content-Type': 'application/json'}
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def mock_put(url, *args, **kwargs):
+        called_urls.append(url)
+        return mock_response
+    
+    def mock_post(url, *args, **kwargs):
+        # Handle login/registration responses
+        if 'login' in url or 'register' in url or 'join' in url:
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.content = b'{"access_token": "test_token", "user_id": "@test:localhost", "home_server": "localhost", "device_id": "DEVICE123"}'
+            resp.headers = {'Content-Type': 'application/json'}
+            return resp
+        called_urls.append(url)
+        return mock_response
+        
+    def mock_get(url, *args, **kwargs):
+        # Handle room queries
+        if 'joined_rooms' in url:
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.content = b'{"joined_rooms": ["!room1:localhost"]}'
+            resp.headers = {'Content-Type': 'application/json'}
+            return resp
+        elif 'directory/room/' in url:
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.content = b'{"room_id": "!room1:localhost"}'
+            resp.headers = {'Content-Type': 'application/json'}
+            return resp
+        called_urls.append(url)
+        return mock_response
+
+    # Create Matrix notification instance
+    with patch('requests.put', side_effect=mock_put), \
+         patch('requests.post', side_effect=mock_post), \
+         patch('requests.get', side_effect=mock_get):
+        
+        # Create Matrix notifier with v3 version
+        obj = NotifyMatrix(
+            user='testuser',
+            password='testpass',
+            targets=['#testroom:localhost'],
+            version='3',  # Matrix v3
+            host='localhost',
+            port=80
+        )
+        
+        print(f"Matrix version: {obj.version}")
+        print(f"Using URL pattern: /send/m.room.message/{{transaction_id}}")
+        
+        # Clear any previous calls
+        called_urls.clear()
+        
+        # Send first message
+        print("\n--- Sending first message ---")
+        result1 = obj.send(body="First test message")
+        print(f"First message result: {result1}")
+        
+        # Check transaction IDs used
+        txn_ids_first = extract_transaction_ids(called_urls)
+        print(f"Transaction IDs used in first message: {txn_ids_first}")
+        
+        # Clear calls and send second message using SAME instance
+        called_urls.clear()
+        print("\n--- Sending second message (same instance) ---")
+        result2 = obj.send(body="Second test message")
+        print(f"Second message result: {result2}")
+        
+        # Check transaction IDs used
+        txn_ids_second = extract_transaction_ids(called_urls)
+        print(f"Transaction IDs used in second message: {txn_ids_second}")
+        
+        # Analysis
+        print("\n--- Analysis ---")
+        if txn_ids_first and txn_ids_second:
+            if txn_ids_first == txn_ids_second:
+                print("❌ ISSUE CONFIRMED: Same transaction IDs used!")
+                print(f"   Both messages used transaction ID: {txn_ids_first[0]}")
+                print("   This will cause the Matrix server to reject the second message as duplicate.")
+                return False
+            else:
+                print("✅ FIXED: Different transaction IDs used!")
+                print(f"   First message: {txn_ids_first[0]}")
+                print(f"   Second message: {txn_ids_second[0]}")
+                return True
+        else:
+            print("? Could not extract transaction IDs")
+            return False
+
+
+def extract_transaction_ids(urls):
+    """Extract transaction IDs from Matrix send URLs."""
+    txn_ids = []
+    for url in urls:
+        # Look for pattern: /send/m.room.message/{transaction_id}
+        if '/send/m.room.message/' in url:
+            parts = url.split('/send/m.room.message/')
+            if len(parts) > 1:
+                txn_id = parts[1].split('/')[0] if '/' in parts[1] else parts[1]
+                txn_ids.append(txn_id)
+    return txn_ids
+
+
+if __name__ == "__main__":
+    success = test_transaction_id_issue()
+    sys.exit(0 if success else 1)

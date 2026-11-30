@@ -1,0 +1,149 @@
+edit r3/reproduce_issue.py
+- #!/usr/bin/env python
+"""
+Reproduction script for the multipart field names None issue.
+"""
+
+import io
+import cgi
+from webob.request import Request, Transcoder
+
+def test_multipart_field_name_none():
+    """
+    Reproduce the issue where multipart field names can be None,
+    causing an AttributeError when trying to decode them.
+    """
+    
+    # Create a malformed multipart body similar to the issue description
+    # This simulates a field without a name (no 'name="..."')
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    print("Creating FieldStorage directly to simulate the issue...")
+    
+    # Create FieldStorage directly to get a field with name=None
+    fs = cgi.FieldStorage(
+        fp=io.BytesIO(body),
+        environ={
+            'REQUEST_METHOD': 'POST',
+            'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+            'CONTENT_LENGTH': str(len(body)),
+        }
+    )
+    
+    print("FieldStorage created. Checking fields:")
+    for i, field in enumerate(fs.list or []):
+        print(f'  Field {i}: name={field.name}, value={repr(field.value)}')
+    
+    # Now test the transcode_fs method directly
+    t = Transcoder('latin1', 'strict')
+    
+    print("Calling transcode_fs (this should trigger the AttributeError)...")
+    try:
+        # This should trigger the AttributeError on field.name.decode()
+        fout = t.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("SUCCESS: No error occurred!")
+        return True
+    except AttributeError as e:
+        print(f"ERROR: {e}")
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print("This is the expected error from the issue description.")
+            return False
+        else:
+            print("This is a different AttributeError.")
+            raise
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        raise
++ #!/usr/bin/env python
+"""
+Reproduction script for the multipart field names None issue.
+"""
+
+import io
+import cgi
+from webob.request import Request, Transcoder
+
+class MockTranscoderForPython2(Transcoder):
+    """Mock transcoder that simulates Python 2 behavior"""
+    
+    def transcode_fs(self, fs, content_type):
+        # Simulate the Python 2 decode function that actually calls .decode()
+        def decode(b):
+            if b is None:
+                return None  # Let's see what happens with None
+            return b.decode(self.charset, self.errors)
+
+        data = []
+        for field in fs.list or ():
+            print(f"Processing field: name={field.name}, value={repr(field.value)}")
+            # This is where the error should occur in Python 2
+            try:
+                field.name = decode(field.name)
+                print(f"  Decoded name successfully: {field.name}")
+            except AttributeError as e:
+                print(f"  ERROR decoding name: {e}")
+                raise
+            
+            if field.filename:
+                field.filename = decode(field.filename)
+                data.append((field.name, field))
+            else:
+                data.append((field.name, decode(field.value)))
+
+        # Return dummy data to avoid the assertion error for now
+        return data
+
+def test_multipart_field_name_none():
+    """
+    Reproduce the issue where multipart field names can be None,
+    causing an AttributeError when trying to decode them.
+    """
+    
+    # Create a malformed multipart body similar to the issue description
+    # This simulates a field without a name (no 'name="..."')
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    print("Creating FieldStorage directly to simulate the issue...")
+    
+    # Create FieldStorage directly to get a field with name=None
+    fs = cgi.FieldStorage(
+        fp=io.BytesIO(body),
+        environ={
+            'REQUEST_METHOD': 'POST',
+            'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+            'CONTENT_LENGTH': str(len(body)),
+        }
+    )
+    
+    print("FieldStorage created. Checking fields:")
+    for i, field in enumerate(fs.list or []):
+        print(f'  Field {i}: name={field.name}, value={repr(field.value)}')
+    
+    # Now test the transcode_fs method with our mock that simulates Python 2 behavior
+    t = MockTranscoderForPython2('latin1', 'strict')
+    
+    print("Calling transcode_fs with Python 2 simulation...")
+    try:
+        # This should trigger the AttributeError on field.name.decode()
+        result = t.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("SUCCESS: No error occurred!")
+        return True
+    except AttributeError as e:
+        print(f"ERROR: {e}")
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print("This is the expected error from the issue description.")
+            return False
+        else:
+            print("This is a different AttributeError.")
+            raise
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        raise

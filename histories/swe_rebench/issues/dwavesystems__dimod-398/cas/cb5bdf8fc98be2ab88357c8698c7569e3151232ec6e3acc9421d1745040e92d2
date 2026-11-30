@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+
+import dimod
+import numpy as np
+
+print("=== Clear Test Case for the Issue ===")
+
+# Create a BQM with non-index labels that will force relabeling
+print("--- BQM with variables ['c', 'a', 'b'] ---")
+bqm = dimod.BinaryQuadraticModel({'c': 0.0, 'a': 0.0, 'b': 0.0}, 
+                                 {('c', 'a'): -1.0, ('a', 'b'): 1.0}, 
+                                 0.0, dimod.SPIN)
+
+print(f"Original BQM variables: {list(bqm.variables)}")
+
+# Trace the @bqm_index_labels process manually
+original_linear = bqm.linear
+print(f"Original linear keys: {list(original_linear.keys())}")
+
+# Check if already index-labeled 
+is_index_labeled = all(v in original_linear for v in range(len(bqm)))
+print(f"Is already index-labeled? {is_index_labeled}")  # Should be False
+
+if not is_index_labeled:
+    # Create mappings (this is what the decorator does)
+    try:
+        inverse_mapping = dict(enumerate(sorted(original_linear)))
+    except TypeError:
+        inverse_mapping = dict(enumerate(original_linear))
+    mapping = {v: i for i, v in inverse_mapping.items()}
+    
+    print(f"Inverse mapping (solver index -> original var): {inverse_mapping}")
+    print(f"Forward mapping (original var -> solver index): {mapping}")
+    
+    # Relabel for solver
+    relabeled_bqm = bqm.relabel_variables(mapping, inplace=False)
+    print(f"Relabeled BQM variables: {list(relabeled_bqm.variables)}")
+    
+    # Solve with relabeled BQM
+    solver_response = dimod.ExactSolver().sample(relabeled_bqm)
+    print(f"Solver response variables: {list(solver_response.variables)}")
+    print(f"Solver response sample shape: {solver_response.record.sample.shape}")
+    print(f"First sample row: {solver_response.record.sample[0]}")
+    
+    # The solver response has columns ordered as [0, 1, 2]
+    # Column 0 = solver variable 0 (which was originally 'a')
+    # Column 1 = solver variable 1 (which was originally 'b') 
+    # Column 2 = solver variable 2 (which was originally 'c')
+    
+    print(f"\nIn solver response:")
+    print(f"  Column 0 represents solver var 0 (originally '{inverse_mapping[0]}')")
+    print(f"  Column 1 represents solver var 1 (originally '{inverse_mapping[1]}')")
+    print(f"  Column 2 represents solver var 2 (originally '{inverse_mapping[2]}')")
+    
+    # Relabel response back to original variables
+    final_response = solver_response.relabel_variables(inverse_mapping, inplace=True)
+    print(f"\nFinal response variables: {list(final_response.variables)}")
+    print(f"Final variable index mapping: {dict(final_response.variables.index)}")
+    print(f"Final sample shape: {final_response.record.sample.shape}")
+    print(f"First sample row: {final_response.record.sample[0]}")
+    
+    # NOW the issue becomes apparent:
+    # final_response.variables = ['a', 'b', 'c'] (sorted order)
+    # final_response.variables.index = {'a': 0, 'b': 1, 'c': 2}
+    # But the COLUMN ORDER in record.sample is still [0, 1, 2] from the solver
+    # Where:
+    #   Column 0 contains values for solver var 0 = original 'a' 
+    #   Column 1 contains values for solver var 1 = original 'b'
+    #   Column 2 contains values for solver var 2 = original 'c'
+    #
+    # So the correspondence is correct:
+    #   final_response.variables[0] = 'a', index['a'] = 0, column 0 has 'a' values ✓
+    #   final_response.variables[1] = 'b', index['b'] = 1, column 1 has 'b' values ✓  
+    #   final_response.variables[2] = 'c', index['c'] = 2, column 2 has 'c' values ✓
+    
+    print(f"\nChecking correspondence:")
+    for i, var in enumerate(final_response.variables):
+        column_has_var_values = True  # Based on the relabeling logic above
+        print(f"  final_response.variables[{i}] = '{var}'")
+        print(f"  final_response.variables.index['{var}'] = {final_response.variables.index[var]}")
+        print(f"  Column {i} contains '{var}' values: {column_has_var_values}")
+        
+    print(f"\nDirect access test:")
+    for var in final_response.variables:
+        direct_column = var  # User might expect variable 'a' to be in column 'a' (but 'a' is not an int!)
+        mapped_column = final_response.variables.index[var]
+        print(f"  Variable '{var}' is in column {mapped_column}")
+        
+    print(f"\nBUT the issue description mentions integer labels!")
+    print(f"So let's test with integer labels that are NOT [0,1,2,...]")
+
+print("\n\n--- BQM with integer variables [5, 2, 7] ---")
+bqm2 = dimod.BinaryQuadraticModel({5: 0.0, 2: 0.0, 7: 0.0}, 
+                                  {(5, 2): -1.0, (2, 7): 1.0}, 
+                                  0.0, dimod.SPIN)
+
+print(f"Original BQM variables: {list(bqm2.variables)}")
+
+original_linear2 = bqm2.linear
+is_index_labeled2 = all(v in original_linear2 for v in range(len(bqm2)))
+print(f"Is already index-labeled? {is_index_labeled2}")  # Should be False
+
+# Apply the same process
+try:
+    inverse_mapping2 = dict(enumerate(sorted(original_linear2)))
+except TypeError:
+    inverse_mapping2 = dict(enumerate(original_linear2))
+mapping2 = {v: i for i, v in inverse_mapping2.items()}
+
+print(f"Inverse mapping: {inverse_mapping2}")
+print(f"Forward mapping: {mapping2}")
+
+relabeled_bqm2 = bqm2.relabel_variables(mapping2, inplace=False)
+solver_response2 = dimod.ExactSolver().sample(relabeled_bqm2)
+final_response2 = solver_response2.relabel_variables(inverse_mapping2, inplace=True)
+
+print(f"Final response variables: {list(final_response2.variables)}")
+print(f"Final variable index mapping: {dict(final_response2.variables.index)}")
+
+# The final variables are [2, 5, 7] in sorted order
+# The index mapping is {2: 0, 5: 1, 7: 2}
+# So:
+#   Variable 2 is in column 0
+#   Variable 5 is in column 1  
+#   Variable 7 is in column 2
+
+print(f"\nThe issue: User wants to access variable 2, 5, 7 directly")
+print(f"But variable 2 is in column 0, variable 5 in column 1, variable 7 in column 2")
+print(f"So they CAN do direct access, but they need to KNOW the mapping!")
+
+print(f"\nWhat if variables were [0, 1, 2] from the start?")
+print(f"Then variable 0 would be in column 0, variable 1 in column 1, etc.") 
+print(f"And direct access would work naturally!")
+
+print(f"\nTHE ISSUE: The column order should match the variable order for [0,1,...,n-1] labels")
+print(f"to enable natural direct indexing without needing the mapping lookup.")

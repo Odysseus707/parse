@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""
+Better script to reproduce the integer label ordering issue.
+"""
+
+import dimod
+import numpy as np
+
+def test_dictionary_ordering_issue():
+    """Test the core issue: dictionary key ordering affecting sample column order."""
+    print("=== Demonstrating the Core Issue ===")
+    
+    # When we create samples from dictionaries, the order depends on dict key iteration order
+    print("\n1. Creating samples from list of dictionaries:")
+    
+    # Create samples with variables in order [2, 0, 1] in the dictionaries
+    samples_dicts = [
+        {2: 1, 0: 0, 1: 1},
+        {2: 0, 0: 1, 1: 0},
+        {2: 1, 0: 1, 1: 1}
+    ]
+    
+    print("Input dictionaries:")
+    for i, d in enumerate(samples_dicts):
+        print(f"  Sample {i}: {d}")
+    
+    # Convert using as_samples
+    samples_array, variables = dimod.as_samples(samples_dicts)
+    print(f"\nResult from as_samples:")
+    print(f"  Variables: {variables}")
+    print(f"  Samples array:")
+    print(f"{samples_array}")
+    print(f"  label_to_idx: {{{', '.join(f'{k}: {v}' for k, v in enumerate(variables))}}}")
+    
+    # The issue: variable 0 is at column index determined by dict key order, not value order
+    print(f"\nIssue demonstration:")
+    print(f"  Variable 0 is at column index: {variables.index(0) if 0 in variables else 'not found'}")
+    print(f"  But users might expect variable 0 at column 0!")
+    
+    # Show what happens with SampleSet
+    sample_set = dimod.SampleSet.from_samples(samples_dicts, dimod.BINARY, energy=[0, 1, 2])
+    print(f"\nSampleSet variables: {list(sample_set.variables)}")
+    print(f"SampleSet label_to_idx: {sample_set.variables.index}")
+    print("SampleSet first sample row:", sample_set.record.sample[0])
+    print("To get variable 0 values, must use:", sample_set.record.sample[:, sample_set.variables.index[0]])
+
+def test_consecutive_integer_labels():
+    """Test when labels are consecutive integers [0, n)."""
+    print("\n\n=== Testing Consecutive Integer Labels ===")
+    
+    # Case 1: Labels [0, 1, 2] - should ideally be column-ordered
+    print("\n1. Labels [0, 1, 2] from dictionary (wrong order):")
+    samples_dicts = [
+        {2: 1, 0: 0, 1: 1},  # Keys in order [2, 0, 1]
+        {2: 0, 0: 1, 1: 0}
+    ]
+    
+    sample_set = dimod.SampleSet.from_samples(samples_dicts, dimod.BINARY, energy=[0, 1])
+    print(f"  Variables order: {list(sample_set.variables)}")
+    print(f"  Sample array:")
+    print(f"{sample_set.record.sample}")
+    print(f"  Column meanings: {[f'var_{v}' for v in sample_set.variables]}")
+    
+    print(f"\n  Access patterns:")
+    for var in [0, 1, 2]:
+        col_idx = sample_set.variables.index[var]
+        print(f"    Variable {var}: column {col_idx} (NOT column {var}!)")
+    
+    # Case 2: Same labels but from array - naturally ordered
+    print("\n2. Labels [0, 1, 2] from array (naturally ordered):")
+    samples_array = np.array([
+        [0, 1, 1],  # var_0=0, var_1=1, var_2=1
+        [1, 0, 0]   # var_0=1, var_1=0, var_2=0
+    ], dtype=np.int8)
+    
+    sample_set2 = dimod.SampleSet.from_samples((samples_array, [0, 1, 2]), dimod.BINARY, energy=[0, 1])
+    print(f"  Variables order: {list(sample_set2.variables)}")
+    print(f"  Sample array:")
+    print(f"{sample_set2.record.sample}")
+    print(f"  Column meanings: {[f'var_{v}' for v in sample_set2.variables]}")
+    
+    print(f"\n  Access patterns:")
+    for var in [0, 1, 2]:
+        col_idx = sample_set2.variables.index[var]
+        print(f"    Variable {var}: column {col_idx} (matches expected!)")
+
+def test_performance_impact():
+    """Demonstrate the performance impact of label_to_idx lookups."""
+    print("\n\n=== Performance Impact Demo ===")
+    
+    samples_dicts = [{i: (j+i) % 2 for i in range(10)} for j in range(100)]
+    sample_set = dimod.SampleSet.from_samples(samples_dicts, dimod.BINARY, energy=list(range(100)))
+    
+    import time
+    
+    # Time accessing via label_to_idx lookup
+    start = time.time()
+    for _ in range(1000):
+        # Current way - lookup each time
+        vals = sample_set.record.sample[:, sample_set.variables.index[0]]
+    lookup_time = time.time() - start
+    
+    # Time accessing directly (what we want to enable)
+    start = time.time()
+    for _ in range(1000):
+        # Desired way - direct access
+        vals = sample_set.record.sample[:, 0]
+    direct_time = time.time() - start
+    
+    print(f"Lookup time (current): {lookup_time:.6f}s")
+    print(f"Direct time (desired): {direct_time:.6f}s")
+    print(f"Speedup potential: {lookup_time/direct_time:.2f}x faster")
+
+if __name__ == "__main__":
+    test_dictionary_ordering_issue()
+    test_consecutive_integer_labels()
+    test_performance_impact()

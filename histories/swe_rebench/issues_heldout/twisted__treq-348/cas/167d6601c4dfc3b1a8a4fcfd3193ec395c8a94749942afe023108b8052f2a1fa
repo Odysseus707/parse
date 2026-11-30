@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the HTTP transport
+when the collector function throws an exception.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+from twisted.test.proto_helpers import StringTransport
+
+# Import treq content functions
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_transport_closure():
+    """Test that transport is closed when collector throws an exception."""
+    
+    print("Testing transport closure when collector throws exception...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up a mock transport
+        proto.transport = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector intentionally failing!")
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    # Simulate receiving data
+    try:
+        protocol.dataReceived(b'some data')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        
+    # Check if transport was closed
+    if hasattr(protocol, 'transport') and protocol.transport is not None:
+        if hasattr(protocol.transport, 'abortConnection'):
+            if protocol.transport.abortConnection.called:
+                print("SUCCESS: transport.abortConnection() was called")
+                return True
+            else:
+                print("FAILURE: transport.abortConnection() was NOT called")
+                return False
+        elif hasattr(protocol.transport, 'loseConnection'):
+            if protocol.transport.loseConnection.called:
+                print("SUCCESS: transport.loseConnection() was called")
+                return True
+            else:
+                print("FAILURE: transport.loseConnection() was NOT called")
+                return False
+        else:
+            print("FAILURE: transport has neither abortConnection nor loseConnection")
+            return False
+    else:
+        print("FAILURE: No transport found or transport is None")
+        return False
+
+
+def test_normal_collector_no_transport_closure():
+    """Test that transport is NOT closed when collector works normally."""
+    
+    print("\nTesting normal operation - transport should NOT be closed...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up a mock transport
+        proto.transport = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a normal collector
+    collected_data = []
+    def normal_collector(data):
+        collected_data.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    # Simulate receiving data
+    protocol.dataReceived(b'data1')
+    protocol.dataReceived(b'data2')
+    
+    # Simulate connection completion
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check that data was collected
+    if collected_data == [b'data1', b'data2']:
+        print("SUCCESS: Data was collected normally")
+    else:
+        print(f"FAILURE: Data collection failed, got: {collected_data}")
+        return False
+        
+    # Check that transport was NOT closed during normal operation
+    if hasattr(protocol, 'transport') and protocol.transport is not None:
+        if hasattr(protocol.transport, 'abortConnection') and protocol.transport.abortConnection.called:
+            print("FAILURE: transport.abortConnection() was incorrectly called in normal operation")
+            return False
+        elif hasattr(protocol.transport, 'loseConnection') and protocol.transport.loseConnection.called:
+            print("FAILURE: transport.loseConnection() was incorrectly called in normal operation")
+            return False
+        else:
+            print("SUCCESS: Transport was not closed during normal operation")
+            return True
+    else:
+        print("WARNING: No transport found")
+        return True
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("Reproducing treq.collect() transport closure issue")
+    print("=" * 60)
+    
+    # Test the issue
+    issue_reproduced = not test_collector_exception_transport_closure()
+    
+    # Test normal operation
+    normal_works = test_normal_collector_no_transport_closure()
+    
+    print("\n" + "=" * 60)
+    if issue_reproduced:
+        print("ISSUE CONFIRMED: Transport is NOT closed when collector throws exception")
+    else:
+        print("ISSUE NOT REPRODUCED: Transport closure behavior may already be implemented")
+        
+    if normal_works:
+        print("Normal operation works correctly")
+    else:
+        print("Normal operation is broken")
+    print("=" * 60)

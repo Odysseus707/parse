@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Comprehensive test to validate the fix handles all scenarios correctly."""
+
+import tempfile
+import os
+import warnings
+from lektor.project import Project
+from lektor.pluginsystem import Plugin, PluginController
+from lektor.environment import Environment
+
+
+class LegitimateErrorPlugin(Plugin):
+    """Plugin that raises a genuine TypeError - should NOT be silenced."""
+    name = "Legitimate Error Plugin"
+    
+    def on_test_event(self, **extra):
+        # This always raises TypeError regardless of arguments
+        raise TypeError("Genuine plugin bug")
+
+
+class SignatureMismatchPlugin(Plugin):
+    """Plugin with legacy signature - SHOULD be handled with deprecation warning."""
+    name = "Signature Mismatch Plugin"
+    
+    def on_test_event(self):
+        # Legacy signature without **extra - should trigger fallback logic
+        return "legacy-result"
+
+
+class WorkingPlugin(Plugin):
+    """Normal working plugin - should work normally."""
+    name = "Working Plugin"
+    
+    def on_test_event(self, **extra):
+        return f"working-result-with-{extra}"
+
+
+def test_legitimate_errors_propagated():
+    """Test that genuine TypeErrors in plugin code are propagated."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        os.makedirs(os.path.join(temp_dir, "configs"))
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("error", LegitimateErrorPlugin)
+        
+        try:
+            result = plugin_controller.emit("test-event")
+            assert False, f"Expected TypeError but got result: {result}"
+        except TypeError as e:
+            assert str(e) == "Genuine plugin bug"
+            print("✓ Legitimate TypeError properly propagated")
+            return True
+
+
+def test_signature_mismatch_handled():
+    """Test that legacy signature mismatches are handled with warning."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        os.makedirs(os.path.join(temp_dir, "configs"))
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("legacy", SignatureMismatchPlugin)
+        
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = plugin_controller.emit("test-event")
+            
+            # Should succeed with result
+            assert result == {"legacy": "legacy-result"}
+            
+            # Should have issued deprecation warning
+            deprecation_warnings = [warning for warning in w if issubclass(warning.category, DeprecationWarning)]
+            assert len(deprecation_warnings) == 1
+            assert "does not accept extra_flags" in str(deprecation_warnings[0].message)
+            print("✓ Signature mismatch properly handled with warning")
+            return True
+
+
+def test_normal_operation():
+    """Test that normal plugins work without issues."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        os.makedirs(os.path.join(temp_dir, "configs"))
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("working", WorkingPlugin)
+        
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = plugin_controller.emit("test-event", some_param="value")
+            
+            # Should succeed with result
+            expected = {"working": "working-result-with-{'some_param': 'value', 'extra_flags': {}}"}
+            assert result == expected
+            
+            # Should have no warnings
+            assert len(w) == 0
+            print("✓ Normal operation works without warnings")
+            return True
+
+
+if __name__ == "__main__":
+    print("Running comprehensive tests...\n")
+    
+    success1 = test_legitimate_errors_propagated()
+    success2 = test_signature_mismatch_handled() 
+    success3 = test_normal_operation()
+    
+    if success1 and success2 and success3:
+        print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")
+        exit(0)
+    else:
+        print("\n❌ Some tests failed")
+        exit(1)

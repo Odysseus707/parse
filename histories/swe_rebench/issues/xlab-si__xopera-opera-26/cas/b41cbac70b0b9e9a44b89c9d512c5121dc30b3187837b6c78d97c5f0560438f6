@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+
+# Add the source to the path
+sys.path.insert(0, '/workspace/xlab-si__xopera-opera__0.5/src')
+
+def debug_subdir_issue():
+    """Debug the issue with subdirectory path resolution"""
+    
+    # Create a temporary directory structure
+    test_dir = Path(tempfile.mkdtemp(prefix="subdir_issue_"))
+    print(f"Testing in directory: {test_dir}")
+    
+    try:
+        # Create subdirectory structure
+        subdir = test_dir / "modules"
+        subdir.mkdir()
+        
+        scripts_dir = subdir / "scripts"
+        scripts_dir.mkdir()
+        
+        # Create script file in subdirectory
+        (scripts_dir / "script.sh").write_text("#!/bin/bash\necho 'Hello'")
+        
+        # Create TOSCA file in subdirectory that references the script
+        (subdir / "module.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  Module.Node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: scripts/script.sh
+
+topology_template:
+  node_templates:
+    my_node:
+      type: Module.Node
+""")
+
+        # Create main TOSCA file that imports the module
+        (test_dir / "main.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - modules/module.yaml
+
+topology_template:
+  node_templates:
+    my_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+""")
+
+        print("Created test structure:")
+        print(f"  {test_dir}/main.yaml")
+        print(f"  {test_dir}/modules/module.yaml")
+        print(f"  {test_dir}/modules/scripts/script.sh")
+        
+        from opera.parser import tosca
+        from opera.error import ParseError
+        
+        print("\nTesting parsing...")
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        try:
+            # Parse the service
+            ast = tosca.load(Path('.'), PurePath('main.yaml'))
+            print("✓ Parsing successful")
+            
+            # Trace path resolution
+            from opera.parser.tosca.path import Path as TOSCAPath
+            
+            original_resolve_path = TOSCAPath.resolve_path
+            
+            resolved_paths = []
+            def traced_resolve_path(self, base_path):
+                print(f"Resolving path: '{self.data}' against base: '{base_path}'")
+                resolved_paths.append((str(self.data), str(base_path)))
+                try:
+                    abs_path = base_path / self.data
+                    print(f"  Full path would be: {abs_path} (exists: {abs_path.exists()})")
+                    result = original_resolve_path(self, base_path)
+                    print(f"  → Resolved to: {self.data}")
+                    return result
+                except Exception as e:
+                    print(f"  → ERROR: {e}")
+                    raise
+            
+            TOSCAPath.resolve_path = traced_resolve_path
+            
+            try:
+                # Force path resolution - this is where the issue should appear
+                print("\nPerforming path resolution...")
+                ast.visit("resolve_path", Path('.'))
+                print(f"\nAll resolved paths: {resolved_paths}")
+                
+                # Check if the paths actually exist where they should
+                for path_str, base_str in resolved_paths:
+                    full_path = Path(base_str) / Path(path_str)
+                    print(f"Checking if {full_path} exists: {full_path.exists()}")
+                    
+            finally:
+                # Restore original method
+                TOSCAPath.resolve_path = original_resolve_path
+                
+        except Exception as e:
+            print(f"✗ Error: {e}")
+            import traceback
+            traceback.print_exc()
+            return True  # Issue reproduced
+        finally:
+            os.chdir(original_cwd)
+            
+        print("Issue was not reproduced")
+        return False
+            
+    finally:
+        # Clean up
+        shutil.rmtree(test_dir)
+
+if __name__ == "__main__":
+    reproduced = debug_subdir_issue()
+    sys.exit(0 if reproduced else 1)

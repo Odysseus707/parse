@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""
+Debug test to understand what happens when app_packages directory doesn't exist.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+import os
+import toml
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """Mock command for debugging"""
+    
+    def __init__(self, base_path):
+        super().__init__(base_path=base_path, apps={})
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.bundle'.format(app=app)
+        
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.binary'.format(app=app)
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+
+def setup_bundle_structure(bundle_path):
+    """Setup the required bundle structure with briefcase.toml"""
+    (bundle_path / 'path' / 'to' / 'app').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'app_packages').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'support').mkdir(parents=True, exist_ok=True)
+    
+    with (bundle_path / 'briefcase.toml').open('w') as f:
+        index = {
+            'paths': {
+                'app_path': 'path/to/app',
+                'app_packages_path': 'path/to/app_packages',
+                'support_path': 'path/to/support',
+            }
+        }
+        toml.dump(index, f)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        command = MockCreateCommand(base_path=temp_path)
+        
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        command.apps['test-app'] = app
+        
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        app_packages_path = command.app_packages_path(app)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Remove the directory to simulate it not existing
+        if app_packages_path.exists():
+            print("Removing existing app_packages directory")
+            app_packages_path.rmdir()  # rmdir only works for empty directories
+        
+        print(f"Directory exists before: {app_packages_path.exists()}")
+        
+        # Mock subprocess to capture what happens
+        original_run = command.subprocess.run
+        def debug_run(*args, **kwargs):
+            cmd = args[0] if args else kwargs.get('cmd', [])
+            print(f"Running command: {cmd}")
+            
+            # Extract target path
+            target_args = [arg for arg in cmd if arg.startswith('--target=')]
+            if target_args:
+                target_path = target_args[0].split('=', 1)[1]
+                target_path_obj = Path(target_path)
+                print(f"Target path: {target_path}")
+                print(f"Target path exists before pip: {target_path_obj.exists()}")
+            
+            # Don't actually run pip
+            result = type('MockResult', (), {'returncode': 0})()
+            
+            print(f"Target path exists after pip would run: {target_path_obj.exists() if 'target_path_obj' in locals() else 'unknown'}")
+            return result
+            
+        command.subprocess.run = debug_run
+        
+        try:
+            command.install_app_dependencies(app)
+            print("install_app_dependencies completed")
+            print(f"Directory exists after: {app_packages_path.exists()}")
+            if app_packages_path.exists():
+                print("Contents:", list(app_packages_path.iterdir()))
+        except Exception as e:
+            print(f"Error: {e}")
+            import traceback
+            traceback.print_exc()
+        finally:
+            command.subprocess.run = original_run
+
+
+if __name__ == "__main__":
+    main()

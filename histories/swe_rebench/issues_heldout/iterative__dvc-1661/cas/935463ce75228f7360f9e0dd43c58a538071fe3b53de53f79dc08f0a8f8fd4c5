@@ -1,0 +1,150 @@
+#!/usr/bin/env python
+
+"""
+Better script to reproduce the MD5 recomputation issue for directories.
+"""
+
+import os
+import tempfile
+import shutil
+import sys
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+import dvc.main
+import logging
+
+# Capture logging output to detect MD5 computation messages
+class LogCapture:
+    def __init__(self):
+        self.messages = []
+        
+    def write(self, msg):
+        if msg.strip():  # Only capture non-empty messages
+            self.messages.append(msg.strip())
+            
+    def flush(self):
+        pass
+
+def setup_test_repo():
+    """Create a test DVC repository with a large directory."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Change to test directory
+    old_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        # Initialize git repo
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        
+        # Initialize DVC repo
+        ret = dvc.main.main(['init'])
+        if ret != 0:
+            raise Exception(f"DVC init failed with code {ret}")
+        
+        # Create a large directory with many files
+        data_dir = os.path.join(test_dir, "data")
+        images_dir = os.path.join(data_dir, "images")
+        os.makedirs(images_dir)
+        
+        # Create 150 small files (more than LARGE_DIR_SIZE=100)
+        for i in range(150):
+            file_path = os.path.join(images_dir, f"image_{i:03d}.txt")
+            with open(file_path, "w") as f:
+                f.write(f"This is test file number {i}\n" * 10)  # Make files slightly larger
+        
+        print(f"Created directory with 150 files in {images_dir}")
+        
+        # Add the directory to DVC
+        ret = dvc.main.main(['add', data_dir])
+        if ret != 0:
+            raise Exception(f"DVC add failed with code {ret}")
+        
+        # Commit to git
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add data' >/dev/null 2>&1")
+        
+        return test_dir, old_cwd
+    except Exception as e:
+        os.chdir(old_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        raise e
+
+def run_dvc_status_with_log_capture():
+    """Run dvc status and capture log output to detect MD5 computation."""
+    print("\n--- Running dvc status ---")
+    
+    # Set up log capture
+    log_capture = LogCapture()
+    
+    # Temporarily redirect logging to our capture
+    original_handlers = logging.root.handlers[:]
+    logging.root.handlers.clear()
+    
+    handler = logging.StreamHandler(log_capture)
+    handler.setFormatter(logging.Formatter('%(levelname)s:%(name)s:%(message)s'))
+    logging.root.addHandler(handler)
+    logging.root.setLevel(logging.INFO)
+    
+    try:
+        ret = dvc.main.main(['status'])
+        print(f"Return code: {ret}")
+        
+        # Check captured messages for MD5 computation
+        computing_msgs = [msg for msg in log_capture.messages 
+                         if "Computing md5 for a large directory" in msg]
+        
+        print("Captured MD5 computation messages:")
+        for msg in computing_msgs:
+            print(f"  {msg}")
+            
+        has_computing_msg = len(computing_msgs) > 0
+        
+        return has_computing_msg, computing_msgs, log_capture.messages
+        
+    finally:
+        # Restore original logging configuration
+        logging.root.handlers.clear()
+        logging.root.handlers.extend(original_handlers)
+
+def main():
+    """Main function to reproduce the issue."""
+    print("Setting up test repository...")
+    test_dir, original_cwd = setup_test_repo()
+    
+    try:
+        # First run - should compute MD5s
+        print("\n=== FIRST RUN ===")
+        first_has_msg, first_computing_msgs, first_all_logs = run_dvc_status_with_log_capture()
+        
+        # Second run - should NOT recompute MD5s if caching works properly
+        print("\n=== SECOND RUN (immediately after first) ===")
+        second_has_msg, second_computing_msgs, second_all_logs = run_dvc_status_with_log_capture()
+        
+        print(f"\nFirst run had MD5 computation message: {first_has_msg}")
+        print(f"Second run had MD5 computation message: {second_has_msg}")
+        
+        if first_has_msg and second_has_msg:
+            print("\n❌ ISSUE REPRODUCED: MD5 is being recomputed unnecessarily!")
+            print("Both runs triggered MD5 computation for the same directory.")
+            return True
+        elif first_has_msg and not second_has_msg:
+            print("\n✅ MD5 caching appears to be working correctly")
+            return False
+        else:
+            print("\n⚠️  Unexpected behavior - no MD5 computation messages found in either run")
+            return False
+            
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        print(f"\nCleaning up test directory: {test_dir}")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    issue_reproduced = main()
+    sys.exit(1 if issue_reproduced else 0)

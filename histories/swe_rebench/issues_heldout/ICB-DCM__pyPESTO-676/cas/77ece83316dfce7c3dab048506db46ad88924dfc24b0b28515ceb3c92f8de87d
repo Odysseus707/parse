@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""
+Detailed debug script to understand validation intervals calculation.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from pypesto.optimize import OptimizerResult
+from scipy.stats import chi2
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def debug_validation_calculation():
+    """Debug the actual calculation happening inside validation function."""
+    
+    print("=== Detailed Validation Calculation Debug ===")
+    
+    # Setup as in the existing test
+    lb = np.array([-1])
+    ub = np.array([5])
+
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective(
+            [lsq_residual_objective(0),
+             lsq_residual_objective(2)]),
+        lb, ub)
+
+    # optimum f(0)=0
+    result_training_data = optimize.minimize(problem_training_data,
+                                             n_starts=5)
+    # Optimum f(1)=2
+    result_all_data = optimize.minimize(problem_all_data,
+                                        n_starts=5)
+                                        
+    print(f"Training data optimum x: {result_training_data.optimize_result.get_for_key('x')[0][0]}")
+    print(f"Full data optimum x: {result_all_data.optimize_result.get_for_key('x')[0][0]}")
+    
+    # Manual calculation to understand what should happen
+    x_train = result_training_data.optimize_result.get_for_key('x')[0]
+    x_full = result_all_data.optimize_result.get_for_key('x')[0]
+    
+    print(f"\nx_train: {x_train}")
+    print(f"x_full: {x_full}")
+    
+    # What the validation function calculates:
+    nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]
+    print(f"nllh_new (full data fit): {nllh_new}")
+    
+    # Evaluate training result on full data problem
+    reduced_x_train = problem_all_data.get_reduced_vector(x_train)
+    nllh_old = problem_all_data.objective(reduced_x_train)
+    print(f"nllh_old (training result on full data): {nllh_old}")
+    
+    diff = nllh_new - nllh_old
+    print(f"Difference: {diff}")
+    significance = chi2.sf(2 * diff, 1)
+    print(f"Significance: {significance}")
+    
+    # Now let's test with the full data result as training (should give significance ~1)
+    print(f"\n--- Testing with full data result as training ---")
+    nllh_new2 = result_all_data.optimize_result.get_for_key('fval')[0]
+    reduced_x_full = problem_all_data.get_reduced_vector(x_full)
+    nllh_old2 = problem_all_data.objective(reduced_x_full)
+    print(f"nllh_new2: {nllh_new2}")
+    print(f"nllh_old2: {nllh_old2}")
+    diff2 = nllh_new2 - nllh_old2
+    print(f"Difference2: {diff2}")
+    significance2 = chi2.sf(2 * diff2, 1)
+    print(f"Significance2: {significance2}")
+    
+    # Test the actual function calls
+    print(f"\n--- Actual function calls ---")
+    sig1 = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Original test call significance: {sig1}")
+    
+    sig2 = profile.validation_profile_significance(
+        problem_all_data,
+        result_all_data,  # Using full data result as training
+        result_all_data
+    )
+    print(f"Full data as training significance: {sig2}")
+
+
+if __name__ == "__main__":
+    debug_validation_calculation()

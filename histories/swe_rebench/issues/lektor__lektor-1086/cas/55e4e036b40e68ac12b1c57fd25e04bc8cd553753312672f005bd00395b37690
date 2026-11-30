@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to validate the fix handles all scenarios correctly.
+"""
+
+from lektor.pluginsystem import Plugin, PluginController
+from lektor.environment import Environment
+from lektor.project import Project
+import tempfile
+import os
+import warnings
+
+
+class GoodPlugin(Plugin):
+    """Modern plugin that accepts **extra."""
+    name = "Good Plugin"
+    description = "Accepts **extra"
+    
+    def on_test_event(self, **extra):
+        return "good result"
+
+
+class LegacyPlugin(Plugin):
+    """Legacy plugin that doesn't accept extra parameters."""
+    name = "Legacy Plugin"
+    description = "Doesn't accept **extra"
+    
+    def on_test_event(self):
+        return "legacy result"
+
+
+class ErrorPlugin(Plugin):
+    """Plugin that raises genuine TypeError from its code."""
+    name = "Error Plugin"
+    description = "Raises TypeError"
+    
+    def on_test_event(self, **extra):
+        # This simulates the original issue scenario
+        try:
+            self.some_attr
+        except AttributeError:
+            self.some_attr = 'set'
+            raise TypeError('Genuine plugin error')
+
+
+class SignatureErrorPlugin(Plugin):
+    """Plugin with genuine signature error (different from extra_flags)."""
+    name = "Signature Error Plugin"
+    description = "Wrong signature"
+    
+    def on_test_event(self, required_param):
+        return "should not reach here"
+
+
+def test_good_plugin():
+    """Test that modern plugins work normally."""
+    print("=== Testing Good Plugin ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("good", GoodPlugin)
+        
+        result = plugin_controller.emit("test-event", some_param="value")
+        assert result == {"good": "good result"}
+        print("✓ Good plugin works correctly")
+
+
+def test_legacy_plugin():
+    """Test that legacy plugins still work with deprecation warning."""
+    print("\n=== Testing Legacy Plugin ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("legacy", LegacyPlugin)
+        
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = plugin_controller.emit("test-event")
+            assert result == {"legacy": "legacy result"}
+            assert len(w) == 1
+            assert "extra_flags" in str(w[0].message)
+        print("✓ Legacy plugin compatibility works with warning")
+
+
+def test_error_plugin():
+    """Test that genuine plugin errors are properly raised."""
+    print("\n=== Testing Error Plugin (Original Issue) ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("error", ErrorPlugin)
+        
+        try:
+            result = plugin_controller.emit("test-event")
+            assert False, "Should have raised TypeError"
+        except TypeError as e:
+            assert "Genuine plugin error" in str(e)
+        print("✓ Genuine plugin TypeError is properly raised")
+
+
+def test_signature_error_plugin():
+    """Test that genuine signature errors (non-extra_flags) are raised."""
+    print("\n=== Testing Signature Error Plugin ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("sigerror", SignatureErrorPlugin)
+        
+        try:
+            result = plugin_controller.emit("test-event")
+            assert False, "Should have raised TypeError"
+        except TypeError as e:
+            assert "required_param" in str(e)
+        print("✓ Genuine signature TypeError is properly raised")
+
+
+def test_fallback_failure():
+    """Test the case where both calls fail - should raise original error."""
+    print("\n=== Testing Fallback Failure ===")
+    
+    class BrokenLegacyPlugin(Plugin):
+        name = "Broken Legacy Plugin"
+        description = "Fails in both modes"
+        
+        def on_test_event(self):
+            # This will fail on first call (with extra_flags) and also on fallback
+            raise TypeError('Always fails')
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("broken", BrokenLegacyPlugin)
+        
+        try:
+            result = plugin_controller.emit("test-event")
+            assert False, "Should have raised TypeError"
+        except TypeError as e:
+            assert "Always fails" in str(e)
+        print("✓ Original error re-raised when fallback also fails")
+
+
+if __name__ == "__main__":
+    try:
+        test_good_plugin()
+        test_legacy_plugin()
+        test_error_plugin()
+        test_signature_error_plugin()
+        test_fallback_failure()
+        print("\n🎉 ALL TESTS PASSED! The fix works correctly.")
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        raise

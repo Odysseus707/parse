@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to understand what's happening in url_path_for.
+"""
+
+import tempfile
+import os
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.staticfiles import StaticFiles
+from starlette.responses import PlainTextResponse
+
+
+def debug_mount_url_path_for(self, name: str, **path_params):
+    """Debug version of Mount.url_path_for"""
+    print(f"DEBUG Mount.url_path_for called with name='{name}', path_params={path_params}")
+    print(f"  self.name = {self.name}")
+    print(f"  self.path = {self.path}")
+    print(f"  self.path_format = {self.path_format}")
+    
+    if self.name is not None and name == self.name and "path" in path_params:
+        print("  Taking direct match path")
+        # 'name' matches "<mount_name>".
+        path_params["path"] = path_params["path"].lstrip("/")
+        print(f"  After lstrip: path_params = {path_params}")
+        # ... rest of logic
+    elif self.name is None or name.startswith(self.name + ":"):
+        print("  Taking delegation path")
+        if self.name is None:
+            # No mount name.
+            print("  No mount name case")
+            remaining_name = name
+        else:
+            # 'name' matches "<mount_name>:<child_name>".
+            print("  Qualified name case")
+            remaining_name = name[len(self.name) + 1 :]
+        print(f"  remaining_name = {remaining_name}")
+        if self.name is not None:
+            print("  Setting path_params['path'] = ''")
+            path_params["path"] = ""
+        print(f"  Before replace_params: path_params = {path_params}")
+        # ... rest of logic
+    else:
+        print("  No match")
+
+
+def test_debug():
+    """Debug the issue."""
+    
+    # Monkey patch for debugging
+    from starlette.routing import Mount
+    original_url_path_for = Mount.url_path_for
+    Mount.url_path_for = debug_mount_url_path_for
+    
+    # Create a temporary directory with a static file
+    tmpdir = tempfile.mkdtemp()
+    css_dir = os.path.join(tmpdir, "css")
+    os.makedirs(css_dir)
+    css_file = os.path.join(css_dir, "bootstrap.min.css")
+    with open(css_file, "w") as f:
+        f.write("/* Bootstrap CSS */\n")
+    
+    print(f"Created temp directory: {tmpdir}")
+    
+    # Create the app structure as described in the issue
+    app = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=StaticFiles(directory=tmpdir), name='static'),
+        ])),
+    ])
+    
+    print("\n=== Debugging url_path_for call ===")
+    
+    # This should work but currently fails
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: result = {result}")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+    
+    # Restore original method
+    Mount.url_path_for = original_url_path_for
+
+    # Clean up
+    os.unlink(css_file)
+    os.rmdir(css_dir)
+    os.rmdir(tmpdir)
+
+
+if __name__ == "__main__":
+    test_debug()

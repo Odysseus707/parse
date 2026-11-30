@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with daemon not deleting suspect/corrupt files.
+
+This script demonstrates that:
+1. Files with has_file='X' or has_file='M' and wants_file='N' are not deleted by the daemon
+2. Files with has_file='M' and wants_file='N' are still checked by the daemon
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(__file__))
+
+import peewee as pw
+from unittest.mock import MagicMock, patch
+
+from alpenhorn.db import database_proxy
+from alpenhorn.db.storage import StorageNode, StorageGroup
+from alpenhorn.db.acquisition import ArchiveAcq, ArchiveFile
+from alpenhorn.db.archive import ArchiveFileCopy
+from alpenhorn.daemon.update import UpdateableNode
+
+
+def setup_test_db():
+    """Set up an in-memory test database."""
+    db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(db)
+    
+    # Create tables
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy], safe=True)
+    
+    return db
+
+
+def test_current_behavior():
+    """Test the current behavior to demonstrate the issue."""
+    print("=== Testing Current Behavior ===")
+    
+    # Setup database
+    db = setup_test_db()
+    
+    # Create a storage group
+    group = StorageGroup.create(name="test_group", io_class="Default")
+    
+    # Create a storage node
+    node = StorageNode.create(
+        name="test_node",
+        group=group,
+        root="/test",
+        host="localhost",
+        active=True,
+        auto_verify=0,
+        min_avail_gb=10.0,
+        avail_gb=5.0,  # Under minimum
+        storage_type="F"
+    )
+    
+    # Create an acquisition
+    acq = ArchiveAcq.create(name="test_acq")
+    
+    # Create files
+    file1 = ArchiveFile.create(name="good_file", acq=acq, size_b=1000)
+    file2 = ArchiveFile.create(name="suspect_file", acq=acq, size_b=1000)
+    file3 = ArchiveFile.create(name="corrupt_file", acq=acq, size_b=1000)
+    
+    # Create file copies
+    # Good file marked for deletion
+    good_copy = ArchiveFileCopy.create(
+        file=file1,
+        node=node,
+        has_file="Y",  # Good file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Suspect file marked for deletion  
+    suspect_copy = ArchiveFileCopy.create(
+        file=file2,
+        node=node,
+        has_file="M",  # Suspect file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Corrupt file marked for deletion
+    corrupt_copy = ArchiveFileCopy.create(
+        file=file3,
+        node=node,
+        has_file="X",  # Corrupt file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    print(f"Created files:")
+    print(f"  - Good file: has_file='{good_copy.has_file}', wants_file='{good_copy.wants_file}'")
+    print(f"  - Suspect file: has_file='{suspect_copy.has_file}', wants_file='{suspect_copy.wants_file}'")
+    print(f"  - Corrupt file: has_file='{corrupt_copy.has_file}', wants_file='{corrupt_copy.wants_file}'")
+    
+    # Create UpdateableNode
+    queue_mock = MagicMock()
+    unode = UpdateableNode(queue_mock, node)
+    
+    # Mock the IO delete method to capture what gets deleted
+    mock_delete = MagicMock()
+    
+    print("\n--- Testing update_delete() ---")
+    with patch.object(unode.io, "delete", mock_delete):
+        unode.update_delete()
+    
+    # Check what was called
+    print(f"Number of delete calls: {len(mock_delete.call_args_list)}")
+    if mock_delete.called:
+        args, kwargs = mock_delete.call_args
+        copies_to_delete = args[0] if args else []
+        print(f"Copies sent to delete: {[f'{c.file.name}(has={c.has_file},wants={c.wants_file})' for c in copies_to_delete]}")
+        
+        # Check if suspect/corrupt files were deleted
+        deleted_suspect = any(c.has_file == "M" for c in copies_to_delete)
+        deleted_corrupt = any(c.has_file == "X" for c in copies_to_delete)
+        
+        print(f"Suspect files deleted: {deleted_suspect}")
+        print(f"Corrupt files deleted: {deleted_corrupt}")
+        
+        if not deleted_suspect or not deleted_corrupt:
+            print("❌ ISSUE CONFIRMED: Suspect/corrupt files marked for deletion are NOT being deleted!")
+        else:
+            print("✅ Suspect/corrupt files are being deleted correctly.")
+    else:
+        print("❌ No delete calls made!")
+    
+    # Test the check behavior
+    print("\n--- Testing update() check behavior ---")
+    
+    # Reset file states for check test
+    suspect_copy.has_file = "M"
+    suspect_copy.wants_file = "N"  # Marked for deletion
+    suspect_copy.save()
+    
+    corrupt_copy.has_file = "X"
+    corrupt_copy.wants_file = "Y"  # Wants to be kept
+    corrupt_copy.save()
+    
+    # Another suspect file that should be checked (not marked for deletion)
+    suspect_copy2 = ArchiveFileCopy.create(
+        file=ArchiveFile.create(name="suspect_file2", acq=acq, size_b=1000),
+        node=node,
+        has_file="M",  # Suspect file
+        wants_file="Y"  # Wants to be kept
+    )
+    
+    mock_check = MagicMock()
+    
+    with patch.object(unode.io, "check", mock_check):
+        # Mock the update_free_space to avoid I/O
+        with patch.object(unode, "update_free_space", MagicMock()):
+            # Mock idle property
+            with patch.object(unode, "idle", True):
+                with patch.object(unode.io, "before_update", return_value=True):
+                    unode.update()
+    
+    print(f"Number of check calls: {len(mock_check.call_args_list)}")
+    if mock_check.called:
+        checked_copies = []
+        for call_args in mock_check.call_args_list:
+            args, kwargs = call_args
+            copy = args[0] if args else None
+            if copy:
+                checked_copies.append(copy)
+                print(f"  Checked: {copy.file.name}(has={copy.has_file},wants={copy.wants_file})")
+        
+        # Check if suspect file marked for deletion was checked
+        checked_deletion_suspect = any(
+            c.has_file == "M" and c.wants_file == "N" for c in checked_copies
+        )
+        
+        if checked_deletion_suspect:
+            print("❌ ISSUE CONFIRMED: Suspect file marked for deletion IS being checked (should be skipped)!")
+        else:
+            print("✅ Suspect file marked for deletion is correctly skipped from checking.")
+    else:
+        print("No check calls made.")
+
+
+if __name__ == "__main__":
+    test_current_behavior()

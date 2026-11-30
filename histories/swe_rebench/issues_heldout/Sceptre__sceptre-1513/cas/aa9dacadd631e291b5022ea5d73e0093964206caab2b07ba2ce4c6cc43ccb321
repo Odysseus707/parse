@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for the hook message issue.
+"""
+
+import datetime
+from unittest.mock import Mock, patch
+from dateutil.tz import tzutc
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+import logging
+import io
+
+
+def test_fix():
+    """Test that the fix prevents confusing hook message concatenation."""
+    
+    # Create a mock stack
+    stack = Stack(
+        name="sbox-01/sbucket",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+    )
+    
+    actions = StackActions(stack)
+    
+    # Set up logging capture
+    log_stream = io.StringIO()
+    handler = logging.StreamHandler(log_stream)
+    logger = logging.getLogger('sceptre.plan.actions')
+    logger.setLevel(logging.INFO)
+    # Remove existing handlers to avoid duplicates
+    for h in logger.handlers[:]:
+        logger.removeHandler(h)
+    logger.addHandler(handler)
+    
+    # Mock the describe_events to return events exactly as described in the issue
+    with patch.object(actions, 'describe_events') as mock_describe_events:
+        mock_describe_events.return_value = {
+            "StackEvents": [
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookblock",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Hook succeeded with message: Hook Successfully completed",  # This is what AWS returns
+                    "HookFailureMode": "FAIL",  # This was causing confusion
+                },
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket", 
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookwarn",
+                    "HookStatus": "HOOK_COMPLETE_FAILED",
+                    "HookStatusReason": "Rule [\n[CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured\n[FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to \"true\" under the bucket-level 'PublicAccessBlockConfiguration'.\n] failed.",
+                    "HookFailureMode": "FAIL",
+                }
+            ]
+        }
+        
+        # Call _log_new_events
+        actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+        
+        # Get the log output
+        log_contents = log_stream.getvalue()
+        print("Log output after fix:")
+        print(repr(log_contents))
+        print("\nFormatted log output:")
+        print(log_contents)
+        
+        # Check if the fix worked
+        if "Hook succeeded with message: Hook Successfully completed FAIL" in log_contents:
+            print("\n❌ FIX FAILED: Still showing confusing concatenation")
+            return False
+        elif "Hook succeeded with message: Hook Successfully completed (FAIL)" in log_contents:
+            print("\n✅ FIX SUCCESS: HookFailureMode is now shown separately in parentheses")
+            return True
+        elif "Hook succeeded with message: Hook Successfully completed" in log_contents and "FAIL" in log_contents:
+            print("\n⚠️  PARTIAL FIX: HookFailureMode is present but needs better separation")
+            return False
+        else:
+            print("\n❓ UNEXPECTED RESULT: Need to investigate output format")
+            return False
+
+
+if __name__ == "__main__":
+    test_fix()

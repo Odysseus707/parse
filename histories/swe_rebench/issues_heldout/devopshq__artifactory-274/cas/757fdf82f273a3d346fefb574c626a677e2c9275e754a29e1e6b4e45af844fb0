@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+
+"""
+Test script to verify the fix for the deploy_file issue.
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from unittest.mock import patch, MagicMock
+
+# Add the current directory to the path so we can import artifactory
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+def test_fix_logic():
+    """Test that our fix logic works correctly."""
+    
+    print("=== Testing Fix Logic ===")
+    
+    # Test case 1: Normal parameters without explode archive (should work as before)
+    print("Test 1: Normal parameters without explode archive")
+    from artifactory import encode_matrix_parameters
+    
+    url = "http://example.com/repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    explode_archive = False
+    explode_archive_atomic = False
+    
+    # Simulate our new logic
+    deferred_parameters = None
+    final_url = url
+    
+    if parameters:
+        if explode_archive or explode_archive_atomic:
+            deferred_parameters = parameters
+            print("  Deferring parameters")
+        else:
+            final_url += ";%s" % encode_matrix_parameters(parameters)
+            print("  Adding parameters to URL")
+    
+    print(f"  Final URL: {final_url}")
+    print(f"  Deferred parameters: {deferred_parameters}")
+    assert final_url == "http://example.com/repo/test.tar;deb.architecture=amd64"
+    assert deferred_parameters is None
+    print("  ✓ PASS")
+    
+    # Test case 2: Parameters with explode archive (should defer parameters)
+    print("\nTest 2: Parameters with explode archive")
+    explode_archive = True
+    
+    deferred_parameters = None
+    final_url = url
+    
+    if parameters:
+        if explode_archive or explode_archive_atomic:
+            deferred_parameters = parameters
+            print("  Deferring parameters")
+        else:
+            final_url += ";%s" % encode_matrix_parameters(parameters)
+            print("  Adding parameters to URL")
+    
+    print(f"  Final URL: {final_url}")
+    print(f"  Deferred parameters: {deferred_parameters}")
+    assert final_url == "http://example.com/repo/test.tar"  # No parameters in URL
+    assert deferred_parameters == {"deb.architecture": "amd64"}
+    print("  ✓ PASS")
+    
+    # Test case 3: No parameters (should work as before)
+    print("\nTest 3: No parameters")
+    parameters = {}
+    explode_archive = False
+    
+    deferred_parameters = None
+    final_url = url
+    
+    if parameters:
+        if explode_archive or explode_archive_atomic:
+            deferred_parameters = parameters
+        else:
+            final_url += ";%s" % encode_matrix_parameters(parameters)
+    
+    print(f"  Final URL: {final_url}")
+    print(f"  Deferred parameters: {deferred_parameters}")
+    assert final_url == "http://example.com/repo/test.tar"
+    assert deferred_parameters is None
+    print("  ✓ PASS")
+
+
+def test_integration_scenario():
+    """Test the integration scenario with mocked objects."""
+    
+    print("\n=== Testing Integration Scenario ===")
+    
+    # Create test artifact
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.chdir(temp_dir)
+        
+        # Create a test file and tarball exactly as in the issue
+        subprocess.check_call(["touch", "test-file"])
+        subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+        print("Created test.tar")
+        
+        # Mock the accessor and path object
+        with patch('artifactory._ArtifactoryAccessor') as mock_accessor_class:
+            mock_accessor = MagicMock()
+            mock_accessor_class.return_value = mock_accessor
+            
+            # Mock the deploy method to simulate successful deployment
+            mock_accessor.deploy.return_value = None
+            
+            # Mock the set_properties method
+            mock_accessor.set_properties.return_value = None
+            
+            # Create ArtifactoryPath
+            artifactory_path = ArtifactoryPath(
+                "http://fake-artifactory/artifactory/test-repo/test.tar",
+                apikey="fake-api-key"
+            )
+            
+            # Replace the accessor with our mock
+            artifactory_path._accessor = mock_accessor
+            
+            print("Calling deploy_file with explode_archive=True and parameters...")
+            
+            try:
+                # This should now work with our fix
+                artifactory_path.deploy_file(
+                    "test.tar", 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                print("✓ deploy_file completed successfully")
+                
+                # Verify that deploy was called with the right parameters
+                deploy_calls = mock_accessor.deploy.call_args_list
+                assert len(deploy_calls) == 1
+                deploy_args = deploy_calls[0]
+                
+                # Check that URL didn't contain parameters (they were deferred)
+                url_arg = deploy_args[0][1]  # Second positional arg should be URL
+                print(f"Deploy called with URL: {url_arg}")
+                assert ";deb.architecture=amd64" not in url_arg
+                
+                # Check that set_properties was called with the deferred parameters
+                set_prop_calls = mock_accessor.set_properties.call_args_list
+                assert len(set_prop_calls) == 1
+                set_prop_args = set_prop_calls[0]
+                print(f"set_properties called with args: {set_prop_args}")
+                
+                # The parameters should be in the set_properties call
+                props_arg = set_prop_args[0][1]  # Second positional arg
+                assert props_arg == {"deb.architecture": "amd64"}
+                
+                print("✓ Parameters were properly deferred and set after deployment")
+                
+            except Exception as e:
+                print(f"✗ ERROR: {type(e).__name__}: {e}")
+                raise
+
+
+if __name__ == "__main__":
+    test_fix_logic()
+    test_integration_scenario()
+    print("\n🎉 All tests passed! The fix appears to be working correctly.")

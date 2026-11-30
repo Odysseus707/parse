@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Proof that the exact issue described in the bug report is fixed.
+This recreates the scenario described where multiple messages sent with 
+the same login session would be treated as duplicates.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+import requests
+from apprise import Apprise
+
+def recreate_bug_scenario():
+    """
+    Recreate the exact scenario from the bug report:
+    - Same login session reused (through _login())
+    - Multiple messages sent 
+    - Previously would all use transaction ID "0"
+    - Now should use unique incrementing IDs
+    """
+    
+    print("🔬 Recreating exact bug scenario from issue report")
+    print("=" * 60)
+    
+    # Mock the exact responses that would occur in real Matrix interaction
+    login_response = MagicMock()
+    login_response.status_code = requests.codes.ok
+    login_response.content = b'{"access_token": "secret_token_123", "user_id": "@app:matrix.example.com", "home_server": "matrix.example.com"}'
+    
+    join_response = MagicMock() 
+    join_response.status_code = requests.codes.ok
+    join_response.content = b'{"room_id": "!roomid456:matrix.example.com"}'
+    
+    send_response_success = MagicMock()
+    send_response_success.status_code = requests.codes.ok
+    send_response_success.content = b'{"event_id": "$event789:matrix.example.com"}'
+    
+    # Track all HTTP calls to verify transaction IDs
+    http_calls = []
+    
+    def mock_post(url, *args, **kwargs):
+        call_info = ('POST', url)
+        http_calls.append(call_info)
+        print(f"   📡 POST {url}")
+        
+        if '/login' in url:
+            return login_response
+        elif '/join/' in url:
+            return join_response
+        else:
+            return send_response_success
+            
+    def mock_put(url, *args, **kwargs):
+        call_info = ('PUT', url)
+        http_calls.append(call_info)
+        print(f"   📡 PUT {url}")
+        return send_response_success
+    
+    # Simulate the problematic scenario described in the bug report
+    print("1. Creating persistent Matrix notification session...")
+    with patch('requests.post', side_effect=mock_post), \
+         patch('requests.put', side_effect=mock_put):
+         
+        # Create Matrix instance - this establishes the login session
+        matrix_client = Apprise.instantiate('matrix://bot_user:bot_pass@matrix.example.com/#alerts?v=3')
+        
+        if not matrix_client:
+            print("❌ Failed to create Matrix client")
+            return False
+            
+        print("   ✅ Matrix client created with persistent session")
+        print()
+        
+        print("2. Sending first message (this worked before the fix)...")
+        result1 = matrix_client.notify(
+            body="Application startup notification",
+            title="System Alert"
+        )
+        print(f"   📨 First message: {'Delivered' if result1 else 'Failed'}")
+        print()
+        
+        print("3. Sending second message (this was IGNORED before the fix)...")
+        result2 = matrix_client.notify(
+            body="Warning: High CPU usage detected",
+            title="Performance Alert" 
+        )
+        print(f"   📨 Second message: {'Delivered' if result2 else 'Failed'}")
+        print()
+        
+        print("4. Sending third message (this was also IGNORED before the fix)...")
+        result3 = matrix_client.notify(
+            body="Critical: Database connection lost",
+            title="Critical Alert"
+        )
+        print(f"   📨 Third message: {'Delivered' if result3 else 'Failed'}")
+        print()
+        
+        # Analyze the transaction IDs used
+        message_puts = [call for call in http_calls if call[0] == 'PUT' and '/send/m.room.message/' in call[1]]
+        
+        print("5. Transaction ID Analysis:")
+        transaction_ids = []
+        for i, (method, url) in enumerate(message_puts, 1):
+            # Extract transaction ID from URL
+            txn_part = url.split('/send/m.room.message/')[-1]
+            txn_id = txn_part.split('/')[0] if '/' in txn_part else txn_part
+            transaction_ids.append(txn_id)
+            print(f"   Message {i} transaction ID: {txn_id}")
+            
+        print()
+        print("6. Results Summary:")
+        print(f"   Total messages sent: {len([r for r in [result1, result2, result3] if r])}")
+        print(f"   Unique transaction IDs: {len(set(transaction_ids))}")
+        print(f"   Transaction IDs used: [{', '.join(transaction_ids)}]")
+        
+        # The fix verification
+        if len(set(transaction_ids)) == len(transaction_ids) and len(transaction_ids) == 3:
+            print()
+            print("🎉 SUCCESS: Bug FIXED!")
+            print("   ✅ Each message used unique transaction ID")
+            print("   ✅ Matrix server will process ALL messages")
+            print("   ✅ No messages treated as duplicates")
+            return True
+        else:
+            print()
+            print("💥 FAILURE: Bug NOT fixed!")
+            if len(set(transaction_ids)) < len(transaction_ids):
+                print("   ❌ Duplicate transaction IDs detected")
+                print("   ⚠️  Matrix server would ignore duplicate messages")
+            return False
+
+if __name__ == "__main__":
+    print("Matrix v3 Transaction ID Duplicate Fix - Proof of Resolution")
+    print("=" * 60)
+    print()
+    
+    success = recreate_bug_scenario()
+    
+    print()
+    print("=" * 60)
+    if success:
+        print("🏆 ISSUE RESOLVED: The Matrix v3 duplicate message bug is FIXED!")
+        print()
+        print("Technical Summary:")
+        print("- Changed from hardcoded transaction ID '0'") 
+        print("- Now uses monotonically increasing integers (0, 1, 2, ...)")
+        print("- Complies with Matrix specification requirements")
+        print("- Preserves all existing functionality")
+    else:
+        print("❌ ISSUE NOT RESOLVED: The fix did not work as expected")
+    print("=" * 60)
+    
+    sys.exit(0 if success else 1)

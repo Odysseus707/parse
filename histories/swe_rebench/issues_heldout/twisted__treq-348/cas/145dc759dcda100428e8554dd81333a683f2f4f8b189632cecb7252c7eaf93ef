@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that transport is closed when collector throws exception
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from twisted.web.http import PotentialDataLoss
+
+# Import treq collect function
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_closes_transport():
+    """Test that collector exception closes transport"""
+    print("Testing that collector exception closes transport...")
+    
+    # Mock response with transport
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up a mock transport
+        proto.transport = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def faulty_collector(data):
+        print(f"Faulty collector received: {data}")
+        raise ValueError("Intentional collector error - transport should be closed!")
+    
+    # Call collect
+    d = collect(buffered_response, faulty_collector)
+    
+    print("Delivering body data (should trigger exception)...")
+    try:
+        # This should trigger the exception
+        protocol.dataReceived(b'test data')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        
+    # Check if transport.loseConnection was called
+    if protocol.transport.loseConnection.called:
+        print("✓ SUCCESS: transport.loseConnection() was called")
+        transport_closed = True
+    else:
+        print("✗ FAILURE: transport.loseConnection() was NOT called")
+        transport_closed = False
+        
+    # Check deferred result - it should have failed
+    if d.called:
+        if d.result and isinstance(d.result, Failure):
+            print("✓ SUCCESS: Deferred failed as expected")
+            deferred_failed = True
+        else:
+            print("✗ FAILURE: Deferred succeeded when it should have failed")
+            deferred_failed = False
+    else:
+        print("? Deferred not yet called")
+        deferred_failed = None
+    
+    return transport_closed, deferred_failed
+
+
+def test_normal_collector():
+    """Test normal collector behavior for comparison"""
+    print("\nTesting normal collector behavior...")
+    
+    # Mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up a mock transport
+        proto.transport = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a normal collector
+    data_received = []
+    def normal_collector(data):
+        print(f"Normal collector received: {data}")
+        data_received.append(data)
+    
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    print("Delivering body data...")
+    protocol.dataReceived(b'hello ')
+    protocol.dataReceived(b'world!')
+    
+    # Simulate connection lost normally
+    print("Simulating connection lost...")
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    if d.called and d.result is None:
+        print("✓ Normal collector worked correctly")
+        normal_success = True
+    else:
+        print("✗ Normal collector failed unexpectedly")
+        normal_success = False
+        
+    # Transport should not be closed in normal case (until connection ends)
+    if not protocol.transport.loseConnection.called:
+        print("✓ Transport not prematurely closed in normal case")
+        transport_ok = True
+    else:
+        print("✗ Transport incorrectly closed in normal case")
+        transport_ok = False
+    
+    return normal_success, transport_ok
+
+
+if __name__ == "__main__":
+    print("Testing treq.collect() transport closing behavior")
+    print("=" * 55)
+    
+    # Test normal case first
+    normal_success, transport_ok = test_normal_collector()
+    
+    # Test exception case
+    transport_closed, deferred_failed = test_collector_exception_closes_transport()
+    
+    print("\n" + "=" * 55)
+    print("SUMMARY:")
+    print(f"Normal collector success: {normal_success}")
+    print(f"Normal transport handling: {transport_ok}")  
+    print(f"Exception closes transport: {transport_closed}")
+    print(f"Deferred properly failed: {deferred_failed}")
+    
+    if transport_closed and deferred_failed:
+        print("✓ ISSUE FIXED: Collector exception properly closes transport")
+    else:
+        print("✗ ISSUE PRESENT: Collector exception does not close transport properly")

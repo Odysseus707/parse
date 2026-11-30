@@ -1,0 +1,122 @@
+#!/usr/bin/env python
+
+"""
+Comprehensive test to verify the fix works correctly and doesn't break anything.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.main import main
+
+def test_message_accuracy():
+    """Test that the message is now accurate."""
+    test_dir = tempfile.mkdtemp(prefix="dvc_fix_test_")
+    print(f"Testing in: {test_dir}")
+    
+    try:
+        # Setup
+        os.chdir(test_dir)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        main(["init", "--no-scm"])
+        
+        # Create directory with many files
+        data_dir = os.path.join(test_dir, "data")
+        sub_dir = os.path.join(data_dir, "subdir")
+        os.makedirs(sub_dir)
+        
+        # Create files in main directory
+        for i in range(50):  # Less than LARGE_DIR_SIZE, won't trigger message
+            with open(os.path.join(data_dir, f"file_{i:02d}.txt"), "w") as f:
+                f.write(f"data {i}")
+                
+        # Create files in subdirectory - more than LARGE_DIR_SIZE to trigger message
+        for i in range(120):  # More than LARGE_DIR_SIZE (100), will trigger message
+            with open(os.path.join(sub_dir, f"image_{i:03d}.jpg"), "w") as f:
+                f.write(f"image data {i}" * 50)
+        
+        print(f"Created {len(os.listdir(data_dir))} files in main dir")
+        print(f"Created {len(os.listdir(sub_dir))} files in sub dir")
+        
+        # Capture output to verify message
+        import subprocess
+        import sys
+        
+        # Run dvc add and capture stderr where the message appears
+        result = subprocess.run([
+            sys.executable, "-m", "dvc", "add", "data"
+        ], capture_output=True, text=True, cwd=test_dir)
+        
+        print("STDOUT:", result.stdout)
+        print("STDERR:", result.stderr)
+        
+        # Check that the new message format is used (without "This is only done once")
+        if "Computing md5 for a large directory" in result.stderr:
+            if "This is only done once" in result.stderr:
+                print("❌ FAIL: Old misleading message still present")
+                return False
+            else:
+                print("✅ PASS: New accurate message format used")
+                return True
+        else:
+            print("⚠️  WARNING: No large directory message found")
+            return True  # Not necessarily a failure
+            
+    finally:
+        os.chdir("/tmp")
+        if os.path.exists(test_dir):
+            shutil.rmtree(test_dir)
+
+def test_functionality_preserved():
+    """Test that core functionality still works."""
+    test_dir = tempfile.mkdtemp(prefix="dvc_func_test_")
+    print(f"Testing functionality in: {test_dir}")
+    
+    try:
+        # Setup
+        os.chdir(test_dir)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        main(["init", "--no-scm"])
+        
+        # Create simple directory
+        data_dir = os.path.join(test_dir, "data")
+        os.makedirs(data_dir)
+        with open(os.path.join(data_dir, "file.txt"), "w") as f:
+            f.write("test data")
+            
+        # Add to DVC
+        ret = main(["add", "data"])
+        if ret != 0:
+            print("❌ FAIL: Failed to add data to DVC")
+            return False
+            
+        # Run status
+        ret = main(["status"])
+        if ret != 0:
+            print("❌ FAIL: Failed to run status")
+            return False
+            
+        print("✅ PASS: Core functionality preserved")
+        return True
+        
+    finally:
+        os.chdir("/tmp")
+        if os.path.exists(test_dir):
+            shutil.rmtree(test_dir)
+
+if __name__ == "__main__":
+    print("=== Testing message accuracy ===")
+    success1 = test_message_accuracy()
+    
+    print("\n=== Testing functionality preservation ===") 
+    success2 = test_functionality_preserved()
+    
+    if success1 and success2:
+        print("\n🎉 All tests passed!")
+    else:
+        print("\n❌ Some tests failed!")
+        exit(1)

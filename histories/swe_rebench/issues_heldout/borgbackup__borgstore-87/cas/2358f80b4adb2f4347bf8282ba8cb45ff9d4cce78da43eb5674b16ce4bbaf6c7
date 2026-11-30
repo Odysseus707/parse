@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the nesting directories issue.
+
+This script demonstrates:
+1. Current behavior with precreate_dirs = True (slow directory creation for SFTP-like scenarios)
+2. Current behavior with precreate_dirs = False (slower individual store operations due to mkdir calls)
+3. Desired behavior: Fast path when directories exist, fallback when they don't
+"""
+
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def simulate_slow_mkdir(func):
+    """Decorator to simulate slow mkdir operations (like SFTP)"""
+    def wrapper(*args, **kwargs):
+        # Simulate network latency for mkdir operations
+        time.sleep(0.1)  # 100ms delay per mkdir call
+        return func(*args, **kwargs)
+    return wrapper
+
+
+def test_current_approach_precreate_true():
+    """Test current approach with precreate_dirs = True (slow upfront)"""
+    print("=== Testing Current Approach: precreate_dirs = True ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store")
+        backend.precreate_dirs = True
+        
+        # Monkey patch mkdir to simulate slow network operations
+        original_mkdir = backend.mkdir
+        backend.mkdir = simulate_slow_mkdir(original_mkdir)
+        
+        store = Store(backend=backend, levels={"data/": [2]})
+        
+        # Measure store creation time (includes directory pre-creation)
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        
+        # Measure store operation time (should be fast since dirs exist)
+        start_time = time.time()
+        with store:
+            store.store("data/testkey", b"test data")
+        store_time = time.time() - start_time
+        
+        print(f"Store creation time: {create_time:.2f}s (includes slow directory pre-creation)")
+        print(f"Store operation time: {store_time:.3f}s (fast since dirs pre-exist)")
+        print()
+
+
+def test_current_approach_precreate_false():
+    """Test current approach with precreate_dirs = False (slower individual operations)"""
+    print("=== Testing Current Approach: precreate_dirs = False ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store")
+        backend.precreate_dirs = False
+        
+        # Monkey patch mkdir to simulate slow network operations
+        original_mkdir = backend.mkdir
+        backend.mkdir = simulate_slow_mkdir(original_mkdir)
+        
+        store = Store(backend=backend, levels={"data/": [2]})
+        
+        # Measure store creation time (fast since no pre-creation)
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        
+        # Measure store operation time (slower due to mkdir calls)
+        start_time = time.time()
+        with store:
+            store.store("data/testkey", b"test data")
+        store_time = time.time() - start_time
+        
+        print(f"Store creation time: {create_time:.3f}s (fast since no pre-creation)")
+        print(f"Store operation time: {store_time:.2f}s (slower due to mkdir calls)")
+        print()
+
+
+def test_desired_approach():
+    """Test desired approach: try-first-fallback strategy"""
+    print("=== Testing Desired Approach: Try-First-Fallback Strategy ===")
+    print("(This would be implemented in the fix)")
+    print("Fast path when directories exist, fallback when they don't")
+    print("Both creation and store operations are reasonably fast")
+    print()
+
+
+if __name__ == "__main__":
+    test_current_approach_precreate_true()
+    test_current_approach_precreate_false()
+    test_desired_approach()

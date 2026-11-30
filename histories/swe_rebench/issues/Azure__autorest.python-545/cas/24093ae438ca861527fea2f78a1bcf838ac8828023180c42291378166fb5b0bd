@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+
+"""
+Test to demonstrate the improvement in parameter sorting logic.
+This test shows a case where the old logic might fail but the new logic succeeds.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def simulate_old_logic(parameters):
+    """Simulate the old parameter sorting logic for comparison."""
+    signature_parameters_required = []
+    signature_parameters_optional = []
+    
+    for parameter in parameters:
+        if parameter.in_method_signature:
+            if parameter.required:
+                signature_parameters_required.append(parameter)
+            else:
+                signature_parameters_optional.append(parameter)
+
+    return signature_parameters_required + signature_parameters_optional
+
+
+def test_new_vs_old_logic():
+    """Compare new logic vs old logic."""
+    
+    print("=== COMPARING NEW VS OLD LOGIC ===")
+    
+    # Create parameters that would expose differences between old and new logic
+    # In practice, with current Parameter implementation, the difference might be subtle
+    # But let's test the theoretical improvement
+    
+    param1 = get_parameter("required_no_default", required=True)  # client_default_value=None
+    param2 = get_parameter("required_with_default", required=True, default_value="test")  # client_default_value="test"
+    param3 = get_parameter("optional_no_default", required=False)  # client_default_value=None but gets None default
+    
+    params = [param2, param1, param3]  # Mix up the order
+    
+    print("Parameters:")
+    for i, param in enumerate(params, 1):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        old_category = "REQUIRED" if param.required else "OPTIONAL"
+        print(f"  {i}. {param.serialized_name}:")
+        print(f"      required: {param.required}")
+        print(f"      client_default_value: {param.client_default_value}")
+        print(f"      actual default in signature: {default_val}")
+        print(f"      has default: {has_default}")
+        print(f"      old logic category: {old_category}")
+    
+    # Old logic result
+    old_result = simulate_old_logic(params)
+    old_order = [p.serialized_name for p in old_result]
+    print(f"\nOld logic result: {old_order}")
+    
+    # New logic result  
+    param_list = ParameterList(params)
+    new_result = param_list.method
+    new_order = [p.serialized_name for p in new_result]
+    print(f"New logic result: {new_order}")
+    
+    # Check signatures for both
+    old_signatures = [p.sync_method_signature for p in old_result]
+    new_signatures = param_list.sync_method_signature
+    
+    print(f"\nOld logic signatures:")
+    for sig in old_signatures:
+        print(f"  {sig}")
+        
+    print(f"\nNew logic signatures:")
+    for sig in new_signatures:
+        print(f"  {sig}")
+    
+    # Validate Python syntax for both
+    def validate_syntax(signatures, logic_name):
+        seen_default = False
+        valid = True
+        print(f"\nValidating {logic_name} syntax:")
+        for i, sig in enumerate(signatures):
+            # Simplistic check - if sig contains '=', it has default
+            has_default = '=' in sig and not sig.strip().endswith(',')
+            print(f"  Param {i+1}: has_default={has_default}")
+            
+            if seen_default and not has_default:
+                print(f"    ❌ INVALID: No default after seeing defaults!")
+                valid = False
+            
+            if has_default:
+                seen_default = True
+                
+        if valid:
+            print(f"  ✅ {logic_name} produces valid Python")
+        return valid
+    
+    old_valid = validate_syntax(old_signatures, "Old logic")
+    new_valid = validate_syntax(new_signatures, "New logic")
+    
+    print(f"\nComparison:")
+    print(f"  Old logic valid: {old_valid}")
+    print(f"  New logic valid: {new_valid}")
+    print(f"  Orders identical: {old_order == new_order}")
+    
+    return new_valid
+
+
+def test_edge_case_that_might_reveal_difference():
+    """Test a constructed edge case that might show the benefit of the new approach."""
+    
+    print("\n\n=== TESTING EDGE CASE FOR LOGIC DIFFERENCE ===")
+    
+    # Theoretically, the new logic is more robust because it checks the actual
+    # default value that will appear in the signature, rather than just client_default_value.
+    # 
+    # While with current Parameter implementation this might not make a practical difference,
+    # it's conceptually more correct and future-proof.
+    
+    # Let's construct a scenario where this matters:
+    # What if we could have a parameter where:
+    # - client_default_value is None, BUT
+    # - _default_value() still returns something (due to schema default or other logic)
+    # 
+    # With old logic: goes to REQUIRED list (because required=True and client_default_value=None)  
+    # With new logic: goes to DEFAULT list (because it actually has a default)
+    #
+    # However, with current Parameter implementation, this scenario might not occur.
+    # But the new logic is still more semantically correct.
+    
+    print("The new logic is more semantically correct because:")
+    print("  - It sorts based on actual signature behavior, not internal field values")
+    print("  - It's more robust against changes in Parameter._default_value() logic")
+    print("  - It prevents potential future bugs if _default_value logic changes")
+
+
+if __name__ == "__main__":
+    success = test_new_vs_old_logic()
+    test_edge_case_that_might_reveal_difference()
+    
+    if success:
+        print(f"\n✅ New logic works correctly!")
+        sys.exit(0)
+    else:
+        print(f"\n❌ New logic has issues!")
+        sys.exit(1)

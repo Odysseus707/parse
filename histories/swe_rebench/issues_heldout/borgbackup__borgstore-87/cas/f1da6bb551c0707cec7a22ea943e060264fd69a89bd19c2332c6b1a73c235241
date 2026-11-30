@@ -1,0 +1,49 @@
+edit r1/src/borgstore/backends/sftp.py
+-     def store(self, name, value):
+        if not self.opened:
+            raise BackendMustBeOpen()
+        validate_name(name)
+        tmp_dir = Path(name).parent
+        if not self.precreate_dirs:
+            # note: tmp_dir already exists, if it was pre-created by Store.create_levels.
+            self._mkdir(str(tmp_dir), parents=True, exist_ok=True)
+        # write to a differently named temp file in same directory first,
+        # so the store never sees partially written data.
+        tmp_name = str(tmp_dir / ("".join(random.choices("abcdefghijklmnopqrstuvwxyz", k=8)) + TMP_SUFFIX))
+        with self.client.open(tmp_name, mode="w") as f:
+            f.set_pipelined(True)  # speeds up the following write() significantly!
+            f.write(value)
+        # rename it to the final name:
+        try:
+            self.client.posix_rename(tmp_name, name)
+        except OSError:
+            self.client.unlink(tmp_name)
+            raise
++     def store(self, name, value):
+        if not self.opened:
+            raise BackendMustBeOpen()
+        validate_name(name)
+        tmp_dir = Path(name).parent
+        tmp_name = str(tmp_dir / ("".join(random.choices("abcdefghijklmnopqrstuvwxyz", k=8)) + TMP_SUFFIX))
+        # write to a differently named temp file in same directory first,
+        # so the store never sees partially written data.
+        try:
+            with self.client.open(tmp_name, mode="w") as f:
+                f.set_pipelined(True)  # speeds up the following write() significantly!
+                f.write(value)
+            # rename it to the final name:
+            self.client.posix_rename(tmp_name, name)
+        except FileNotFoundError:
+            # Parent directory is missing, create it and retry
+            self._mkdir(str(tmp_dir), parents=True, exist_ok=True)
+            with self.client.open(tmp_name, mode="w") as f:
+                f.set_pipelined(True)  # speeds up the following write() significantly!
+                f.write(value)
+            self.client.posix_rename(tmp_name, name)
+        except OSError:
+            # Clean up temp file on other errors
+            try:
+                self.client.unlink(tmp_name)
+            except:
+                pass
+            raise

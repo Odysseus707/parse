@@ -1,0 +1,161 @@
+edit r4/reproduce_issue.py
+- #!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with unnamed Mounts stripping path args from url_path_for calls.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.responses import PlainTextResponse
+from starlette.staticfiles import StaticFiles
+import tempfile
+import os
+
+
+def dummy_endpoint(request):
+    return PlainTextResponse("dummy")
+
+
+def test_unnamed_mount_issue():
+    """Reproduce the issue described in the GitHub issue."""
+    
+    # Create a temporary directory structure for static files
+    temp_dir = tempfile.mkdtemp()
+    static_dir = os.path.join(temp_dir, "static")
+    os.makedirs(static_dir)
+    
+    css_dir = os.path.join(static_dir, "css")
+    os.makedirs(css_dir)
+    
+    bootstrap_file = os.path.join(css_dir, "bootstrap.min.css")
+    with open(bootstrap_file, "w") as f:
+        f.write("/* dummy css */")
+    
+    try:
+        # Create the app structure as described in the issue
+        app = Starlette(routes=[
+            Mount('/stuff', app=Router(routes=[
+                Mount('/static', app=StaticFiles(directory=static_dir), name='static'),
+            ])),
+        ])
+        
+        print("Testing url_path_for with unnamed outer mount...")
+        print(f"Routes structure:")
+        print(f"  app.routes[0] (Mount): path='{app.routes[0].path}', name='{app.routes[0].name}'")
+        print(f"  app.routes[0].routes[0] (Mount): path='{app.routes[0].routes[0].path}', name='{app.routes[0].routes[0].name}'")
+        
+        # This should work but currently fails
+        try:
+            result = app.url_path_for('static', path='css/bootstrap.min.css')
+            print(f"SUCCESS: app.url_path_for('static', path='css/bootstrap.min.css') = {result}")
+        except Exception as e:
+            print(f"FAILED: app.url_path_for('static', path='css/bootstrap.min.css') raised {type(e).__name__}: {e}")
+            
+        # This works as expected (calling directly on the child router)
+        try:
+            result = app.routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+            print(f"SUCCESS: Direct call = {result}")
+        except Exception as e:
+            print(f"FAILED: Direct call raised {type(e).__name__}: {e}")
+            
+        # Test with a named outer mount (should work)
+        print("\n--- Testing with named outer mount ---")
+        app_named = Starlette(routes=[
+            Mount('/stuff', app=Router(routes=[
+                Mount('/static', app=StaticFiles(directory=static_dir), name='static'),
+            ]), name='stuff'),
+        ])
+        
+        try:
+            result = app_named.url_path_for('stuff:static', path='css/bootstrap.min.css')
+            print(f"SUCCESS: Named mount with namespaced route = {result}")
+        except Exception as e:
+            print(f"FAILED: Named mount with namespaced route raised {type(e).__name__}: {e}")
+            
+    finally:
+        # Clean up
+        import shutil
+        shutil.rmtree(temp_dir)
++ #!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with unnamed Mounts stripping path args from url_path_for calls.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.responses import PlainTextResponse
+
+
+def dummy_endpoint(request):
+    return PlainTextResponse("dummy")
+
+
+def test_unnamed_mount_issue():
+    """Reproduce the issue described in the GitHub issue."""
+    
+    # Create a simpler test case using a regular app instead of StaticFiles
+    # We'll simulate the same structure
+    
+    # Inner mount with a name that accepts path parameters
+    inner_app = Router([
+        Route("/{path:path}", dummy_endpoint, name="catch_all")  # This simulates StaticFiles behavior
+    ])
+    
+    # Create the app structure as described in the issue
+    app = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=inner_app, name='static'),
+        ])),
+    ])
+    
+    print("Testing url_path_for with unnamed outer mount...")
+    print(f"Routes structure:")
+    print(f"  app.routes[0] (Mount): path='{app.routes[0].path}', name='{app.routes[0].name}'")
+    if hasattr(app.routes[0], 'routes') and app.routes[0].routes:
+        print(f"  app.routes[0].routes[0] (Mount): path='{app.routes[0].routes[0].path}', name='{app.routes[0].routes[0].name}'")
+    
+    # This should work but currently fails
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: app.url_path_for('static', path='css/bootstrap.min.css') = {result}")
+    except Exception as e:
+        print(f"FAILED: app.url_path_for('static', path='css/bootstrap.min.css') raised {type(e).__name__}: {e}")
+        
+    # This works as expected (calling directly on the child router)
+    try:
+        result = app.routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: Direct call = {result}")
+    except Exception as e:
+        print(f"FAILED: Direct call raised {type(e).__name__}: {e}")
+        
+    # Test with a named outer mount (should work)
+    print("\n--- Testing with named outer mount ---")
+    app_named = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=inner_app, name='static'),
+        ]), name='stuff'),
+    ])
+    
+    try:
+        result = app_named.url_path_for('stuff:static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: Named mount with namespaced route = {result}")
+    except Exception as e:
+        print(f"FAILED: Named mount with namespaced route raised {type(e).__name__}: {e}")
+        
+
+def test_existing_behavior():
+    """Test existing behavior that should continue to work."""
+    print("\n--- Testing existing behavior ---")
+    
+    # Test case from existing tests
+    ok = PlainTextResponse("OK")
+    mounted = Router([Mount("/users", ok, name="users")])
+    
+    try:
+        result = mounted.url_path_for("users", path="/a")
+        print(f"SUCCESS: Existing test case = {result}")
+        assert str(result) == "/users/a"
+    except Exception as e:
+        print(f"FAILED: Existing test case raised {type(e).__name__}: {e}")

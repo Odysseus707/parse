@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Simulate the SFTP latency issue with current approach
+"""
+
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from src.borgstore.store import Store
+from src.borgstore.backends.posixfs import PosixFS
+
+
+class MockSlowPosixFS(PosixFS):
+    """Mock backend that simulates SFTP latency"""
+    
+    def __init__(self, path, *, do_fsync=False):
+        super().__init__(path, do_fsync=do_fsync)
+        self.mkdir_call_count = 0
+        self.total_mkdir_time = 0.0
+    
+    def mkdir(self, name):
+        """Override mkdir to simulate SFTP latency"""
+        self.mkdir_call_count += 1
+        start = time.time()
+        time.sleep(0.01)  # Simulate 10ms network latency per mkdir
+        super().mkdir(name)
+        elapsed = time.time() - start
+        self.total_mkdir_time += elapsed
+
+
+def simulate_current_approach():
+    """Simulate current approach with precreate_dirs=True vs False"""
+    
+    print("=== Simulating Current Approaches ===")
+    
+    # Test 1: With precreate_dirs=True (current optimization)
+    print("\n1. Current approach: precreate_dirs=True")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = MockSlowPosixFS(Path(tmpdir) / "store1")
+        backend.precreate_dirs = True  # Pre-create directories
+        
+        store = Store(backend=backend, levels={"data": [0, 1, 2]})
+        
+        start_time = time.time()
+        print("Creating store (this will pre-create directories)...")
+        store.create()  # This calls create_levels which calls many mkdir operations
+        create_time = time.time() - start_time
+        
+        print(f"   Store creation time: {create_time:.3f}s")
+        print(f"   mkdir calls during creation: {backend.mkdir_call_count}")
+        print(f"   Total mkdir time: {backend.total_mkdir_time:.3f}s")
+        
+        # Reset counters for store operations
+        backend.mkdir_call_count = 0
+        backend.total_mkdir_time = 0.0
+        
+        with store:
+            print("Storing data (minimal mkdir calls)...")
+            start_time = time.time()
+            for i in range(10):
+                key = f"data/{i:016x}"
+                store.store(key, f"test data {i}".encode())
+            store_time = time.time() - start_time
+            
+            print(f"   Store operations time: {store_time:.3f}s")
+            print(f"   mkdir calls during store: {backend.mkdir_call_count}")
+            print(f"   Total mkdir time during store: {backend.total_mkdir_time:.3f}s")
+    
+    # Test 2: With precreate_dirs=False (current fallback)
+    print("\n2. Current approach: precreate_dirs=False")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = MockSlowPosixFS(Path(tmpdir) / "store2")
+        backend.precreate_dirs = False  # Don't pre-create directories
+        
+        store = Store(backend=backend, levels={"data": [0, 1, 2]})
+        
+        start_time = time.time()
+        print("Creating store (fast, no pre-creation)...")
+        store.create()
+        create_time = time.time() - start_time
+        
+        print(f"   Store creation time: {create_time:.3f}s")
+        print(f"   mkdir calls during creation: {backend.mkdir_call_count}")
+        print(f"   Total mkdir time: {backend.total_mkdir_time:.3f}s")
+        
+        # Reset counters for store operations
+        backend.mkdir_call_count = 0
+        backend.total_mkdir_time = 0.0
+        
+        with store:
+            print("Storing data (each store calls mkdir)...")
+            start_time = time.time()
+            for i in range(10):
+                key = f"data/{i:016x}"
+                store.store(key, f"test data {i}".encode())
+            store_time = time.time() - start_time
+            
+            print(f"   Store operations time: {store_time:.3f}s")
+            print(f"   mkdir calls during store: {backend.mkdir_call_count}")
+            print(f"   Total mkdir time during store: {backend.total_mkdir_time:.3f}s")
+
+
+def demonstrate_proposed_solution():
+    """Demonstrate what the proposed solution would look like"""
+    print("\n=== Proposed Solution ===")
+    print("Try direct write first, fallback to mkdir+write if directory missing")
+    print("")
+    print("Benefits:")
+    print("- Fast store creation (no pre-creation)")
+    print("- Fast subsequent writes (directories already exist)")  
+    print("- Fewer mkdir calls overall")
+    print("- More fault tolerant")
+
+
+if __name__ == "__main__":
+    simulate_current_approach()
+    demonstrate_proposed_solution()

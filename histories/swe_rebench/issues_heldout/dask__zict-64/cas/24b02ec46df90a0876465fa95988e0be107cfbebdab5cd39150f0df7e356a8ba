@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""
+More sophisticated test to demonstrate memory usage patterns.
+"""
+
+import os
+import shutil
+import pickle
+import tempfile
+import tracemalloc
+from zict import Func, File
+
+
+def test_memory_usage_with_tracemalloc():
+    """Test memory usage to demonstrate the flare issue."""
+    
+    # Start tracing memory allocations
+    tracemalloc.start()
+    
+    # Create a temporary directory for the file backend
+    temp_dir = tempfile.mkdtemp(prefix="zict_memory_test_")
+    
+    try:
+        print(f"Using temporary directory: {temp_dir}")
+        
+        # Create a Func with pickle.dumps/load and File backend
+        file_backend = File(temp_dir)
+        func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+        
+        # Create moderately large test data 
+        large_data = {f"key_{i}": f"value_{i}" * 10000 for i in range(100)}
+        
+        print(f"Created test data with {len(large_data)} items")
+        
+        # Take snapshot before update
+        snapshot1 = tracemalloc.take_snapshot()
+        top_stats1 = snapshot1.statistics('lineno')
+        print(f"Memory usage before update: {sum(stat.size for stat in top_stats1)} bytes")
+        
+        print("Calling func_dict.update(large_data)...")
+        
+        # This should cause memory flare
+        func_dict.update(large_data)
+        
+        # Take snapshot after update
+        snapshot2 = tracemalloc.take_snapshot()
+        top_stats2 = snapshot2.statistics('lineno')
+        print(f"Memory usage after update: {sum(stat.size for stat in top_stats2)} bytes")
+        
+        print("Update completed successfully")
+        print(f"Number of items in storage: {len(func_dict)}")
+        
+        # Verify a few items
+        assert func_dict["key_0"] == "value_0" * 10000
+        assert func_dict["key_99"] == "value_99" * 10000
+        
+        print("Verification successful!")
+        
+    finally:
+        # Clean up
+        tracemalloc.stop()
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def test_individual_vs_batch():
+    """Compare individual assignment vs batch update."""
+    
+    print("\n=== Comparing Individual Assignment vs Batch Update ===")
+    
+    temp_dir1 = tempfile.mkdtemp(prefix="zict_individual_")
+    temp_dir2 = tempfile.mkdtemp(prefix="zict_batch_")
+    
+    try:
+        # Test individual assignments
+        tracemalloc.start()
+        file_backend1 = File(temp_dir1)
+        func_dict1 = Func(pickle.dumps, pickle.loads, file_backend1)
+        
+        large_data = {f"key_{i}": f"value_{i}" * 10000 for i in range(50)}
+        
+        snapshot_before = tracemalloc.take_snapshot()
+        
+        print("Testing individual assignments...")
+        for k, v in large_data.items():
+            func_dict1[k] = v
+            
+        snapshot_after_individual = tracemalloc.take_snapshot()
+        individual_size = sum(stat.size for stat in snapshot_after_individual.statistics('lineno'))
+        before_size = sum(stat.size for stat in snapshot_before.statistics('lineno'))
+        print(f"Individual assignment memory increase: {individual_size - before_size} bytes")
+        
+        tracemalloc.stop()
+        tracemalloc.start()
+        
+        # Test batch update
+        file_backend2 = File(temp_dir2)
+        func_dict2 = Func(pickle.dumps, pickle.loads, file_backend2)
+        
+        snapshot_before_batch = tracemalloc.take_snapshot()
+        
+        print("Testing batch update...")
+        func_dict2.update(large_data)
+        
+        snapshot_after_batch = tracemalloc.take_snapshot()
+        batch_size = sum(stat.size for stat in snapshot_after_batch.statistics('lineno'))
+        before_batch_size = sum(stat.size for stat in snapshot_before_batch.statistics('lineno'))
+        print(f"Batch update memory increase: {batch_size - before_batch_size} bytes")
+        
+        tracemalloc.stop()
+        
+    finally:
+        if os.path.exists(temp_dir1):
+            shutil.rmtree(temp_dir1)
+        if os.path.exists(temp_dir2):
+            shutil.rmtree(temp_dir2)
+
+
+if __name__ == "__main__":
+    test_memory_usage_with_tracemalloc()
+    test_individual_vs_batch()
+    print("\nMemory tests completed!")

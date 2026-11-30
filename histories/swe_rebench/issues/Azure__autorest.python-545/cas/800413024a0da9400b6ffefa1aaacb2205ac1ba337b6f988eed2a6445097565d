@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+
+"""
+Test for the fix of falsy default values in parameter ordering.
+This test ensures that parameters with falsy default values (like '', 0, False) 
+are correctly ordered in method signatures to maintain valid Python syntax.
+"""
+
+import pytest
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_falsy_default_values_ordering():
+    """Test that falsy default values are properly ordered in method signatures."""
+    
+    # Create parameters with various falsy default values
+    req_no_default = get_parameter("req_no_default", required=True)  # None default
+    req_empty_string = get_parameter("req_empty_string", required=True, default_value="")  # falsy default
+    req_zero = get_parameter("req_zero", required=True, default_value=0)  # falsy default
+    req_false = get_parameter("req_false", required=True, default_value=False)  # falsy default
+    optional_param = get_parameter("optional_param", required=False)  # optional parameter
+    
+    # Mix them up in various orders to test robustness
+    parameter_list = [req_zero, req_no_default, req_empty_string, optional_param, req_false]
+    
+    result = ParameterList(parameter_list).method
+    
+    # Expected order should be:
+    # 1. Required parameters without defaults (client_default_value is None)
+    # 2. Required parameters with defaults (including falsy values)
+    # 3. Optional parameters
+    expected_order = [
+        "req_no_default",      # required, no default (None)
+        "req_empty_string",    # required, falsy default ("")
+        "req_zero",           # required, falsy default (0)
+        "req_false",          # required, falsy default (False)
+        "optional_param"      # optional (required=False)
+    ]
+    
+    actual_order = [p.serialized_name for p in result]
+    assert actual_order == expected_order, f"Expected {expected_order}, got {actual_order}"
+    
+    # Verify that the generated signature would be valid Python
+    # Check that no parameter without default comes after one with default
+    has_seen_default = False
+    for param in result:
+        has_default = (param.client_default_value is not None or not param.required)
+        
+        if has_default:
+            has_seen_default = True
+        elif has_seen_default:
+            pytest.fail(f"Invalid parameter ordering: {param.serialized_name} (no default) comes after parameters with defaults")
+
+
+def test_generated_signature_validity():
+    """Test that the generated method signature is syntactically valid."""
+    
+    # Create the problematic case from the issue
+    req_with_empty = get_parameter("filter", required=True, default_value="")
+    req_without_default = get_parameter("expand", required=True)
+    optional_param = get_parameter("top", required=False)
+    
+    parameter_list = [req_with_empty, req_without_default, optional_param]
+    result = ParameterList(parameter_list).method
+    
+    # Build the signature parts
+    signature_parts = []
+    for param in result:
+        if param.client_default_value is not None or not param.required:
+            # Has default value or is optional
+            if param.client_default_value is not None:
+                if isinstance(param.client_default_value, str):
+                    default_repr = repr(param.client_default_value)
+                else:
+                    default_repr = str(param.client_default_value)
+            else:
+                default_repr = "None"
+            signature_parts.append(f"{param.serialized_name}={default_repr}")
+        else:
+            # No default value, required
+            signature_parts.append(param.serialized_name)
+    
+    signature = f"def method({', '.join(signature_parts)}):"
+    
+    # This should be valid Python - let's try to compile it
+    try:
+        compile(signature, '<test>', 'exec')
+    except SyntaxError as e:
+        pytest.fail(f"Generated invalid Python syntax: {signature}\nError: {e}")
+
+
+if __name__ == "__main__":
+    test_falsy_default_values_ordering()
+    test_generated_signature_validity()
+    print("All tests passed!")

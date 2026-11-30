@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Try to reproduce the exact issue by forcing mixed column types."""
+
+import lightkurve as lk
+import numpy as np
+from lightkurve.collections import LightCurveCollection
+from astropy.table import Column
+from astropy.units import Quantity
+import traceback
+
+print("Attempting to reproduce the exact issue...")
+
+# Strategy: create light curves where some columns are Quantity and some are Column
+# This should happen naturally when we have columns with and without units
+
+# Create light curve 1: has units on flux, no units on other columns
+lc1 = lk.LightCurve(
+    time=np.arange(5), 
+    flux=Quantity(np.ones(5), unit='electron/s'),  # This stays Quantity
+    centroid_col=np.ones(5)  # This becomes Column (has .value already)
+)
+print("LC1 column types:")
+for colname in lc1.colnames:
+    col = lc1[colname]
+    print(f"  {colname}: {type(col).__name__}")
+
+# Create light curve 2: manually manipulate to create the exact conflict
+lc2 = lk.LightCurve(
+    time=np.arange(5, 10),
+    flux=Quantity(np.ones(5)*2, unit='electron/s'),  # This stays Quantity
+    centroid_col=np.ones(5)*2  # This becomes Column (has .value already)
+)
+print("\nLC2 column types:")
+for colname in lc2.colnames:
+    col = lc2[colname]
+    print(f"  {colname}: {type(col).__name__}")
+
+# The issue might be more subtle. Let me check if there are columns that 
+# somehow end up as QColumn vs regular Column
+
+# Let's try to create a scenario where we have actual QColumn objects
+# by bypassing the normal creation process
+
+from lightkurve.lightcurve import QColumn
+
+# Manually create a QColumn and inject it
+print("\n=== Forcing QColumn injection ===")
+
+# Remove and re-add centroid_col to lc1 to make it QColumn
+if 'centroid_col' in lc1.colnames:
+    # Get the data
+    data = lc1['centroid_col'].data if hasattr(lc1['centroid_col'], 'data') else np.array(lc1['centroid_col'])
+    lc1.remove_column('centroid_col')
+    # Create a QColumn manually - one that won't have .value initially
+    qcol = QColumn(data=data, name='centroid_col')
+    lc1.add_column(qcol)
+
+print("LC1 after QColumn injection:")
+for colname in lc1.colnames:
+    col = lc1[colname]
+    print(f"  {colname}: {type(col).__name__}")
+
+print("\nLC2 normal column:")
+for colname in lc2.colnames:
+    col = lc2[colname]
+    print(f"  {colname}: {type(col).__name__}")
+
+# Now try to stitch - this should fail
+print("\n=== Attempting stitch ===")
+try:
+    lcc = LightCurveCollection([lc1, lc2])
+    stitched = lcc.stitch()
+    print("Stitch successful!")
+except Exception as e:
+    print(f"Stitch failed: {type(e).__name__}: {e}")
+    if "unmergeable object classes" in str(e):
+        print("*** SUCCESSFULLY REPRODUCED THE ISSUE! ***")
+        # Extract the class names
+        import re
+        match = re.search(r"unmergeable object classes (\[.*?\])", str(e))
+        if match:
+            classes = match.group(1)
+            print(f"Conflicting classes: {classes}")
+    traceback.print_exc()
+
+print("\nDone.")

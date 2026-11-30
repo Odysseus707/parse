@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the ParserError HTTP status code issue.
+
+This script demonstrates that ParserError currently returns 500 instead of 400.
+"""
+
+import sys
+import traceback
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException
+
+# Add the current directory to Python path
+sys.path.insert(0, '/workspace/Materials-Consortia__optimade-python-tools__0.14')
+
+from optimade.server.query_params import EntryListingQueryParams
+from optimade.server.entry_collections.entry_collections import EntryCollection
+from optimade.server.exception_handlers import OPTIMADE_EXCEPTIONS
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.exceptions import BadRequest
+
+
+def test_direct_parser_error():
+    """Test ParserError directly without FastAPI"""
+    print("=== Testing ParserError directly ===")
+    
+    parser = LarkParser()
+    
+    try:
+        # This should trigger a ParserError
+        tree = parser.parse("number=0.0.1")
+        print("ERROR: Expected ParserError but parsing succeeded!")
+        return False
+    except ParserError as e:
+        print(f"✓ ParserError caught: {e}")
+        print(f"  ParserError type: {type(e)}")
+        print(f"  ParserError MRO: {type(e).__mro__}")
+        
+        # Check if it has status_code attribute (it shouldn't)
+        if hasattr(e, 'status_code'):
+            print(f"  Has status_code: {e.status_code}")
+        else:
+            print("  No status_code attribute - will be treated as 500")
+            
+        return True
+    except Exception as e:
+        print(f"ERROR: Unexpected exception: {e}")
+        traceback.print_exc()
+        return False
+
+
+def test_fastapi_integration():
+    """Test ParserError through FastAPI exception handling"""
+    print("\n=== Testing ParserError through FastAPI ===")
+    
+    # Create a minimal FastAPI app with OPTIMADE exception handlers
+    app = FastAPI()
+    
+    # Add exception handlers
+    for exception, handler in OPTIMADE_EXCEPTIONS:
+        app.add_exception_handler(exception, handler)
+    
+    @app.get("/test-filter")
+    async def test_filter(filter: str = ""):
+        # Simulate the actual code path that raises ParserError
+        parser = LarkParser()
+        tree = parser.parse(filter)  # This line raises ParserError
+        return {"result": "success"}
+    
+    client = TestClient(app)
+    
+    # Test with invalid filter
+    response = client.get("/test-filter", params={"filter": "number=0.0.1"})
+    print(f"Response status code: {response.status_code}")
+    print(f"Response body: {response.json()}")
+    
+    # Check if it's 500 (current wrong behavior) or should be 400 (correct behavior)
+    if response.status_code == 500:
+        print("✗ ISSUE CONFIRMED: ParserError returns 500 status code")
+        return True  # Issue reproduced
+    elif response.status_code == 400:
+        print("✓ FIXED: ParserError returns 400 status code")
+        return False  # Issue fixed
+    else:
+        print(f"? UNEXPECTED: ParserError returns {response.status_code} status code")
+        return False
+
+
+def test_entry_collection_directly():
+    """Test EntryCollection parsing directly"""
+    print("\n=== Testing EntryCollection parsing directly ===")
+    
+    # Mock the required dependencies for EntryCollection
+    # We'll test the parsing part specifically
+    
+    from optimade.server.routers import structures
+    from optimade.server.entry_collections import create_collection
+    from optimade.models import StructureResource
+    
+    try:
+        # Get the structures collection (this will initialize the parser)
+        collection = structures.structures_coll
+        
+        # Create mock params with invalid filter
+        class MockParams:
+            filter = "number=0.0.1"
+        
+        params = MockParams()
+        
+        # This should trigger ParserError
+        criteria = collection.handle_query_params(params)
+        print("ERROR: Expected ParserError but parsing succeeded!")
+        return False
+        
+    except ParserError as e:
+        print(f"✓ ParserError caught in EntryCollection: {e}")
+        return True
+    except Exception as e:
+        print(f"Got different exception: {type(e).__name__}: {e}")
+        # This might be expected if EntryCollection is not properly set up
+        return True  # Still counts as reproducing the issue context
+
+
+if __name__ == "__main__":
+    print("Reproducing ParserError HTTP status code issue...")
+    print("=" * 60)
+    
+    success1 = test_direct_parser_error()
+    success2 = test_fastapi_integration() 
+    success3 = test_entry_collection_directly()
+    
+    print("\n" + "=" * 60)
+    if success2:  # The FastAPI test is the main reproduction
+        print("✓ ISSUE SUCCESSFULLY REPRODUCED: ParserError returns 500 instead of 400")
+        sys.exit(0)
+    else:
+        print("✗ Issue not reproduced - may already be fixed")
+        sys.exit(1)

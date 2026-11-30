@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with treq.collect() not closing transport
+when collector function throws an exception.
+"""
+
+from twisted.internet import defer
+from twisted.internet.task import Clock
+from twisted.test.proto_helpers import StringTransport
+from twisted.web.client import Response
+from twisted.web.http_headers import Headers
+from twisted.trial.unittest import TestCase
+
+import treq
+from treq.content import collect, _BodyCollector
+
+
+class MockResponse(Response):
+    """Mock response for testing."""
+    
+    def __init__(self, body_chunks=None):
+        super().__init__(
+            version=b'HTTP/1.1',
+            code=200,
+            phrase=b'OK',
+            headers=Headers({b'content-type': [b'text/plain']}),
+            body=None  # We'll deliver body manually
+        )
+        self.body_chunks = body_chunks or []
+        self.transport = StringTransport()
+        
+    def deliverBody(self, protocol):
+        """Deliver body chunks to the protocol."""
+        protocol.makeConnection(self.transport)
+        for chunk in self.body_chunks:
+            protocol.dataReceived(chunk)
+        protocol.connectionLost(None)
+
+
+def failing_collector(data):
+    """A collector that always fails."""
+    raise ValueError("Intentional failure in collector")
+
+
+def test_collect_with_failing_collector():
+    """Test that demonstrates the issue."""
+    print("Testing collect() with failing collector...")
+    
+    # Create a response with some body data
+    response = MockResponse([b'chunk1', b'chunk2', b'chunk3'])
+    
+    # Try to collect with a failing collector
+    try:
+        d = collect(response, failing_collector)
+        # This should fail, but let's see what happens
+        print("Deferred result:", d)
+    except Exception as e:
+        print(f"Exception caught: {e}")
+        print(f"Transport disconnected: {response.transport.disconnecting}")
+        return response.transport.disconnecting
+    
+    return False
+
+
+def test_collect_with_working_collector():
+    """Test that shows normal behavior."""
+    print("\nTesting collect() with working collector...")
+    
+    data_received = []
+    
+    def working_collector(data):
+        data_received.append(data)
+    
+    response = MockResponse([b'chunk1', b'chunk2'])
+    d = collect(response, working_collector)
+    
+    print(f"Data collected: {data_received}")
+    print(f"Transport disconnected: {response.transport.disconnecting}")
+    
+    return True
+
+
+if __name__ == "__main__":
+    print("=== Reproducing treq.collect() transport closing issue ===")
+    
+    # Test normal case
+    test_collect_with_working_collector()
+    
+    # Test failing case  
+    transport_closed = test_collect_with_failing_collector()
+    
+    print(f"\nTransport closed on exception: {transport_closed}")
+    print("Expected: True (transport should be closed)")
+    print("Actual behavior shows the bug if it's False")

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the remap_palette fix covering various edge cases.
+"""
+
+from PIL import Image
+
+def test_rgba_full_alpha_range():
+    """Test RGBA palette with various alpha values."""
+    print("=== Testing RGBA with various alpha values ===")
+    
+    img = Image.new("P", (4, 1))
+    img.putdata([0, 1, 2, 3])
+    
+    # RGBA palette with different alpha values:
+    # [Red, fully transparent], [Green, semi-transparent], [Blue, semi-opaque], [White, opaque]
+    rgba_palette = [
+        255, 0, 0, 0,      # Red, alpha=0 (fully transparent)
+        0, 255, 0, 128,    # Green, alpha=128 (semi-transparent)  
+        0, 0, 255, 192,    # Blue, alpha=192 (semi-opaque)
+        255, 255, 255, 255 # White, alpha=255 (fully opaque)
+    ]
+    img.putpalette(rgba_palette, "RGBA")
+    
+    # Remap: reverse the order [3,2,1,0]
+    remapped = img.remap_palette([3, 2, 1, 0])
+    
+    expected = [
+        255, 255, 255, 255,  # White, alpha=255 (was index 3)
+        0, 0, 255, 192,      # Blue, alpha=192 (was index 2)  
+        0, 255, 0, 128,      # Green, alpha=128 (was index 1)
+        255, 0, 0, 0         # Red, alpha=0 (was index 0)
+    ]
+    
+    actual = list(remapped.palette.palette)
+    print(f"Expected: {expected}")
+    print(f"Actual:   {actual}")
+    
+    assert actual == expected, f"Expected {expected}, got {actual}"
+    assert remapped.palette.mode == "RGBA"
+    print("✓ PASS: RGBA with various alpha values")
+
+
+def test_rgba_partial_usage():
+    """Test RGBA palette where not all entries are used."""
+    print("\n=== Testing RGBA with partially used palette ===")
+    
+    img = Image.new("P", (2, 1))
+    img.putdata([1, 3])  # Only use indices 1 and 3
+    
+    # 4-color RGBA palette
+    rgba_palette = [
+        100, 100, 100, 255,  # Index 0: Gray (unused)
+        255, 0, 0, 0,        # Index 1: Red, transparent
+        0, 255, 0, 255,      # Index 2: Green (unused)  
+        0, 0, 255, 128       # Index 3: Blue, semi-transparent
+    ]
+    img.putpalette(rgba_palette, "RGBA")
+    
+    # Remap to only include used colors [1,3] -> [0,1]
+    remapped = img.remap_palette([1, 3])
+    
+    expected = [
+        255, 0, 0, 0,    # Red, alpha=0 (was index 1)
+        0, 0, 255, 128   # Blue, alpha=128 (was index 3)
+    ]
+    
+    actual = list(remapped.palette.palette)
+    print(f"Expected: {expected}")
+    print(f"Actual:   {actual}")
+    
+    assert actual == expected, f"Expected {expected}, got {actual}"
+    assert remapped.palette.mode == "RGBA"
+    print("✓ PASS: RGBA with partially used palette")
+
+
+def test_single_color_rgba():
+    """Test RGBA palette with single color."""
+    print("\n=== Testing single color RGBA palette ===")
+    
+    img = Image.new("P", (1, 1))
+    img.putdata([0])
+    
+    # Single RGBA color: Magenta with alpha=0 (transparent)
+    rgba_palette = [255, 0, 255, 0]
+    img.putpalette(rgba_palette, "RGBA")
+    
+    # Identity remap
+    remapped = img.remap_palette([0])
+    
+    expected = [255, 0, 255, 0]
+    actual = list(remapped.palette.palette)
+    
+    print(f"Expected: {expected}")
+    print(f"Actual:   {actual}")
+    
+    assert actual == expected, f"Expected {expected}, got {actual}"
+    assert remapped.palette.mode == "RGBA"
+    print("✓ PASS: Single color RGBA palette")
+
+
+def test_mixed_transparent_opaque():
+    """Test the specific case from the bug report."""
+    print("\n=== Testing bug report scenario ===")
+    
+    img = Image.new("P", (256, 256))
+    pixel = []
+    for y in range(256):
+        for x in range(256):
+            v = ((y // 16) & 1) ^ ((x // 16) & 1)
+            pixel.append(v)
+    img.putdata(pixel)
+
+    # RGBA palette: [Red with alpha=0, Green with alpha=255] + padding
+    pal = [255, 0, 0, 0, 0, 255, 0, 255] + [255] * 248 * 4
+    img.putpalette(pal, "RGBA")
+    
+    # Remap: swap indices 0 and 1
+    img_remapped = img.remap_palette([1, 0])
+    
+    # Check that the first two RGBA entries are swapped correctly
+    remapped_palette = list(img_remapped.palette.palette)
+    expected_first_entries = [0, 255, 0, 255, 255, 0, 0, 0]  # Swapped RGBA
+    
+    print(f"First 8 bytes expected: {expected_first_entries}")
+    print(f"First 8 bytes actual:   {remapped_palette[:8]}")
+    
+    assert remapped_palette[:8] == expected_first_entries
+    assert img_remapped.palette.mode == "RGBA"
+    print("✓ PASS: Bug report scenario")
+
+
+def test_backward_compatibility_rgb():
+    """Ensure RGB palettes still work as before."""
+    print("\n=== Testing backward compatibility with RGB ===")
+    
+    for test_case in ["simple", "large", "sparse"]:
+        if test_case == "simple":
+            img = Image.new("P", (2, 1))
+            img.putdata([0, 1])
+            palette = [255, 0, 0, 0, 255, 0]  # Red, Green
+            img.putpalette(palette, "RGB")
+            remap = [1, 0]
+            expected = [0, 255, 0, 255, 0, 0]
+            
+        elif test_case == "large":
+            img = Image.new("P", (10, 10))
+            img.putdata(list(range(100)))
+            palette = []
+            for i in range(256):
+                palette.extend([i % 256, (i * 2) % 256, (i * 3) % 256])
+            img.putpalette(palette[:300], "RGB")  # Use first 100 colors
+            remap = list(range(100))
+            expected = palette[:300]
+            
+        elif test_case == "sparse":
+            img = Image.new("P", (3, 1))
+            img.putdata([0, 5, 10])
+            palette = [0] * 768
+            # Set specific colors
+            palette[0:3] = [255, 0, 0]      # Index 0: Red
+            palette[15:18] = [0, 255, 0]    # Index 5: Green  
+            palette[30:33] = [0, 0, 255]    # Index 10: Blue
+            img.putpalette(palette, "RGB")
+            remap = [0, 5, 10]
+            expected = [255, 0, 0, 0, 255, 0, 0, 0, 255]
+        
+        remapped = img.remap_palette(remap)
+        actual = list(remapped.palette.palette)
+        
+        assert actual == expected, f"{test_case}: Expected {expected[:10]}..., got {actual[:10]}..."
+        assert remapped.palette.mode == "RGB", f"{test_case}: Wrong mode"
+        print(f"✓ PASS: {test_case} RGB case")
+
+
+if __name__ == "__main__":
+    try:
+        test_rgba_full_alpha_range()
+        test_rgba_partial_usage()
+        test_single_color_rgba()
+        test_mixed_transparent_opaque()
+        test_backward_compatibility_rgb()
+        print("\n🎉 All comprehensive tests passed!")
+    except Exception as e:
+        print(f"\n❌ Test failed: {e}")
+        raise

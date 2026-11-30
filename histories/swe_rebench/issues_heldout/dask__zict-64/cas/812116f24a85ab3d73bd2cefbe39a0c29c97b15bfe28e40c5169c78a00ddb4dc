@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Memory usage test to demonstrate the issue with File backend update.
+"""
+
+import os
+import shutil
+import pickle
+import tempfile
+import gc
+from zict import Func, File
+
+
+class MemoryTracker:
+    """Simple memory tracker to observe allocations."""
+    
+    def __init__(self):
+        self.snapshots = []
+        
+    def snapshot(self, label):
+        """Take a memory snapshot (simplified for this test)."""
+        gc.collect()  # Force garbage collection for consistent measurements
+        # We'll use object count as a proxy for memory usage
+        objects = len(gc.get_objects())
+        self.snapshots.append((label, objects))
+        if len(self.snapshots) > 1:
+            prev_count = self.snapshots[-2][1]
+            diff = objects - prev_count
+            print(f"{label}: {objects} objects ({diff:+d} from previous)")
+        else:
+            print(f"{label}: {objects} objects")
+
+
+def demonstrate_memory_issue():
+    """Demonstrate the memory issue with current implementation."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="mem_test_")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        tracker = MemoryTracker()
+        
+        tracker.snapshot("Start")
+        
+        # Create File backend and Func wrapper
+        file_backend = File(temp_dir)
+        func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+        
+        tracker.snapshot("After creating File and Func")
+        
+        # Create large test data 
+        large_data = {
+            f"key_{i}": {
+                "data": list(range(10000)),  # Very large list to make memory impact visible
+                "index": i,
+                "metadata": f"This is very long metadata for item {i} " * 50
+            }
+            for i in range(100)  # 100 large items
+        }
+        
+        tracker.snapshot("After creating large data (in memory)")
+        
+        print(f"\nCalling update() on {len(large_data)} large items...")
+        print("This will pickle all items and hold them in memory before writing!")
+        
+        # This is the problematic call - it will convert iterable to list internally
+        func_dict.update(large_data)
+        
+        tracker.snapshot("After update() completed")
+        
+        print(f"\nDictionary now contains {len(func_dict)} items")
+        
+        # Clean up the large data reference
+        del large_data
+        tracker.snapshot("After deleting large_data reference")
+        
+        gc.collect()
+        tracker.snapshot("After forced garbage collection")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def test_direct_file_update():
+    """Test File.update() directly to isolate the issue."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="direct_test_")
+    print(f"\n\n=== Testing Direct File Update ===")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        tracker = MemoryTracker()
+        
+        tracker.snapshot("Start")
+        
+        # Create File backend directly
+        file_backend = File(temp_dir)
+        
+        tracker.snapshot("After creating File")
+        
+        # Create large raw byte data (simulating already-pickled data)
+        large_raw_data = {
+            f"raw_key_{i}": pickle.dumps({
+                "data": list(range(5000)),  # Large list
+                "index": i,
+                "metadata": f"Raw data item {i} " * 30
+            })
+            for i in range(50)  # 50 large items
+        }
+        
+        tracker.snapshot("After creating large raw data")
+        
+        print(f"\nCalling File.update() on {len(large_raw_data)} items...")
+        print("Even direct File.update() suffers from the same issue!")
+        
+        # This also goes through ZictBase.update -> converts to list
+        file_backend.update(large_raw_data)
+        
+        tracker.snapshot("After File.update() completed")
+        
+        print(f"File backend now contains {len(file_backend)} items")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    print("=== Memory Flare Demonstration ===")
+    demonstrate_memory_issue()
+    test_direct_file_update()
+    print("\n=== Test completed ===")

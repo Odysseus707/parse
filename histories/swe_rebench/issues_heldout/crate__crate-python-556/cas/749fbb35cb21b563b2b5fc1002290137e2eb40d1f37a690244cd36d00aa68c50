@@ -1,0 +1,207 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test script to verify server_default support in CrateDB SQLAlchemy dialect.
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+def test_edge_cases():
+    """Test edge cases for server_default."""
+    print("=== Testing Edge Cases ===")
+    
+    engine = sa.create_engine('crate://')
+    Base = declarative_base()
+    
+    # Test various default value types
+    class EdgeCaseTable(Base):
+        __tablename__ = 'edge_cases'
+        id = sa.Column(sa.Integer, primary_key=True)
+        
+        # Text expression defaults
+        now_timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"))
+        
+        # String literal defaults
+        string_default = sa.Column(sa.String, server_default=sa.text("'hello world'"))
+        
+        # Numeric defaults
+        int_default = sa.Column(sa.Integer, server_default=sa.text("42"))
+        float_default = sa.Column(sa.Float, server_default=sa.text("3.14159"))
+        
+        # Boolean defaults
+        bool_default = sa.Column(sa.Boolean, server_default=sa.text("true"))
+        
+        # NULL default
+        null_default = sa.Column(sa.String, server_default=sa.text("NULL"))
+        
+        # Combined with NOT NULL (should place DEFAULT before NOT NULL)
+        not_null_with_default = sa.Column(sa.String, server_default=sa.text("'default'"), nullable=False)
+        
+    # Create the table and capture the SQL
+    from unittest.mock import patch, MagicMock
+    from crate.client.cursor import Cursor
+    
+    fake_cursor = MagicMock(name='fake_cursor')
+    FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+    FakeCursor.return_value = fake_cursor
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_generated = call_args[0][0]  # First argument is the SQL string
+            print(f"Generated SQL:\n{sql_generated}")
+            
+            # Verify expected defaults are present
+            expected_defaults = [
+                'now_timestamp TIMESTAMP DEFAULT NOW()',
+                "string_default STRING DEFAULT 'hello world'",
+                'int_default INT DEFAULT 42',
+                'float_default FLOAT DEFAULT 3.14159',
+                'bool_default BOOLEAN DEFAULT true',
+                'null_default STRING DEFAULT NULL',
+                "not_null_with_default STRING DEFAULT 'default' NOT NULL"
+            ]
+            
+            all_found = True
+            for expected in expected_defaults:
+                if expected in sql_generated:
+                    print(f"✓ Found: {expected}")
+                else:
+                    print(f"✗ Missing: {expected}")
+                    all_found = False
+                    
+            return all_found
+        else:
+            print("✗ No SQL was generated!")
+            return False
+
+def test_no_server_default():
+    """Test that columns without server_default don't get DEFAULT clause."""
+    print("\n=== Testing Columns Without server_default ===")
+    
+    engine = sa.create_engine('crate://')
+    Base = declarative_base()
+    
+    class NoDefaultTable(Base):
+        __tablename__ = 'no_defaults'
+        id = sa.Column(sa.Integer, primary_key=True)
+        regular_column = sa.Column(sa.String)  # No server_default
+        nullable_column = sa.Column(sa.Integer, nullable=True)  # No server_default
+        
+    # Create the table and capture the SQL
+    from unittest.mock import patch, MagicMock
+    from crate.client.cursor import Cursor
+    
+    fake_cursor = MagicMock(name='fake_cursor')
+    FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+    FakeCursor.return_value = fake_cursor
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_generated = call_args[0][0]  # First argument is the SQL string
+            print(f"Generated SQL:\n{sql_generated}")
+            
+            # These columns should NOT have DEFAULT clauses
+            if 'regular_column STRING DEFAULT' in sql_generated:
+                print("✗ Unexpected DEFAULT found in regular_column")
+                return False
+            elif 'nullable_column INT DEFAULT' in sql_generated:
+                print("✗ Unexpected DEFAULT found in nullable_column")
+                return False
+            else:
+                print("✓ No unexpected DEFAULT clauses found")
+                return True
+        else:
+            print("✗ No SQL was generated!")
+            return False
+
+def test_compatibility_with_existing_features():
+    """Test that server_default works alongside other CrateDB features."""
+    print("\n=== Testing Compatibility with Existing Features ===")
+    
+    engine = sa.create_engine('crate://')
+    Base = declarative_base()
+    
+    class CompatibleTable(Base):
+        __tablename__ = 'compatible'
+        __table_args__ = {
+            'crate_clustered_by': 'id',
+            'crate_number_of_shards': 3
+        }
+        
+        id = sa.Column(sa.Integer, primary_key=True)
+        timestamp_col = sa.Column(sa.DateTime, server_default=sa.text("NOW()"))
+        indexed_off_col = sa.Column(sa.String, server_default=sa.text("'indexed_off'"), crate_index=False)
+        columnstore_off_col = sa.Column(sa.String, server_default=sa.text("'columnstore_off'"), crate_columnstore=False)
+        
+    # Create the table and capture the SQL
+    from unittest.mock import patch, MagicMock
+    from crate.client.cursor import Cursor
+    
+    fake_cursor = MagicMock(name='fake_cursor')
+    FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+    FakeCursor.return_value = fake_cursor
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_generated = call_args[0][0]  # First argument is the SQL string
+            print(f"Generated SQL:\n{sql_generated}")
+            
+            # Check that DEFAULT clauses are present
+            has_timestamp_default = 'timestamp_col TIMESTAMP DEFAULT NOW()' in sql_generated
+            has_indexed_off_default = "indexed_off_col STRING DEFAULT 'indexed_off' INDEX OFF" in sql_generated
+            has_columnstore_default = "columnstore_off_col STRING STORAGE WITH (columnstore = false) DEFAULT 'columnstore_off'" in sql_generated
+            
+            if has_timestamp_default and has_indexed_off_default and has_columnstore_default:
+                print("✓ All DEFAULT clauses present with other CrateDB features")
+                # Also check that clustering info is preserved
+                if 'CLUSTERED BY (id) INTO 3 SHARDS' in sql_generated:
+                    print("✓ Clustering options preserved")
+                    return True
+                else:
+                    print("✗ Clustering options missing")
+                    return False
+            else:
+                print("✗ Some DEFAULT clauses missing")
+                print(f"  timestamp_col DEFAULT: {has_timestamp_default}")
+                print(f"  indexed_off_col DEFAULT: {has_indexed_off_default}")
+                print(f"  columnstore_off_col DEFAULT: {has_columnstore_default}")
+                return False
+        else:
+            print("✗ No SQL was generated!")
+            return False
+
+if __name__ == "__main__":
+    print("Comprehensive server_default testing for CrateDB SQLAlchemy dialect")
+    print("=" * 70)
+    
+    # Test edge cases
+    result1 = test_edge_cases()
+    
+    # Test columns without server_default
+    result2 = test_no_server_default()
+    
+    # Test compatibility
+    result3 = test_compatibility_with_existing_features()
+    
+    print("\n" + "=" * 70)
+    if result1 and result2 and result3:
+        print("✓ All comprehensive tests passed!")
+    else:
+        print("✗ Some comprehensive tests failed.")

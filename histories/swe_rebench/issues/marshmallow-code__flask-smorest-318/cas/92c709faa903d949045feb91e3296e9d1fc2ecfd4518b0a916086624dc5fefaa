@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for 304 documentation issue works correctly.
+"""
+
+import json
+from flask import Flask
+import http
+from flask_smorest import Api
+
+
+def get_status_codes_without_response_body():
+    """Return HTTP status codes that must not have response bodies per RFC specs"""
+    # RFC 7230 Section 3.3.2 and RFC 7231 Section 6.3.5
+    return {100, 101, 102, 103, 204, 304}
+
+
+def test_fixed_response_registration():
+    """Test that the fix works correctly"""
+    print("=== Testing Fixed Response Registration ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0', 
+        'OPENAPI_VERSION': '3.0.2'
+    })
+    api = Api(app)
+
+    # Force resolution of lazy responses by converting spec to dict
+    spec_dict = api.spec.to_dict()
+    
+    # Get responses 
+    if api.spec.openapi_version.major < 3:
+        responses = spec_dict.get('responses', {})
+    else:
+        responses = spec_dict.get('components', {}).get('responses', {})
+    
+    print(f"Total responses registered: {len(responses)}")
+    
+    no_body_codes = get_status_codes_without_response_body()
+    issues = []
+    correct = []
+    
+    for code in no_body_codes:
+        status = http.HTTPStatus(code)
+        if status.name in responses:
+            response_def = responses[status.name]
+            print(f"\n{code} ({status.name}):")
+            print(f"  Description: {response_def.get('description', 'N/A')}")
+            
+            # Check if it has schema/content (it shouldn't after the fix)
+            has_schema = 'schema' in response_def
+            has_content = 'content' in response_def
+            
+            if has_schema or has_content:
+                print(f"  ❌ ISSUE: Still has schema/content when it should not!")
+                if has_content:
+                    print(f"    Content: {list(response_def['content'].keys())}")
+                if has_schema:
+                    print(f"    Schema: {response_def['schema']}")
+                issues.append(code)
+            else:
+                print(f"  ✅ FIXED: No schema/content (correct!)")
+                correct.append(code)
+    
+    print(f"\nResults:")
+    print(f"  Correctly fixed: {len(correct)} status codes")
+    print(f"  Still problematic: {len(issues)} status codes")
+    print(f"  Issues: {issues}")
+    
+    return len(issues) == 0
+
+
+def test_regular_status_codes_still_have_schemas():
+    """Test that regular status codes still have schemas"""
+    print("\n=== Testing Regular Status Codes Still Have Schemas ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0', 
+        'OPENAPI_VERSION': '3.0.2'
+    })
+    api = Api(app)
+
+    # Force resolution of lazy responses
+    spec_dict = api.spec.to_dict()
+    
+    # Get responses 
+    if api.spec.openapi_version.major < 3:
+        responses = spec_dict.get('responses', {})
+    else:
+        responses = spec_dict.get('components', {}).get('responses', {})
+    
+    # Test some regular status codes that SHOULD have schemas
+    regular_codes = [400, 401, 403, 404, 500, 502, 200, 201]
+    correct_with_schema = []
+    missing_schema = []
+    
+    for code in regular_codes:
+        status = http.HTTPStatus(code)
+        if status.name in responses:
+            response_def = responses[status.name]
+            
+            # These should have schema/content
+            has_schema = 'schema' in response_def
+            has_content = 'content' in response_def
+            
+            if has_schema or has_content:
+                print(f"{code} ({status.name}): ✅ Correctly has schema/content")
+                correct_with_schema.append(code)
+            else:
+                print(f"{code} ({status.name}): ❌ Missing schema/content")
+                missing_schema.append(code)
+        else:
+            print(f"{code} ({status.name}): Not found")
+    
+    print(f"\nRegular status codes with schemas: {len(correct_with_schema)}")
+    print(f"Regular status codes missing schemas: {len(missing_schema)}")
+    
+    # Most should have schemas (some might be lazy and not resolved yet)
+    return len(missing_schema) == 0
+
+
+def test_openapi_v2_compatibility():
+    """Test the fix works with OpenAPI v2 as well"""
+    print("\n=== Testing OpenAPI v2 Compatibility ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0', 
+        'OPENAPI_VERSION': '2.0'
+    })
+    api = Api(app)
+
+    # Force resolution of lazy responses
+    spec_dict = api.spec.to_dict()
+    
+    # Get responses for OpenAPI v2
+    responses = spec_dict.get('responses', {})
+    
+    print(f"Total responses in OpenAPI v2: {len(responses)}")
+    
+    # Check 304 specifically
+    status = http.HTTPStatus(304)
+    if status.name in responses:
+        response_def = responses[status.name]
+        print(f"\n304 ({status.name}) in OpenAPI v2:")
+        print(f"  Description: {response_def.get('description', 'N/A')}")
+        
+        # Check if it has schema (it shouldn't after the fix)
+        has_schema = 'schema' in response_def
+        
+        if has_schema:
+            print(f"  ❌ ISSUE: Still has schema when it should not!")
+            print(f"    Schema: {response_def['schema']}")
+            return False
+        else:
+            print(f"  ✅ FIXED: No schema (correct!)")
+            return True
+    
+    print(f"304 ({status.name}) not found")
+    return False
+
+
+if __name__ == "__main__":
+    print("Testing flask-smorest 304 documentation fix...")
+    print("=" * 60)
+    
+    fix_works_v3 = test_fixed_response_registration()
+    regular_still_work = test_regular_status_codes_still_have_schemas()
+    fix_works_v2 = test_openapi_v2_compatibility()
+    
+    print("\n" + "=" * 60)
+    if fix_works_v3 and regular_still_work and fix_works_v2:
+        print("✅ ALL TESTS PASSED: Fix works correctly!")
+        exit(0)
+    else:
+        print("❌ SOME TESTS FAILED")
+        exit(1)

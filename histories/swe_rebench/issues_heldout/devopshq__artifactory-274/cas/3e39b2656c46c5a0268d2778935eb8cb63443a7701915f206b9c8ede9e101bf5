@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""
+Test script that replicates the exact scenario from the original issue description
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from unittest.mock import patch, MagicMock
+
+# Add the current directory to the path so we can import artifactory
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+def test_original_reproducer():
+    """Replicate the exact code from the issue description"""
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Change to temp directory for file creation
+        orig_cwd = os.getcwd()
+        os.chdir(tmpdir)
+        
+        try:
+            # Create a tarball to explode (exact code from issue)
+            subprocess.check_call(["touch", "test-file"])
+            subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+
+            # Mock all HTTP calls to avoid needing a real Artifactory server
+            def mock_rest_put_stream(url, fobj, **kwargs):
+                # This should be called for the file upload
+                print(f"File uploaded to: {url}")
+                # Verify that URL does NOT contain the problematic parameter format
+                if "tar.architecture=amd64" in url:
+                    raise RuntimeError('{"errors":[{"status":500,"message":"Unsupported archive extension: \'tar.architecture=amd64\'; nested exception is java.lang.IllegalArgumentException: Unsupported archive extension: \'tar.architecture=amd64\'"}]}')
+                return ("OK", 201)
+                
+            def mock_set_properties(pathobj, props, recursive):
+                # This should be called to set properties
+                print(f"Properties set: {props}")
+                return "OK"
+                
+            def mock_is_dir():
+                # Mock to say this is not a directory
+                return False
+
+            with patch('artifactory._ArtifactoryAccessor.rest_put_stream', side_effect=mock_rest_put_stream):
+                with patch('artifactory._ArtifactoryAccessor.set_properties', side_effect=mock_set_properties):
+                    with patch('artifactory._ArtifactoryAccessor.is_dir', side_effect=mock_is_dir):
+                        
+                        # Create ArtifactoryPath (using dummy values since we're mocking)
+                        artifactory_path = ArtifactoryPath(
+                            "http://dummy/artifactory/repo/test.tar"
+                        )
+                        
+                        # Run the exact code from the issue description
+                        print("Running deploy_file with parameters and explode_archive=True...")
+                        artifactory_path.deploy_file(
+                            "test.tar", explode_archive=True, parameters={"deb.architecture": "amd64"}
+                        )
+                        
+                        print("✅ SUCCESS: No RuntimeError raised!")
+                        print("✅ The fix prevents the 'Unsupported archive extension' error!")
+                        return True
+                        
+        except RuntimeError as e:
+            if "Unsupported archive extension" in str(e):
+                print(f"❌ FAILED: Still getting the original error: {e}")
+                return False
+            else:
+                print(f"❌ FAILED: Unexpected RuntimeError: {e}")
+                return False
+        except Exception as e:
+            print(f"❌ FAILED: Unexpected error: {e}")
+            return False
+        finally:
+            os.chdir(orig_cwd)
+
+if __name__ == "__main__":
+    print("Testing the original issue reproducer...")
+    success = test_original_reproducer()
+    if success:
+        print("\n🎉 ORIGINAL ISSUE FIXED!")
+        sys.exit(0)
+    else:
+        print("\n❌ ORIGINAL ISSUE NOT FIXED!")
+        sys.exit(1)

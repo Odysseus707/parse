@@ -1,0 +1,115 @@
+edit r3/sqlglot/dialects/snowflake.py
+-         def _parse_with_constraint(self) -> t.Optional[exp.Expression]:
+            if self._prev.token_type != TokenType.WITH:
+                self._retreat(self._index - 1)
+
+            if self._match_text_seq("MASKING", "POLICY"):
+                policy = self._parse_column()
+                return self.expression(
+                    exp.MaskingPolicyColumnConstraint,
+                    this=policy.to_dot() if isinstance(policy, exp.Column) else policy,
+                    expressions=self._match(TokenType.USING)
+                    and self._parse_wrapped_csv(self._parse_id_var),
+                )
+            if self._match_text_seq("PROJECTION", "POLICY"):
+                policy = self._parse_column()
+                return self.expression(
+                    exp.ProjectionPolicyColumnConstraint,
+                    this=policy.to_dot() if isinstance(policy, exp.Column) else policy,
+                )
+            if self._match(TokenType.TAG):
+                return self.expression(
+                    exp.TagColumnConstraint,
+                    expressions=self._parse_wrapped_csv(self._parse_property),
+                )
+
+            return None
++         def _parse_with_constraint(self) -> t.Optional[exp.Expression]:
+            if self._prev.token_type != TokenType.WITH:
+                self._retreat(self._index - 1)
+
+            if self._match_text_seq("MASKING", "POLICY"):
+                policy = self._parse_column()
+                return self.expression(
+                    exp.MaskingPolicyColumnConstraint,
+                    this=policy.to_dot() if isinstance(policy, exp.Column) else policy,
+                    expressions=self._match(TokenType.USING)
+                    and self._parse_wrapped_csv(self._parse_id_var),
+                )
+            if self._match_text_seq("PROJECTION", "POLICY"):
+                policy = self._parse_column()
+                return self.expression(
+                    exp.ProjectionPolicyColumnConstraint,
+                    this=policy.to_dot() if isinstance(policy, exp.Column) else policy,
+                )
+            if self._match(TokenType.TAG):
+                return self.expression(
+                    exp.TagColumnConstraint,
+                    expressions=self._parse_wrapped_csv(self._parse_property),
+                )
+
+            return None
+
+        def _parse_join(
+            self, skip_join_token: bool = False, parse_bracket: bool = False
+        ) -> t.Optional[exp.Join]:
+            return self._parse_join_parts(skip_join_token=skip_join_token, parse_bracket=parse_bracket)
+
+        def _parse_join_parts(
+            self, skip_join_token: bool = False, parse_bracket: bool = False
+        ) -> t.Optional[exp.Join]:
+            # Parse the initial part of the join (method, side, kind, table)
+            method, side, kind = self._parse_join_side_and_kind(skip_join_token=skip_join_token)
+            if not kind and not side and not method:
+                return None
+
+            kwargs: t.Dict[str, t.Any] = {"this": None, "on": None, "using": None}
+
+            if not skip_join_token and not self._match(TokenType.JOIN):
+                return None
+
+            index = self._index - 1
+
+            if parse_bracket and self._match(TokenType.L_PAREN):
+                this = self._parse_table(joins=True)
+                self._match_r_paren()
+            else:
+                this = self._parse_table(joins=True)
+
+            if not this:
+                return None
+
+            kwargs["this"] = this
+
+            if method:
+                kwargs["method"] = method.text
+            if side:
+                kwargs["side"] = side.text
+            if kind:
+                kwargs["kind"] = kind.text
+
+            if self._match(TokenType.MATCH_CONDITION):
+                kwargs["match_condition"] = self._parse_wrapped(self._parse_comparison)
+
+            if self._match(TokenType.ON):
+                kwargs["on"] = self._parse_assignment()
+            elif self._match(TokenType.USING):
+                kwargs["using"] = self._parse_wrapped_using_identifiers()
+            elif not isinstance(kwargs["this"], exp.Unnest) and not (
+                kind and kind.token_type == TokenType.CROSS
+            ):
+                index = self._index
+                joins: t.Optional[list] = list(self._parse_joins())
+
+                if joins and self._match(TokenType.ON):
+                    kwargs["on"] = self._parse_assignment()
+                elif joins and self._match(TokenType.USING):
+                    kwargs["using"] = self._parse_wrapped_using_identifiers()
+                else:
+                    joins = None
+                    self._retreat(index)
+
+                kwargs["this"].set("joins", joins if joins else None)
+
+            comments = [c for token in (method, side, kind) if token for c in token.comments]
+            return self.expression(exp.Join, comments=comments, **kwargs)

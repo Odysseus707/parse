@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+
+from pathlib import Path
+import requests
+
+
+def test_actual_send_with_file(tmp_path: Path):
+    """Test what happens when we actually send with file handles"""
+    CONTENT = b"This is test text.\n"
+    
+    # Create a test file
+    p = tmp_path / "foo.txt"
+    p.write_bytes(CONTENT)
+    
+    # Let's see what gets sent by using a simple echo server approach
+    # Or just inspect the body during actual send
+    
+    # Monkey patch HTTPAdapter.send to see what gets sent
+    original_send = requests.adapters.HTTPAdapter.send
+    
+    def debug_send(self, request, **kwargs):
+        print(f"HTTPAdapter.send called")
+        print(f"Request body type: {type(request.body)}")
+        print(f"Request body repr: {repr(request.body)}")
+        if hasattr(request.body, 'read'):
+            # It's a file-like object, let's try reading it
+            pos = request.body.tell()  # Save current position
+            content = request.body.read()
+            request.body.seek(pos)  # Restore position
+            print(f"File content: {repr(content)}")
+        elif isinstance(request.body, (str, bytes)):
+            print(f"Body content: {repr(request.body)}")
+        
+        # Don't actually send, just raise an exception to stop
+        raise requests.ConnectionError("Stopping here for debug")
+    
+    requests.adapters.HTTPAdapter.send = debug_send
+    
+    try:
+        with requests.Session() as s:
+            with p.open("rb") as fp:
+                try:
+                    s.post('http://httpbin.org/post', data=fp)
+                except requests.ConnectionError as e:
+                    if "Stopping here for debug" in str(e):
+                        print("Debug completed successfully")
+                    else:
+                        raise
+    finally:
+        requests.adapters.HTTPAdapter.send = original_send
+
+
+if __name__ == "__main__":
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        test_actual_send_with_file(tmp_path)

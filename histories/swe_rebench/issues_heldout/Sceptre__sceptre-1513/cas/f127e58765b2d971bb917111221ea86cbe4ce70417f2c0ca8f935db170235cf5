@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+
+"""Manual validation that the test should fail with our changes"""
+
+import datetime
+from unittest.mock import patch
+import pytest
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+def manual_test_validation():
+    """Manually replicate what the test does to see if it should fail"""
+    
+    # Setup exactly like the test
+    stack = Stack(
+        name="stack-name-with-hook-status",
+        project_code="test-project", 
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="stack-name-with-hook-status",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+
+    actions = StackActions(stack)
+    
+    mock_events = {
+        "StackEvents": [
+            {
+                "Timestamp": datetime.datetime(2023, 8, 15, 14, 3, 0, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "id-3",
+                "ResourceType": "type-3",
+                "ResourceStatus": "resource-with-cf-hook",
+                "HookType": "type-3",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                "HookFailureMode": "WARN",
+            },
+            {
+                "Timestamp": datetime.datetime(2023, 8, 15, 14, 4, 0, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "id-4",
+                "ResourceType": "type-4",
+                "ResourceStatus": "another-resource-with-cf-hook",
+                "ResourceStatusReason": "User Initiated",
+                "HookType": "type-4",
+                "HookStatus": "HOOK_IN_PROGRESS",
+                "HookStatusReason": "Good hook",
+                "HookFailureMode": "WARN",
+            },
+        ]
+    }
+
+    with patch.object(actions, 'describe_events') as mock_describe_events:
+        mock_describe_events.return_value = mock_events
+        
+        # Capture logs like pytest does
+        import logging
+        from _pytest.logging import LogCaptureHandler
+        
+        caplog = []  # Simulate caplog.messages
+        
+        # Manual log capture
+        class ManualLogHandler(logging.Handler):
+            def emit(self, record):
+                caplog.append(record.getMessage())
+        
+        handler = ManualLogHandler()
+        logger = logging.getLogger('sceptre.plan.actions')
+        original_level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        try:
+            # Call the method exactly like the test
+            actions._log_new_events(datetime.datetime(2023, 8, 15, 14, 0, 0, 0, tzinfo=tzutc()))
+            
+            print("=== CAPTURED MESSAGES ===")
+            for i, msg in enumerate(caplog):
+                print(f"[{i}]: {repr(msg)}")
+            
+            # Now manually do the assertions like the test does
+            print("\n=== MANUAL ASSERTION CHECK ===")
+            
+            # Get the events in the same order the method processes them
+            events = mock_events["StackEvents"]
+            events.reverse()  # This is what the method does
+            
+            # First assertion: caplog.messages[0] vs events[0] data
+            print(f"\n--- Checking first assertion ---")
+            expected_elements_msg0 = [
+                stack.name,
+                events[0]["LogicalResourceId"],  # Should be "id-4" 
+                events[0]["ResourceType"],       # Should be "type-4"
+                events[0]["ResourceStatus"],     # Should be "another-resource-with-cf-hook"
+                events[0].get("ResourceStatusReason", ""),  # Should be "User Initiated"
+                events[0]["HookType"],           # Should be "type-4"
+                events[0]["HookStatus"],         # Should be "HOOK_IN_PROGRESS"
+                events[0].get("HookStatusReason", ""), # Should be "Good hook"
+                events[0]["HookFailureMode"],    # Should be "WARN" - THIS IS WHAT WE REMOVED
+            ]
+            
+            print(f"Expected for message 0: {expected_elements_msg0}")
+            print(f"Actual message 0: {caplog[0]}")
+            
+            expected_sorted_msg0 = sorted(expected_elements_msg0)
+            actual_sorted_msg0 = sorted(caplog[0].split())
+            
+            print(f"Expected sorted: {expected_sorted_msg0}")
+            print(f"Actual sorted: {actual_sorted_msg0}")
+            print(f"Match: {expected_sorted_msg0 == actual_sorted_msg0}")
+            
+            if expected_sorted_msg0 != actual_sorted_msg0:
+                missing_expected = set(expected_sorted_msg0) - set(actual_sorted_msg0)
+                extra_actual = set(actual_sorted_msg0) - set(expected_sorted_msg0)
+                print(f"Missing from actual: {missing_expected}")
+                print(f"Extra in actual: {extra_actual}")
+                if missing_expected:
+                    print(f"❌ TEST WOULD FAIL: Missing expected elements: {missing_expected}")
+            
+            # Second assertion: caplog.messages[1] vs events[1] data
+            print(f"\n--- Checking second assertion ---")
+            expected_elements_msg1 = [
+                stack.name,
+                events[1]["LogicalResourceId"],  # Should be "id-3"
+                events[1]["ResourceType"],       # Should be "type-3"  
+                events[1]["ResourceStatus"],     # Should be "resource-with-cf-hook"
+                events[1].get("ResourceStatusReason", ""),  # Should be "" (empty)
+                events[1]["HookType"],           # Should be "type-3"
+                events[1]["HookStatus"],         # Should be "HOOK_COMPLETE_SUCCEEDED"
+                events[1].get("HookStatusReason", ""), # Should be "" (empty)
+                events[1]["HookFailureMode"],    # Should be "WARN" - THIS IS WHAT WE REMOVED
+            ]
+            
+            print(f"Expected for message 1: {expected_elements_msg1}")
+            print(f"Actual message 1: {caplog[1]}")
+            
+            expected_sorted_msg1 = sorted(expected_elements_msg1)
+            actual_sorted_msg1 = sorted(caplog[1].split())
+            
+            print(f"Expected sorted: {expected_sorted_msg1}")
+            print(f"Actual sorted: {actual_sorted_msg1}")
+            print(f"Match: {expected_sorted_msg1 == actual_sorted_msg1}")
+            
+            if expected_sorted_msg1 != actual_sorted_msg1:
+                missing_expected = set(expected_sorted_msg1) - set(actual_sorted_msg1)
+                extra_actual = set(actual_sorted_msg1) - set(expected_sorted_msg1)
+                print(f"Missing from actual: {missing_expected}")
+                print(f"Extra in actual: {extra_actual}")
+                if missing_expected:
+                    print(f"❌ TEST WOULD FAIL: Missing expected elements: {missing_expected}")
+            
+            # Overall conclusion
+            would_pass = (expected_sorted_msg0 == actual_sorted_msg0 and 
+                         expected_sorted_msg1 == actual_sorted_msg1)
+            
+            print(f"\n=== CONCLUSION ===")
+            if would_pass:
+                print("✅ Test would PASS with current implementation")
+            else:
+                print("❌ Test would FAIL with current implementation")
+                print("(This means the test needs to be updated to match the fix)")
+                
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(original_level)
+
+if __name__ == "__main__":
+    manual_test_validation()

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with unnamed Mounts stripping path arguments
+in url_path_for calls to child routes, using simple routes instead of StaticFiles.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+
+def dummy_endpoint(request):
+    return PlainTextResponse("ok")
+
+# Create the app structure as described in the issue, but using a regular Router
+# that simulates the behavior of StaticFiles with path parameters
+
+# First, let's understand what StaticFiles does - it's basically a route that 
+# accepts a {path:path} parameter. We can simulate this with a Mount that has
+# a path parameter.
+
+# Create the app structure:
+# app.mount('/stuff', app=Router(routes=[
+#     Mount('/static', app=some_app_that_handles_path, name='static'),
+# ]))
+
+# Actually, let me check how url_path_for works with path parameters by looking 
+# at existing Mount tests...
+
+# Let me create a simpler reproduction that mimics the StaticFiles pattern
+# by having a mount that expects a "path" parameter
+
+# Create a mount that handles path routing (simulating StaticFiles behavior)
+path_handling_app = Router(routes=[
+    Route("/{path:path}", dummy_endpoint, name="file_handler")
+])
+
+app = Starlette()
+
+# Add the mount structure from the issue - unnamed outer mount
+app.mount('/stuff', app=Router(routes=[
+    Mount('/static', app=path_handling_app, name='static'),
+]))
+
+print("App structure created:")
+print(f"app.routes[0] (outer mount) = {app.routes[0]}")
+print(f"app.routes[0].name = {getattr(app.routes[0], 'name', 'None')}")
+print(f"app.routes[0].routes[0] (inner mount) = {app.routes[0].routes[0]}")
+print(f"app.routes[0].routes[0].name = {getattr(app.routes[0].routes[0], 'name', 'None')}")
+
+# Test 1: Try to call url_path_for on the main app - this should fail according to the issue
+print("\n=== Test 1: Calling url_path_for on main app (should demonstrate the issue) ===")
+try:
+    result = app.url_path_for('static', path='css/test.css')
+    print(f"UNEXPECTED SUCCESS: app.url_path_for('static', path='css/test.css') = {result}")
+    print("This suggests the issue might already be fixed or my reproduction is incorrect.")
+except Exception as e:
+    print(f"EXPECTED FAILURE: {type(e).__name__}: {e}")
+
+# Test 2: Try to call url_path_for directly on the child router - this should work
+print("\n=== Test 2: Calling url_path_for on child router (should work) ===")
+try:
+    result = app.routes[0].routes[0].url_path_for('static', path='css/test.css')
+    print(f"SUCCESS: Direct call worked = {result}")
+except Exception as e:
+    print(f"FAILED: {type(e).__name__}: {e}")
+
+# Test 3: Let's also test with a named mount to see the difference
+print("\n=== Test 3: Testing with named outer mount ===")
+app_named = Starlette()
+app_named.mount('/stuff', app=Router(routes=[
+    Mount('/static', app=path_handling_app, name='static'),
+]), name='outer')
+
+try:
+    # This should work with colon notation
+    result = app_named.url_path_for('outer:static', path='css/test.css')
+    print(f"SUCCESS: app_named.url_path_for('outer:static', path='css/test.css') = {result}")
+except Exception as e:
+    print(f"FAILED: {type(e).__name__}: {e}")
+
+# Let's also test the direct call on named version
+try:
+    result = app_named.routes[0].routes[0].url_path_for('static', path='css/test.css')
+    print(f"SUCCESS: Direct call on named app = {result}")
+except Exception as e:
+    print(f"FAILED: {type(e).__name__}: {e}")
+
+# Let's debug what's happening in the url_path_for method by examining the flow
+print("\n=== Debugging the url_path_for flow ===")
+outer_mount = app.routes[0]
+inner_mount = outer_mount.routes[0]
+
+print(f"Outer mount name: {outer_mount.name}")
+print(f"Inner mount name: {inner_mount.name}")
+print(f"Looking for name: 'static'")
+print(f"Path params passed: {{'path': 'css/test.css'}}")
+
+# Let's manually trace through the url_path_for logic in the outer mount
+print("\nManual tracing of url_path_for logic:")
+print("1. self.name is None?", outer_mount.name is None)
+print("2. name == self.name?", 'static' == outer_mount.name) 
+print("3. 'path' in path_params?", 'path' in {'path': 'css/test.css'})
+
+if outer_mount.name is None or 'static'.startswith(str(outer_mount.name) + ":"):
+    print("Taking the elif branch...")
+    if outer_mount.name is None:
+        print("  No mount name, remaining_name = 'static'")
+    else:
+        # This won't happen since name is None
+        pass
+    
+    print("  Setting path_params['path'] = '' <-- THIS IS THE BUG!")
+    print("  This clears the original path parameter!")

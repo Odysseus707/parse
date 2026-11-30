@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the artifact accumulation issue.
+This simulates what happens when briefcase update -d is run multiple times
+with updated dependencies.
+"""
+
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+import os
+
+# Add the source to the path so we can import briefcase
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """A test command that uses a temporary directory"""
+    
+    def __init__(self, base_path):
+        # Create minimal apps dict
+        apps = {
+            'testapp': AppConfig(
+                app_name='testapp',
+                bundle='com.example',
+                version='0.0.1',
+                description='Test app',
+                sources=['src/testapp'],
+                requires=['requests==2.25.0']  # Specific version to test updates
+            )
+        }
+        super().__init__(base_path=base_path, apps=apps)
+        self.actions = []
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.dummy'.format(app=app)
+        
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.dummy.bin'.format(app=app)
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+
+def count_dist_info_dirs(app_packages_path):
+    """Count the number of dist-info directories"""
+    if not app_packages_path.exists():
+        return 0
+    return len(list(app_packages_path.glob("*.dist-info")))
+
+
+def count_so_files(app_packages_path):
+    """Count the number of .so files"""
+    if not app_packages_path.exists():
+        return 0
+    return len(list(app_packages_path.glob("*.so")))
+
+
+def main():
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        print(f"Testing in: {base_path}")
+        
+        # Initialize the command
+        cmd = TestCreateCommand(base_path=base_path)
+        
+        # Get the app
+        app = cmd.apps['testapp']
+        
+        # Create bundle path
+        bundle_path = cmd.bundle_path(app)
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Mock the path index (normally loaded from template)
+        cmd._path_index = {app: {'app_packages_path': 'app_packages'}}
+        
+        # Get app packages path
+        app_packages_path = cmd.app_packages_path(app)
+        print(f"App packages path: {app_packages_path}")
+        
+        # First install - simulate initial state
+        print("\n=== First Installation ===")
+        try:
+            cmd.install_app_dependencies(app)
+            dist_info_count1 = count_dist_info_dirs(app_packages_path)
+            so_file_count1 = count_so_files(app_packages_path)
+            print(f"Dist-info dirs after first install: {dist_info_count1}")
+            print(f".so files after first install: {so_file_count1}")
+        except Exception as e:
+            print(f"First install failed: {e}")
+            return
+            
+        # Simulate having old artifacts by manually creating some
+        # This simulates what happens when dependencies get updated
+        old_dist_info = app_packages_path / "oldpackage-1.0.0.dist-info"
+        old_dist_info.mkdir(parents=True, exist_ok=True)
+        (old_dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: oldpackage\nVersion: 1.0.0")
+        
+        old_so_file = app_packages_path / "old_extension.so"
+        old_so_file.write_text("fake so file content")
+        
+        print(f"\n=== Added Old Artifacts Manually ===")
+        dist_info_count_manual = count_dist_info_dirs(app_packages_path)
+        so_file_count_manual = count_so_files(app_packages_path)
+        print(f"Dist-info dirs after manual addition: {dist_info_count_manual}")
+        print(f".so files after manual addition: {so_file_count_manual}")
+        
+        # Second install - this should ideally clean up old artifacts
+        print("\n=== Second Installation (Simulating Update) ===")
+        try:
+            cmd.install_app_dependencies(app)
+            dist_info_count2 = count_dist_info_dirs(app_packages_path)
+            so_file_count2 = count_so_files(app_packages_path)
+            print(f"Dist-info dirs after second install: {dist_info_count2}")
+            print(f".so files after second install: {so_file_count2}")
+            
+            # Check if old artifacts were removed
+            if dist_info_count2 < dist_info_count_manual:
+                print("✓ Old dist-info directories were cleaned up")
+            else:
+                print("✗ Old dist-info directories were NOT cleaned up - ISSUE REPRODUCED")
+                
+            if so_file_count2 < so_file_count_manual:
+                print("✓ Old .so files were cleaned up")
+            else:
+                print("✗ Old .so files were NOT cleaned up - ISSUE REPRODUCED")
+                
+        except Exception as e:
+            print(f"Second install failed: {e}")
+            return
+
+
+if __name__ == "__main__":
+    main()

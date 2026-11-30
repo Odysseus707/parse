@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+
+import struct
+from pydicom.encaps import encapsulate, encapsulate_extended
+
+print("Reproducing the issue...")
+frames = [bytes([1]), bytes([2]), bytes([3])]
+print("Input frames:", [len(f) for f in frames])
+
+eot_encapsulated, eot, eot_lengths = encapsulate_extended(frames)
+print("EOT encapsulated length:", len(eot_encapsulated))
+positions = struct.unpack(f'<{len(frames)}Q', eot)
+lengths = struct.unpack(f'<{len(frames)}Q', eot_lengths)
+print("eot positions", positions)
+print("eot lengths", lengths)
+
+bot_encapsulated = encapsulate(frames)
+print("BOT encapsulated length:", len(bot_encapsulated))
+print("BOT encapsulated hex:", bot_encapsulated.hex())
+
+# Decode BOT structure
+# First 8 bytes: Item tag (FEFF, E000) + length (0C000000 = 12 bytes)
+# Next 12 bytes: BOT data (3 * 4 bytes each for uint32)
+# Next bytes: Frame data with Item tags
+
+# Extract BOT values (after first 8 bytes header)
+bot_header_size = 8
+bot_data_start = bot_header_size
+bot_data_length = 4 * len(frames)  # 4 bytes per uint32 position
+bot_positions_data = bot_encapsulated[bot_data_start:bot_data_start + bot_data_length]
+print("BOT positions raw data length:", len(bot_positions_data))
+print("BOT positions raw data hex:", bot_positions_data.hex())
+
+bot_positions = struct.unpack(f'<{len(frames)}L', bot_positions_data)
+print("bot positions", bot_positions)
+
+# Now let's understand what the BOT positions represent
+# They should be offsets to where each frame starts in the pixel data
+print("\nAnalyzing the difference:")
+print("EOT shows increments of:", [positions[i+1] - positions[i] for i in range(len(positions)-1)])
+print("BOT shows increments of:", [bot_positions[i+1] - bot_positions[i] for i in range(len(bot_positions)-1)])
+
+# Let's also examine the actual frame data to see padding
+print("\nExamining frame structure:")
+offset = 8 + 4*len(frames)  # Skip BOT header and positions
+for i in range(len(frames)):
+    item_tag = bot_encapsulated[offset:offset+4]
+    item_len = struct.unpack('<L', bot_encapsulated[offset+4:offset+8])[0]
+    frame_data = bot_encapsulated[offset+8:offset+8+item_len]
+    print(f"Frame {i}: tag={item_tag.hex()}, len={item_len}, data={frame_data.hex()}")
+    offset += 8 + item_len

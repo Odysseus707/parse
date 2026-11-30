@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Debug the pyproject.toml modification with a real locked repository."""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+
+
+def create_test_with_lock():
+    """Create a test with proper lock files and debug the modification."""
+    
+    # Create temporary directory
+    temp_dir = Path(tempfile.mkdtemp(prefix="debug_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create lib-a package
+        lib_a_dir = temp_dir / "lib-a"
+        lib_a_dir.mkdir()
+        
+        # lib-a pyproject.toml
+        lib_a_pyproject = lib_a_dir / "pyproject.toml"
+        lib_a_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.1.0"
+description = ""
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+        
+        # lib-a package structure
+        lib_a_pkg = lib_a_dir / "lib_a"
+        lib_a_pkg.mkdir()
+        (lib_a_pkg / "__init__.py").write_text("")
+        
+        # Create main package with path dependency
+        main_dir = temp_dir / "main-package"
+        main_dir.mkdir()
+        
+        # main package pyproject.toml with path dependency
+        main_pyproject = main_dir / "pyproject.toml"
+        main_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-package"
+version = "1.0.0"
+description = ""
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = {path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+        
+        # main package structure
+        main_pkg = main_dir / "main_package"
+        main_pkg.mkdir()
+        (main_pkg / "__init__.py").write_text("")
+        
+        # Change to main package directory and create lock file
+        original_cwd = os.getcwd()
+        os.chdir(main_dir)
+        
+        print("Creating lock file...")
+        result = os.system("poetry lock")
+        if result != 0:
+            print("❌ Failed to create lock file")
+            return
+            
+        print("Lock file created successfully!")
+        
+        # Now test the modification function with real locked repository
+        from poetry.console.application import Application
+        from poetry_plugin_mono_repo_deps.plugin import Config, modify_pyproject_toml_content
+        
+        # Load the actual poetry instance
+        app = Application()
+        poetry = app.poetry
+        
+        # Create config
+        config = Config(
+            enabled=True,
+            commands=["build", "export"],
+            constraint="~=",
+            source_types=["file", "directory"],
+            only_develop=False
+        )
+        
+        # Read the original pyproject.toml
+        original_content = main_pyproject.read_text()
+        print("\nOriginal pyproject.toml content:")
+        print("=" * 50)
+        print(original_content)
+        print("=" * 50)
+        
+        # Test modification
+        modified_content = modify_pyproject_toml_content(original_content, config, poetry)
+        
+        print("\nModified pyproject.toml content:")
+        print("=" * 50)
+        print(modified_content)
+        print("=" * 50)
+        
+        # Check if modification occurred
+        if "lib-a = \"~=" in modified_content:
+            print("✅ SUCCESS: Path dependency was replaced!")
+        elif modified_content == original_content:
+            print("ℹ️  INFO: Content unchanged (might be expected)")
+        else:
+            print("? Unclear if modification occurred")
+            
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up: {temp_dir}")
+
+
+if __name__ == "__main__":
+    create_test_with_lock()

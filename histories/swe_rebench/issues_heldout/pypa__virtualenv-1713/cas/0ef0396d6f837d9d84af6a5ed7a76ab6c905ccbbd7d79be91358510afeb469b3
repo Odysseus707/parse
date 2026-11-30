@@ -1,0 +1,126 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the issue where --no-pip, --no-wheel, --no-setuptools flags
+are ignored when creating virtual environments from within existing environments.
+"""
+
+import os
+import sys
+import tempfile
+import subprocess
+import shutil
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, and return code."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    return result
+
+
+def main():
+    """Reproduce the issue step by step."""
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in: {temp_path}")
+        
+        # Step 1: Create first environment
+        print("\n=== Step 1: Create first environment ===")
+        one_env = temp_path / "one"
+        result = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if result.returncode != 0:
+            print("Failed to create first environment")
+            return 1
+            
+        # Step 2: Install virtualenv in first environment
+        print("\n=== Step 2: Install virtualenv in first environment ===")
+        pip_path = one_env / "bin" / "pip"
+        if not pip_path.exists():
+            pip_path = one_env / "Scripts" / "pip.exe"  # Windows
+        
+        result = run_cmd([str(one_env / "bin" / "python"), "-m", "pip", "install", "virtualenv"])
+        if result.returncode != 0:
+            print("Failed to install virtualenv in first environment")
+            return 1
+            
+        # Step 3: Create second environment with --no-pip from first environment
+        print("\n=== Step 3: Create second environment with --no-pip ===")
+        two_env = temp_path / "two"
+        virtualenv_script = one_env / "bin" / "python"
+        if not virtualenv_script.exists():
+            virtualenv_script = one_env / "Scripts" / "python.exe"  # Windows
+            
+        result = run_cmd([
+            str(virtualenv_script), "-m", "virtualenv", str(two_env), "--no-pip", "-v"
+        ])
+        if result.returncode != 0:
+            print("Failed to create second environment")
+            return 1
+            
+        # Step 4: Check if pip is installed (it shouldn't be!)
+        print("\n=== Step 4: Check if pip is installed ===")
+        pip_check_script = two_env / "bin" / "pip"
+        if not pip_check_script.exists():
+            pip_check_script = two_env / "Scripts" / "pip.exe"  # Windows
+            
+        if pip_check_script.exists():
+            print("❌ ISSUE REPRODUCED: pip was installed despite --no-pip flag!")
+            
+            # Let's also check if we can run pip
+            python_script = two_env / "bin" / "python"
+            if not python_script.exists():
+                python_script = two_env / "Scripts" / "python.exe"  # Windows
+                
+            result = run_cmd([str(python_script), "-m", "pip", "--version"])
+            if result.returncode == 0:
+                print("❌ CONFIRMED: pip is functional in the second environment")
+                return 1  # Issue reproduced
+            else:
+                print("⚠️  Pip exists but is not functional")
+        else:
+            print("✅ GOOD: pip was correctly NOT installed")
+            
+        # Also test --no-setuptools and --no-wheel
+        print("\n=== Step 5: Test --no-setuptools and --no-wheel ===")
+        three_env = temp_path / "three"
+        result = run_cmd([
+            str(virtualenv_script), "-m", "virtualenv", str(three_env), 
+            "--no-pip", "--no-setuptools", "--no-wheel", "-v"
+        ])
+        if result.returncode != 0:
+            print("Failed to create third environment")
+            return 1
+            
+        # Check what's installed
+        site_packages = three_env / "lib" / "python*" / "site-packages"
+        if not site_packages.exists():
+            # Try alternative paths for different structures
+            site_packages = list(three_env.glob("lib/python*/site-packages"))
+            if site_packages:
+                site_packages = site_packages[0]
+                
+        if site_packages.exists():
+            installed_packages = [d.name for d in site_packages.iterdir() if d.is_dir()]
+            pip_related = [pkg for pkg in installed_packages if any(name in pkg.lower() for name in ['pip', 'setuptools', 'wheel'])]
+            if pip_related:
+                print(f"❌ ISSUE REPRODUCED: Found packages despite --no-* flags: {pip_related}")
+                return 1
+            else:
+                print("✅ GOOD: No pip/setuptools/wheel packages found")
+        else:
+            print("⚠️  Could not check site-packages directory")
+            
+    print("\n✅ Test completed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+Simple verification that the fix works correctly.
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+import http
+
+
+def verify_fix():
+    """Verify that problematic status codes don't have content"""
+    print("=== Verifying Fix ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create routes that reference the problematic status codes to force loading
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/continue')
+    @blp.alt_response(100, description="Continue")
+    def continue_func():
+        return {'message': 'test'}
+        
+    @blp.route('/nocontent') 
+    @blp.alt_response(204, description="No Content")
+    def nocontent_func():
+        return {'message': 'test'}
+        
+    @blp.route('/notmodified')
+    @blp.alt_response(304, description="Not Modified")
+    def notmodified_func():
+        return {'message': 'test'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check components for the problematic status codes
+        components = spec_dict.get('components', {})
+        responses = components.get('responses', {})
+        
+        problem_codes = {
+            'CONTINUE': 100,
+            'SWITCHING_PROTOCOLS': 101,
+            'PROCESSING': 102,
+            'EARLY_HINTS': 103,
+            'NO_CONTENT': 204,
+            'NOT_MODIFIED': 304
+        }
+        
+        print("Verifying problematic status codes:")
+        all_correct = True
+        
+        for name, code in problem_codes.items():
+            if name in responses:
+                response_def = responses[name]
+                has_content = 'content' in response_def
+                print(f"  {code} ({name}): {'Has content' if has_content else 'No content'}")
+                
+                if has_content:
+                    print(f"    ❌ WRONG: Should not have content")
+                    print(f"    Details: {json.dumps(response_def, indent=2)}")
+                    all_correct = False
+                else:
+                    print(f"    ✅ CORRECT: No content as expected")
+            else:
+                print(f"  {code} ({name}): Not found in components")
+        
+        # Also check that normal status codes still have content
+        normal_codes = {
+            'BAD_REQUEST': 400,
+            'UNAUTHORIZED': 401,
+            'FORBIDDEN': 403,
+            'NOT_FOUND': 404,
+            'INTERNAL_SERVER_ERROR': 500
+        }
+        
+        print("\nVerifying normal status codes still have content:")
+        for name, code in normal_codes.items():
+            if name in responses:
+                response_def = responses[name]
+                has_content = 'content' in response_def
+                print(f"  {code} ({name}): {'Has content' if has_content else 'No content'}")
+                
+                if has_content:
+                    print(f"    ✅ CORRECT: Has content as expected")
+                else:
+                    print(f"    ❌ WRONG: Should have content")
+                    all_correct = False
+            else:
+                print(f"  {code} ({name}): Not found in components")
+        
+        if all_correct:
+            print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")
+        else:
+            print("\n❌ SOME TESTS FAILED - Fix needs adjustment")
+            
+        return all_correct
+
+
+if __name__ == '__main__':
+    verify_fix()

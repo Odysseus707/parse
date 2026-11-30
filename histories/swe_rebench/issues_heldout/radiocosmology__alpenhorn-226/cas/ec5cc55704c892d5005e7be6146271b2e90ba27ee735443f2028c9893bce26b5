@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Script to reproduce the issue with daemon not deleting suspect/corrupt files."""
+
+import os
+import sys
+import tempfile
+import shutil
+from unittest.mock import MagicMock, patch
+
+# Add the alpenhorn module to the path
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+from alpenhorn.db import database_proxy, connect
+from alpenhorn.db.storage import StorageGroup, StorageNode
+from alpenhorn.db.archive import ArchiveFile, ArchiveFileCopy
+from alpenhorn.daemon.update import UpdateableNode
+from alpenhorn.scheduler.queue import FairMultiFIFOQueue
+
+
+def setup_test_db():
+    """Set up a test database."""
+    # Use an in-memory SQLite database for testing
+    db = connect.sqlite3(None)
+    database_proxy.initialize(db)
+    
+    # Create tables
+    db.create_tables([StorageGroup, StorageNode, ArchiveFile, ArchiveFileCopy], safe=True)
+    
+    return db
+
+
+def test_current_behavior():
+    """Test the current behavior to reproduce the issue."""
+    print("=== Testing Current Behavior ===")
+    
+    # Setup
+    db = setup_test_db()
+    
+    # Create test data
+    group = StorageGroup.create(name="test_group")
+    node = StorageNode.create(
+        name="test_node",
+        group=group,
+        storage_type="F",
+        min_avail_gb=1.0,
+        avail_gb=0.5,  # Under minimum
+        under_min=True
+    )
+    
+    acq = ArchiveAcq.create(name="test_acq")
+    
+    # Create files with different has_file/wants_file combinations
+    file_good = ArchiveFile.create(name="good_file", acq=acq, size_b=1000)
+    file_corrupt = ArchiveFile.create(name="corrupt_file", acq=acq, size_b=1000)
+    file_missing = ArchiveFile.create(name="missing_file", acq=acq, size_b=1000)
+    
+    # Good file (should be deleted when wants_file='N')
+    copy_good_N = ArchiveFileCopy.create(
+        node=node, file=file_good, has_file="Y", wants_file="N"
+    )
+    
+    # Corrupt file with wants_file='N' (should be deleted but currently isn't)
+    copy_corrupt_N = ArchiveFileCopy.create(
+        node=node, file=file_corrupt, has_file="X", wants_file="N"
+    )
+    
+    # Missing file with wants_file='N' (should be deleted but currently isn't)
+    copy_missing_N = ArchiveFileCopy.create(
+        node=node, file=file_missing, has_file="M", wants_file="N"
+    )
+    
+    # Corrupt file with wants_file='Y' (should not be deleted)
+    copy_corrupt_Y = ArchiveFileCopy.create(
+        node=node, file=file_corrupt, has_file="X", wants_file="Y"
+    )
+    
+    print(f"Created test files:")
+    print(f"  Good file (Y,N): id={copy_good_N.id}")
+    print(f"  Corrupt file (X,N): id={copy_corrupt_N.id}")
+    print(f"  Missing file (M,N): id={copy_missing_N.id}")
+    print(f"  Corrupt file (X,Y): id={copy_corrupt_Y.id}")
+    
+    # Create UpdateableNode
+    queue = FairMultiFIFOQueue()
+    unode = UpdateableNode(queue, node)
+    
+    # Mock the IO delete method to capture what gets deleted
+    deleted_copies = []
+    def mock_delete(copies):
+        deleted_copies.extend([copy.id for copy in copies])
+        print(f"Mock delete called with {len(copies)} copies: {[copy.id for copy in copies]}")
+    
+    with patch.object(unode.io, 'delete', side_effect=mock_delete):
+        print("\nCalling update_delete()...")
+        unode.update_delete()
+        
+    print(f"\nDeleted copy IDs: {deleted_copies}")
+    
+    # Check what should have been deleted vs what was actually deleted
+    expected_deletions = [copy_good_N.id]  # Only the good file should be deleted currently
+    corrupt_should_be_deleted = [copy_corrupt_N.id, copy_missing_N.id]  # These should also be deleted
+    
+    print(f"\nExpected deletions: {expected_deletions}")
+    print(f"Actually deleted: {deleted_copies}")
+    print(f"Should also delete (but didn't): {corrupt_should_be_deleted}")
+    
+    # The issue: corrupt/missing files with wants_file='N' are not being deleted
+    missing_deletions = set(corrupt_should_be_deleted) - set(deleted_copies)
+    if missing_deletions:
+        print(f"\n❌ ISSUE CONFIRMED: Files with has_file='X'/'M' and wants_file='N' are NOT being deleted!")
+        print(f"   Missing deletions: {missing_deletions}")
+        return False
+    else:
+        print(f"\n✅ Issue appears to be fixed!")
+        return True
+
+
+def test_check_logic():
+    """Test that corrupt files with wants_file='N' are not being checked."""
+    print("\n=== Testing Check Logic ===")
+    
+    # Setup
+    db = setup_test_db()
+    
+    # Create test data
+    group = StorageGroup.create(name="test_group")
+    node = StorageNode.create(
+        name="test_node",
+        group=group,
+        storage_type="F"
+    )
+    
+    acq = ArchiveAcq.create(name="test_acq")
+    
+    # Create files with different has_file/wants_file combinations
+    file_corrupt_N = ArchiveFile.create(name="corrupt_N", acq=acq, size_b=1000)
+    file_missing_N = ArchiveFile.create(name="missing_N", acq=acq, size_b=1000)
+    file_missing_Y = ArchiveFile.create(name="missing_Y", acq=acq, size_b=1000)
+    
+    # Corrupt file with wants_file='N' (should NOT be checked)
+    copy_corrupt_N = ArchiveFileCopy.create(
+        node=node, file=file_corrupt_N, has_file="X", wants_file="N"
+    )
+    
+    # Missing file with wants_file='N' (should NOT be checked)
+    copy_missing_N = ArchiveFileCopy.create(
+        node=node, file=file_missing_N, has_file="M", wants_file="N"
+    )
+    
+    # Missing file with wants_file='Y' (should be checked)
+    copy_missing_Y = ArchiveFileCopy.create(
+        node=node, file=file_missing_Y, has_file="M", wants_file="Y"
+    )
+    
+    print(f"Created test files for checking:")
+    print(f"  Corrupt file (X,N): id={copy_corrupt_N.id}")
+    print(f"  Missing file (M,N): id={copy_missing_N.id}")
+    print(f"  Missing file (M,Y): id={copy_missing_Y.id}")
+    
+    # Create UpdateableNode
+    queue = FairMultiFIFOQueue()
+    unode = UpdateableNode(queue, node)
+    
+    # Mock the IO check method to capture what gets checked
+    checked_copies = []
+    def mock_check(copy):
+        checked_copies.append(copy.id)
+        print(f"Mock check called for copy id={copy.id} (has_file={copy.has_file}, wants_file={copy.wants_file})")
+    
+    with patch.object(unode.io, 'check', side_effect=mock_check):
+        print("\nCalling the check logic (simulating node update)...")
+        # This mimics the check logic in update_node method around lines 452-463
+        for copy in ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == unode.db, ArchiveFileCopy.has_file == "M"
+        ):
+            print(f"  Checking copy id={copy.id} (has_file={copy.has_file}, wants_file={copy.wants_file})")
+            
+            # Dispatch integrity check to I/O layer
+            unode.io.check(copy)
+        
+    print(f"\nChecked copy IDs: {checked_copies}")
+    
+    # Check what should have been checked vs what was actually checked
+    expected_checks = [copy_missing_Y.id]  # Only the M,Y file should be checked
+    should_not_check = [copy_corrupt_N.id, copy_missing_N.id]  # These should NOT be checked
+    
+    print(f"\nExpected checks: {expected_checks}")
+    print(f"Actually checked: {checked_copies}")
+    print(f"Should NOT check (but might have): {should_not_check}")
+    
+    # The issue: files with has_file='M' and wants_file='N' are being checked unnecessarily
+    unnecessary_checks = set(should_not_check) & set(checked_copies)
+    if unnecessary_checks:
+        print(f"\n❌ ISSUE CONFIRMED: Files with has_file='M' and wants_file='N' are being checked!")
+        print(f"   Unnecessary checks: {unnecessary_checks}")
+        return False
+    else:
+        print(f"\n✅ Check logic appears to be correct!")
+        return True
+
+
+if __name__ == "__main__":
+    print("Testing issue reproduction for daemon deletion of suspect/corrupt files\n")
+    
+    # Import ArchiveAcq here to avoid circular import issues
+    from alpenhorn.db.acquisition import ArchiveAcq
+    
+    success1 = test_current_behavior()
+    success2 = test_check_logic()
+    
+    if not success1 or not success2:
+        print(f"\n🔴 Issues confirmed. Implementation needed.")
+        sys.exit(1)
+    else:
+        print(f"\n🟢 All tests passed. Issue appears to be fixed.")
+        sys.exit(0)

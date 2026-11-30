@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the empty name validation fix.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from moto import mock_ec2
+from moto.ec2.models.amis import AMIS
+from moto.ec2 import ec2_backends
+
+from aec.command.ec2 import launch, describe, terminate, start, stop
+from aec.util.config import Config
+
+def test_edge_cases():
+    """Test various edge cases for name validation."""
+    
+    # Set up mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config: Config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    print("=== Testing Edge Cases ===")
+    
+    # Launch one instance for testing
+    print("1. Launching test instance...")
+    ami_id = AMIS[0]["ami_id"]
+    instance = launch(config, "test-instance", ami_id)
+    instance_id = instance[0]["InstanceId"]
+    print(f"   Launched: test-instance ({instance_id})")
+    
+    # Test valid operations still work
+    print("\n2. Testing valid operations...")
+    
+    # Test with valid name
+    try:
+        result = describe(config, "test-instance")
+        print(f"   ✓ describe('test-instance') works: found {len(result)} instances")
+    except Exception as e:
+        print(f"   ✗ describe('test-instance') failed: {e}")
+    
+    # Test with valid instance ID
+    try:
+        result = describe(config, instance_id)
+        print(f"   ✓ describe('{instance_id}') works: found {len(result)} instances")
+    except Exception as e:
+        print(f"   ✗ describe('{instance_id}') failed: {e}")
+    
+    # Test edge cases that should be rejected
+    print("\n3. Testing edge cases that should be rejected...")
+    
+    edge_cases = [
+        ("", "empty string"),
+        (None, "None value"),
+        ("   ", "whitespace only"),
+    ]
+    
+    for name_value, description in edge_cases:
+        print(f"\n   Testing {description}: '{repr(name_value)}'")
+        
+        # Test terminate
+        try:
+            terminate(config, name_value)
+            print(f"     ✗ terminate accepted {description} (should be rejected)")
+        except (ValueError, TypeError) as e:
+            print(f"     ✓ terminate rejected {description}: {e}")
+        except Exception as e:
+            print(f"     ? terminate had unexpected error: {e}")
+            
+        # Test start
+        try:
+            start(config, name_value)
+            print(f"     ✗ start accepted {description} (should be rejected)")
+        except (ValueError, TypeError) as e:
+            print(f"     ✓ start rejected {description}: {e}")
+        except Exception as e:
+            print(f"     ? start had unexpected error: {e}")
+            
+        # Test stop
+        try:
+            stop(config, name_value)
+            print(f"     ✗ stop accepted {description} (should be rejected)")
+        except (ValueError, TypeError) as e:
+            print(f"     ✓ stop rejected {description}: {e}")
+        except Exception as e:
+            print(f"     ? stop had unexpected error: {e}")
+    
+    # Verify instance still exists
+    print("\n4. Verifying instance still exists...")
+    remaining = describe(config)
+    print(f"   Remaining instances: {len(remaining)}")
+    if len(remaining) == 1:
+        print("   ✓ No instances were accidentally terminated")
+    else:
+        print("   ✗ Instances were incorrectly affected")
+    
+    mock.stop()
+
+if __name__ == "__main__":
+    test_edge_cases()

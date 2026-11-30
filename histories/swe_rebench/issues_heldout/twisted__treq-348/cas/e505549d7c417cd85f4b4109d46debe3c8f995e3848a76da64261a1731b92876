@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+More comprehensive test showing the transport issue.
+"""
+
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.internet.protocol import Protocol
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.testing import StringTransport
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from treq.content import collect, _BodyCollector
+
+
+def test_body_collector_exception_handling():
+    """Test _BodyCollector's behavior when collector throws exception."""
+    print("Testing _BodyCollector exception handling...")
+    
+    # Create a finished deferred
+    finished = Deferred()
+    
+    # Create a failing collector
+    call_count = 0
+    def failing_collector(data):
+        nonlocal call_count
+        call_count += 1
+        if call_count >= 2:
+            raise RuntimeError("Collector intentionally failing")
+        return len(data)
+    
+    # Create BodyCollector
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Create transport and connect
+    transport = StringTransport()
+    collector.makeConnection(transport)
+    
+    print(f"Initial transport state - disconnecting: {transport.disconnecting}")
+    
+    # Send first chunk - should work
+    try:
+        collector.dataReceived(b'first')
+        print("First chunk processed successfully")
+        print(f"Transport state after first chunk: {transport.disconnecting}")
+    except Exception as e:
+        print(f"Unexpected error on first chunk: {e}")
+        return
+    
+    # Send second chunk - should trigger exception
+    try:
+        collector.dataReceived(b'second')
+        print("ERROR: Second chunk should have failed!")
+    except Exception as e:
+        print(f"Expected exception on second chunk: {e}")
+        print(f"Transport state after exception: {transport.disconnecting}")
+        
+        # This is the problem - transport.disconnecting should be True
+        if not transport.disconnecting:
+            print("BUG CONFIRMED: Transport was not closed after collector exception!")
+        else:
+            print("Transport correctly closed")
+    
+    # Try sending third chunk to prove the issue
+    try:
+        collector.dataReceived(b'third')
+        print("Third chunk processed - PROBLEM: Should not receive more data!")
+    except Exception as e:
+        print(f"Exception on third chunk: {e}")
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("TESTING BODY COLLECTOR EXCEPTION HANDLING")
+    print("=" * 60)
+    test_body_collector_exception_handling()
+    print("=" * 60)

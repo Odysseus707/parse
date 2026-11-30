@@ -1,0 +1,271 @@
+edit r9/reproduce_issue.py
+- #!/usr/bin/env python3
+"""
+Script to reproduce the bug with fdem.Simulation1DLayered failing for more than one receiver.
+"""
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+
+def test_single_receiver():
+    """Test with single receiver - should work"""
+    print("Testing single receiver...")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3, 1e4]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([10.0, 0.0, 30.0])  # Single receiver
+    
+    # Create receiver and source
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    # Create simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigma=sigma
+    )
+    
+    # Test prediction
+    try:
+        dpred = simulation.dpred(sigma)
+        print(f"Single receiver test PASSED. Prediction shape: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"Single receiver test FAILED: {e}")
+        return False
+
+def test_multiple_receivers():
+    """Test with multiple receivers - should fail with current bug"""
+    print("\nTesting multiple receivers...")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3, 1e4]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # Two receivers
+    
+    # Create receivers and source
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    # Create simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigma=sigma
+    )
+    
+    # Test prediction
+    try:
+        dpred = simulation.dpred(sigma)
+        print(f"Multiple receiver test PASSED. Prediction shape: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"Multiple receiver test FAILED: {e}")
+        return False
+
+def test_multiple_sources_multiple_receivers():
+    """Test with multiple sources, each having multiple receivers"""
+    print("\nTesting multiple sources with multiple receivers...")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3, 1e4]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    # Create multiple sources with multiple receivers
+    source_list = []
+    for freq in frequencies:
+        receiver = fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations, orientation="z", component="both"
+        )
+        source = fdem.sources.MagDipole(
+            [receiver], frequency=freq, location=source_location
+        )
+        source_list.append(source)
+    
+    survey = fdem.Survey(source_list)
+    
+    # Create simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigma=sigma
+    )
+    
+    # Test prediction
+    try:
+        dpred = simulation.dpred(sigma)
+        print(f"Multiple sources/receivers test PASSED. Prediction shape: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"Multiple sources/receivers test FAILED: {e}")
+        return False
++ #!/usr/bin/env python3
+"""
+Script to reproduce the bug with fdem.Simulation1DLayered failing for more than one receiver.
+"""
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+from scipy.constants import mu_0
+
+def create_simulation_with_maps(thicknesses, sigma, survey):
+    """Create simulation with proper mappings"""
+    nlayers = len(thicknesses) + 1
+    
+    # Create wire map for parameters
+    wire_map = maps.Wires(
+        ("sigma", nlayers),
+        ("mu", nlayers), 
+        ("thicknesses", nlayers - 1),
+    )
+    
+    sigma_map = maps.ExpMap(nP=nlayers) * wire_map.sigma
+    mu_map = maps.ExpMap(nP=nlayers) * wire_map.mu
+    thicknesses_map = maps.ExpMap(nP=nlayers - 1) * wire_map.thicknesses
+    
+    # Create model vector
+    m_1D = np.r_[
+        np.log(sigma), np.log(np.ones(nlayers) * mu_0), np.log(thicknesses)
+    ]
+    
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        sigmaMap=sigma_map,
+        muMap=mu_map,
+        thicknessesMap=thicknesses_map,
+    )
+    
+    return simulation, m_1D
+
+def test_single_receiver():
+    """Test with single receiver - should work"""
+    print("Testing single receiver...")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([10.0, 0.0, 30.0])  # Single receiver
+    
+    # Create receiver and source
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    # Create simulation with maps
+    simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+    
+    # Test prediction
+    try:
+        dpred = simulation.dpred(m_1D)
+        print(f"Single receiver test PASSED. Prediction shape: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"Single receiver test FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_multiple_receivers():
+    """Test with multiple receivers - should fail with current bug"""
+    print("\nTesting multiple receivers...")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # Two receivers
+    
+    # Create receivers and source
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    # Create simulation with maps
+    simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+    
+    # Test prediction
+    try:
+        dpred = simulation.dpred(m_1D)
+        print(f"Multiple receiver test PASSED. Prediction shape: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"Multiple receiver test FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_multiple_sources_multiple_receivers():
+    """Test with multiple sources, each having multiple receivers"""
+    print("\nTesting multiple sources with multiple receivers...")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3, 1e4]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    # Create multiple sources with multiple receivers
+    source_list = []
+    for freq in frequencies:
+        receiver = fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations, orientation="z", component="both"
+        )
+        source = fdem.sources.MagDipole(
+            [receiver], frequency=freq, location=source_location
+        )
+        source_list.append(source)
+    
+    survey = fdem.Survey(source_list)
+    
+    # Create simulation with maps
+    simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+    
+    # Test prediction
+    try:
+        dpred = simulation.dpred(m_1D)
+        print(f"Multiple sources/receivers test PASSED. Prediction shape: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"Multiple sources/receivers test FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False

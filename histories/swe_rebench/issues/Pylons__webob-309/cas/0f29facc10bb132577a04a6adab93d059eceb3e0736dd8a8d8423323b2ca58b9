@@ -1,0 +1,126 @@
+#!/usr/bin/env python
+"""
+Test to verify that multipart field names with None values are handled correctly.
+This test validates the fix for the issue where AttributeError was raised
+when field.name was None.
+"""
+
+import cgi
+import pytest
+from io import BytesIO
+from webob.request import Transcoder
+
+
+def test_transcode_fs_handles_none_field_name():
+    """
+    Test that transcode_fs handles fields with None names without raising AttributeError.
+    
+    This reproduces the exact issue from the bug report where field.name could be None
+    according to FieldStorage documentation, but the decode operation would fail.
+    """
+    
+    # Create a multipart body that results in a None field name
+    # This happens when there's no 'name' parameter in Content-Disposition
+    body = BytesIO(b'''\
+--BOUNDARY\r\n\
+\r\n\
+value_without_name\r\n\
+--BOUNDARY--''')
+    
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=BOUNDARY',
+        'CONTENT_LENGTH': '52',
+    }
+    
+    # Parse the multipart data - this will create a field with name=None
+    fs = cgi.FieldStorage(fp=body, environ=environ, keep_blank_values=True)
+    
+    # Verify we have a None field name (this is valid per FieldStorage docs)
+    assert len(fs.list) > 0
+    assert fs.list[0].name is None
+    
+    # Create transcoder
+    t = Transcoder('latin1')
+    
+    # The fix should prevent AttributeError from being raised during decode step
+    # Note: _encode_multipart will still assert on None names, but that's a separate issue
+    # The important thing is that we don't get AttributeError during the decode step
+    try:
+        fout = t.transcode_fs(fs, 'multipart/form-data; boundary=BOUNDARY')
+        # If we get here, the decode step worked (even if encoding fails later)
+        assert True
+    except AssertionError as e:
+        # This is the expected assertion from _encode_multipart, not the decode error
+        assert 'Value associated with no name' in str(e)
+    except AttributeError as e:
+        # This would be the bug - AttributeError during decode step
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            pytest.fail(f"The original bug is not fixed: {e}")
+        else:
+            raise
+
+
+def test_transcode_fs_handles_none_filename():
+    """
+    Test that transcode_fs also handles None filenames correctly.
+    """
+    
+    # Create a field storage with None filename (edge case)
+    class MockField:
+        def __init__(self):
+            self.name = 'test_field'
+            self.filename = None
+            self.value = 'test_value'
+    
+    class MockFS:
+        def __init__(self):
+            self.list = [MockField()]
+    
+    fs = MockFS()
+    t = Transcoder('latin1')
+    
+    # Should not raise AttributeError when handling None filename
+    try:
+        fout = t.transcode_fs(fs, 'multipart/form-data; boundary=TEST')
+        # If we get here, the decode step worked
+        assert True
+    except AssertionError:
+        # Expected from _encode_multipart
+        pass
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            pytest.fail(f"Bug not fixed for filename: {e}")
+        else:
+            raise
+
+
+def test_decode_function_handles_none_py2_mode():
+    """
+    Test that the PY2 decode function handles None correctly.
+    """
+    
+    # Simulate PY2 mode by directly testing the decode function logic
+    charset = 'latin1'
+    errors = 'strict'
+    
+    def py2_decode_fixed(b):
+        """The fixed version of the PY2 decode function."""
+        if b is None:
+            return b
+        return b.decode(charset, errors)
+    
+    # Should handle None without error
+    result = py2_decode_fixed(None)
+    assert result is None
+    
+    # Should still work with normal strings
+    result = py2_decode_fixed(b'test')
+    assert result == 'test'
+
+
+if __name__ == '__main__':
+    test_transcode_fs_handles_none_field_name()
+    test_transcode_fs_handles_none_filename()
+    test_decode_function_handles_none_py2_mode()
+    print("All tests passed!")

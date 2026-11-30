@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Test script to demonstrate the desired adaptive behavior.
+
+This simulates what we want to achieve:
+1. Fast store creation (no pre-creation of directories)
+2. Smart store operations (try first, create directory if needed)
+3. Performance optimization for subsequent operations
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+
+
+class AdaptivePosixFS(PosixFS):
+    """Modified PosixFS that tries first and creates directories only if needed"""
+    
+    def store(self, name, value):
+        if not self.opened:
+            raise Exception("Backend must be open")
+        
+        from pathlib import Path
+        path = self._validate_join(name)
+        tmp_dir = path.parent
+        
+        # Try to store directly first (assuming directory exists)
+        try:
+            # write to a differently named temp file in same directory first,
+            # so the store never sees partially written data.
+            import tempfile
+            import os
+            from borgstore.constants import TMP_SUFFIX
+            
+            with tempfile.NamedTemporaryFile(suffix=TMP_SUFFIX, dir=tmp_dir, delete=False) as f:
+                f.write(value)
+                if self.do_fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp_path = Path(f.name)
+            # all written and synced to disk, rename it to the final name:
+            tmp_path.replace(path)
+            return  # Success!
+        except FileNotFoundError:
+            # Directory doesn't exist, create it and retry
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            # Retry the operation
+            with tempfile.NamedTemporaryFile(suffix=TMP_SUFFIX, dir=tmp_dir, delete=False) as f:
+                f.write(value)
+                if self.do_fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp_path = Path(f.name)
+            tmp_path.replace(path)
+    
+    def move(self, curr_name, new_name):
+        if not self.opened:
+            raise Exception("Backend must be open")
+        
+        from pathlib import Path
+        from borgstore.backends.errors import ObjectNotFound
+        
+        curr_path = self._validate_join(curr_name)
+        new_path = self._validate_join(new_name)
+        
+        # Try to move directly first
+        try:
+            curr_path.replace(new_path)
+            return  # Success!
+        except FileNotFoundError:
+            # Either source doesn't exist or destination directory doesn't exist
+            # Check if source exists
+            if not curr_path.exists():
+                raise ObjectNotFound(curr_name) from None
+            # Destination directory doesn't exist, create it and retry
+            new_path.parent.mkdir(parents=True, exist_ok=True)
+            curr_path.replace(new_path)
+
+
+def test_adaptive_behavior():
+    """Test the adaptive behavior we want to implement"""
+    print("=== Testing adaptive behavior ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Create backend with adaptive behavior
+        backend = AdaptivePosixFS(store_path)
+        backend.precreate_dirs = False  # Don't pre-create directories
+        
+        store = Store(backend=backend, levels={"test": [0, 1, 2]})
+        
+        # Fast store creation (no directory pre-creation)
+        start_time = time.time()
+        store.create()
+        creation_time = time.time() - start_time
+        
+        print(f"Adaptive store creation time: {creation_time:.6f}s")
+        
+        # Test storing data - first operation will create directory
+        store.open()
+        try:
+            start_time = time.time()
+            store.store("test/abcdef1234567890", b"test data")
+            first_store_time = time.time() - start_time
+            print(f"First store operation time: {first_store_time:.6f}s")
+            
+            # Subsequent operations should be faster (directory already exists)
+            start_time = time.time()
+            store.store("test/abcdef1234567891", b"test data 2")
+            second_store_time = time.time() - start_time
+            print(f"Second store operation time: {second_store_time:.6f}s")
+            print(f"Speedup: {first_store_time/second_store_time:.1f}x")
+            
+            # Load the data back
+            data1 = store.load("test/abcdef1234567890")
+            data2 = store.load("test/abcdef1234567891")
+            print(f"Loaded data1: {data1}")
+            print(f"Loaded data2: {data2}")
+            
+        finally:
+            store.close()
+
+
+def test_nested_directories():
+    """Test with deeply nested directories"""
+    print("\n=== Testing nested directories ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Create backend with adaptive behavior
+        backend = AdaptivePosixFS(store_path)
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"data": [2]})  # Level 2 nesting
+        
+        store.create()
+        store.open()
+        try:
+            # This should create the nested directory structure on demand
+            start_time = time.time()
+            store.store("data/abcdef1234567890", b"nested test data")
+            store_time = time.time() - start_time
+            print(f"Nested store operation time: {store_time:.6f}s")
+            
+            # Load the data back
+            data = store.load("data/abcdef1234567890")
+            print(f"Loaded nested data: {data}")
+            
+            # Check that the directory structure was created
+            nested_dir = store_path / "data" / "ab" / "cd"
+            print(f"Nested directory exists: {nested_dir.exists()}")
+            
+        finally:
+            store.close()
+
+
+if __name__ == "__main__":
+    test_adaptive_behavior()
+    test_nested_directories()

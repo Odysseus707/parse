@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix handles various edge cases correctly.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+import os
+import toml
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """Mock command for comprehensive testing"""
+    
+    def __init__(self, base_path):
+        super().__init__(base_path=base_path, apps={})
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.bundle'.format(app=app)
+
+
+def setup_bundle_structure(bundle_path):
+    """Setup the required bundle structure with briefcase.toml"""
+    (bundle_path / 'path' / 'to' / 'app').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'app_packages').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'support').mkdir(parents=True, exist_ok=True)
+    
+    with (bundle_path / 'briefcase.toml').open('w') as f:
+        index = {
+            'paths': {
+                'app_path': 'path/to/app',
+                'app_packages_path': 'path/to/app_packages',
+                'support_path': 'path/to/support',
+            }
+        }
+        toml.dump(index, f)
+
+
+def test_case_1_empty_directory():
+    """Test case 1: app_packages directory exists but is empty"""
+    print("=== Test Case 1: Empty app_packages directory ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        command = MockCreateCommand(base_path=temp_path)
+        
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        command.apps['test-app'] = app
+        
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        app_packages_path = command.app_packages_path(app)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Ensure directory exists but is empty
+        assert app_packages_path.exists()
+        assert len(list(app_packages_path.iterdir())) == 0
+        print("✓ Directory exists and is empty")
+        
+        # Mock subprocess to avoid actual pip calls
+        original_run = command.subprocess.run
+        command.subprocess.run = lambda *args, **kwargs: type('MockResult', (), {'returncode': 0})()
+        
+        try:
+            command.install_app_dependencies(app)
+            print("✓ install_app_dependencies completed successfully on empty directory")
+            return True
+        except Exception as e:
+            print(f"❌ Failed: {e}")
+            return False
+        finally:
+            command.subprocess.run = original_run
+
+
+def test_case_2_no_app_packages_directory():
+    """Test case 2: app_packages directory doesn't exist at all"""
+    print("\n=== Test Case 2: Non-existent app_packages directory ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        command = MockCreateCommand(base_path=temp_path)
+        
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=['requests']
+        )
+        command.apps['test-app'] = app
+        
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        app_packages_path = command.app_packages_path(app)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Remove the directory to simulate it not existing
+        if app_packages_path.exists():
+            app_packages_path.rmdir()
+        
+        assert not app_packages_path.exists()
+        print("✓ Directory does not exist")
+        
+        # Mock subprocess to avoid actual pip calls
+        original_run = command.subprocess.run
+        command.subprocess.run = lambda *args, **kwargs: type('MockResult', (), {'returncode': 0})()
+        
+        try:
+            command.install_app_dependencies(app)
+            print("✓ install_app_dependencies completed successfully when directory doesn't exist")
+            # Directory should now exist
+            assert app_packages_path.exists()
+            print("✓ Directory was created")
+            return True
+        except Exception as e:
+            print(f"❌ Failed: {e}")
+            return False
+        finally:
+            command.subprocess.run = original_run
+
+
+def test_case_3_no_requirements():
+    """Test case 3: App has no requirements"""
+    print("\n=== Test Case 3: No requirements ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        command = MockCreateCommand(base_path=temp_path)
+        
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=None  # No requirements
+        )
+        command.apps['test-app'] = app
+        
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        app_packages_path = command.app_packages_path(app)
+        
+        # Add some mock artifacts to see if they get cleaned
+        (app_packages_path / "old_file.so").touch()
+        print("✓ Added mock artifact to app_packages")
+        
+        # Should not call subprocess at all
+        call_count = [0]  # Use list to allow modification in nested scope
+        original_run = command.subprocess.run
+        def counting_run(*args, **kwargs):
+            call_count[0] += 1
+            return original_run(*args, **kwargs)
+        command.subprocess.run = counting_run
+        
+        try:
+            command.install_app_dependencies(app)
+            print("✓ install_app_dependencies completed successfully with no requirements")
+            # Should not have called subprocess
+            if call_count[0] == 0:
+                print("✓ No subprocess calls made (correct for no requirements)")
+                # Old artifacts should still be there since no cleanup happens when no requirements
+                if (app_packages_path / "old_file.so").exists():
+                    print("✓ Old artifacts preserved (correct behavior for no requirements)")
+                    return True
+                else:
+                    print("❌ Old artifacts were incorrectly removed")
+                    return False
+            else:
+                print(f"❌ Unexpected subprocess calls made: {call_count[0]}")
+                return False
+        except Exception as e:
+            print(f"❌ Failed: {e}")
+            return False
+        finally:
+            command.subprocess.run = original_run
+
+
+def test_case_4_empty_requirements_list():
+    """Test case 4: App has empty requirements list"""
+    print("\n=== Test Case 4: Empty requirements list ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        command = MockCreateCommand(base_path=temp_path)
+        
+        app = AppConfig(
+            app_name='test-app',
+            formal_name='Test App',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test app',
+            sources=['src/test_app'],
+            requires=[]  # Empty requirements
+        )
+        command.apps['test-app'] = app
+        
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        app_packages_path = command.app_packages_path(app)
+        
+        # Add some mock artifacts
+        (app_packages_path / "old_file.so").touch()
+        print("✓ Added mock artifact to app_packages")
+        
+        # Should not call subprocess at all
+        call_count = [0]
+        original_run = command.subprocess.run
+        def counting_run(*args, **kwargs):
+            call_count[0] += 1
+            return original_run(*args, **kwargs)
+        command.subprocess.run = counting_run
+        
+        try:
+            command.install_app_dependencies(app)
+            print("✓ install_app_dependencies completed successfully with empty requirements")
+            # Should not have called subprocess
+            if call_count[0] == 0:
+                print("✓ No subprocess calls made (correct for empty requirements)")
+                # Old artifacts should still be there since no cleanup happens when no requirements processing
+                if (app_packages_path / "old_file.so").exists():
+                    print("✓ Old artifacts preserved (correct behavior for empty requirements)")
+                    return True
+                else:
+                    print("❌ Old artifacts were incorrectly removed")
+                    return False
+            else:
+                print(f"❌ Unexpected subprocess calls made: {call_count[0]}")
+                return False
+        except Exception as e:
+            print(f"❌ Failed: {e}")
+            return False
+        finally:
+            command.subprocess.run = original_run
+
+
+def main():
+    """Run all test cases"""
+    print("Running comprehensive tests for the app_packages cleanup fix...\n")
+    
+    results = []
+    results.append(test_case_1_empty_directory())
+    results.append(test_case_2_no_app_packages_directory())
+    results.append(test_case_3_no_requirements())
+    results.append(test_case_4_empty_requirements_list())
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {passed}/{total} test cases")
+    
+    if passed == total:
+        print("🎉 All comprehensive tests passed!")
+        return True
+    else:
+        print("💥 Some tests failed!")
+        return False
+
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

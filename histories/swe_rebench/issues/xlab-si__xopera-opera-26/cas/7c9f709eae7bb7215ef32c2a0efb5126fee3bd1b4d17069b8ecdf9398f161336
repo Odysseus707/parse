@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the ACTUAL bug: path resolution when full paths are used.
+"""
+
+import tempfile
+import pathlib
+import os
+from opera.parser import tosca
+
+
+def create_full_path_bug_scenario():
+    """Create scenario where full path to template causes path resolution issues."""
+    
+    # Create temporary directory (this simulates where the files actually are)
+    actual_dir = tempfile.mkdtemp()
+    print(f"Created actual directory: {actual_dir}")
+    
+    # Create main service template with artifact in same directory
+    main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test.type:
+    derived_from: tosca.nodes.Root
+    artifacts:
+      config_script:
+        type: tosca.artifacts.File
+        file: local_script.sh  # File in same folder as main TOSCA yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test.type
+"""
+    
+    # Create the referenced file in the SAME directory as main file
+    local_script = """#!/bin/bash
+echo "Local script in same directory"
+"""
+    
+    # Write files in the actual directory
+    main_file = pathlib.Path(actual_dir) / "service.yaml"
+    main_file.write_text(main_template.strip())
+    
+    script_file = pathlib.Path(actual_dir) / "local_script.sh"
+    script_file.write_text(local_script.strip())
+    
+    # Verify files exist in actual directory
+    print(f"Main file exists: {main_file.exists()}")
+    print(f"Script file exists: {script_file.exists()}")
+    print(f"Script file path: {script_file}")
+    
+    return pathlib.Path(actual_dir), main_file
+
+
+def test_full_path_bug():
+    """Test the bug where full path to template causes incorrect path resolution."""
+    
+    print("=== Testing Full Path Bug Scenario ===")
+    print("Using full path to template while current directory is different")
+    
+    # Create test files in one location
+    actual_dir, main_file_path = create_full_path_bug_scenario()
+    
+    # Change to a DIFFERENT directory (simulating real usage)
+    original_cwd = os.getcwd()
+    temp_cwd = tempfile.mkdtemp()
+    os.chdir(temp_cwd)
+    print(f"Changed to different working directory: {temp_cwd}")
+    print(f"Actual files are in: {actual_dir}")
+    print(f"Full path to template: {main_file_path}")
+    
+    try:
+        # Try to load the service template using FULL PATH
+        # This simulates: opera deploy /full/path/to/service.yaml
+        print(f"\nAttempting to load: {main_file_path} (full path)")
+        print(f"Base path (cwd): {pathlib.Path.cwd()}")
+        print(f"Template name: {pathlib.PurePath(str(main_file_path))}")
+        
+        service = tosca.load(pathlib.Path.cwd(), pathlib.PurePath(str(main_file_path)))
+        print("UNEXPECTED: Service loaded successfully!")
+        print("This means there's no bug - path resolution works correctly")
+        
+    except Exception as e:
+        print(f"BUG REPRODUCED: {e}")
+        if "does not exist" in str(e):
+            print("✗ Orchestrator incorrectly looks for file in current directory")
+            print("  instead of in the directory containing the template")
+            # Check if file actually exists in its correct location
+            correct_script_path = actual_dir / "local_script.sh"
+            wrong_script_path = pathlib.Path.cwd() / "local_script.sh"
+            print(f"File exists in correct location ({correct_script_path}): {correct_script_path.exists()}")
+            print(f"File exists in wrong location ({wrong_script_path}): {wrong_script_path.exists()}")
+        else:
+            print("Different error occurred")
+            import traceback
+            traceback.print_exc()
+        
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)  # Restore original directory
+        import shutil
+        shutil.rmtree(actual_dir)
+        shutil.rmtree(temp_cwd)
+        print(f"\nCleaned up test directories")
+
+
+def test_relative_path_works():
+    """Test that relative path works correctly."""
+    
+    print("\n=== Testing Relative Path (Should Work) ===")
+    
+    # Create test files in current directory
+    actual_dir, main_file_path = create_full_path_bug_scenario()
+    
+    # Change TO the directory containing the files
+    original_cwd = os.getcwd()
+    os.chdir(actual_dir)
+    print(f"Changed to directory containing files: {actual_dir}")
+    
+    try:
+        # Try to load the service template using RELATIVE PATH
+        # This simulates: cd /path/to/files && opera deploy service.yaml
+        template_name = pathlib.PurePath("service.yaml")
+        print(f"\nAttempting to load: {template_name} (relative path)")
+        print(f"Base path (cwd): {pathlib.Path.cwd()}")
+        
+        service = tosca.load(pathlib.Path.cwd(), template_name)
+        print("SUCCESS: Service loaded successfully with relative path!")
+        print("This confirms relative paths work correctly")
+        
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)  # Restore original directory
+        import shutil
+        shutil.rmtree(actual_dir)
+        print(f"\nCleaned up test directory")
+
+
+if __name__ == "__main__":
+    test_full_path_bug()
+    test_relative_path_works()

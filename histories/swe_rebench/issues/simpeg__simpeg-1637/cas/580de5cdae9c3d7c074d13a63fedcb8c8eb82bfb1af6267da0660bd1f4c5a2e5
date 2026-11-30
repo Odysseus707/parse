@@ -1,0 +1,166 @@
+edit r3/detailed_debug.py
+- # Single receiver case
+print("=== SINGLE RECEIVER CASE ===")
+frequencies = np.array([382, 1822], dtype=float)
+
+receiver_locations_single = np.array([10.0, 0.0, 30.0])
+receiver_list_single = [
+    fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_single, orientation="z", data_type="ppm", component="real",
+    )
+]
+
+source_list_single = [
+    fdem.sources.MagDipole(
+        receiver_list=receiver_list_single, frequency=freq,
+        location=np.array([0.0, 0.0, 30.0]), orientation="z", moment=1.0,
+    ) for freq in frequencies
+]
+
+survey_single = fdem.survey.Survey(source_list_single)
+simulation_single = fdem.Simulation1DLayered(
+    survey=survey_single, thicknesses=np.array([20.0, 40.0]), sigmaMap=maps.IdentityMap(nP=3),
+)
+
+# Manually call the coefficient computation and inspect intermediate steps
+survey = simulation_single.survey
+
+# Let's manually trace through _compute_hankel_coefficients to see what goes wrong
+C0s = []
+C1s = []
+lambs = []
+Is = []  # This is the problematic part
+n_w_past = 0
+i_count = 0
+
+print("\nTracing single receiver construction:")
+for src in survey.source_list:
+    print(f"Source frequency: {src.frequency}")
+    class_name = type(src).__name__
+    print(f"Source type: {class_name}")
+    
+    h = src.location[2] - simulation_single.topo[-1]
+    src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+    
+    for rx in src.receiver_list:
+        print(f"Receiver locations shape: {rx.locations.shape}")
+        
+        dxyz = rx.locations - src.location
+        z = h + rx.locations[:, 2] - src.location[2]
+        offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+        print(f"Offsets shape: {offsets.shape}")
+        
+        lambd = simulation_single._fhtfilt.base / offsets[:, None]
+        print(f"Lambda shape: {lambd.shape}")
+        
+        # calculate the source-rx coefficients 
+        C0 = 0.0
+        C1 = 0.0
+        rx_x, rx_y, rx_z = rx.orientation
+        
+        # MagDipole calculations
+        n_w = 1  # This is the issue!
+        print(f"n_w hardcoded to: {n_w}")
+        print(f"Should be number of receiver locations: {rx.locations.shape[0]}")
+        
+        C0s.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+        C1s.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+        lambs.append(lambd)
+        Is.append(np.ones(n_w, dtype=int) * i_count)  # This uses n_w=1 regardless of actual locations
+        print(f"Appending {n_w} entries to Is with value {i_count}")
+        i_count += 1
+
+print(f"Total Is entries: {sum(len(arr) for arr in Is)}")
+print(f"Expected entries: {sum(rx.locations.shape[0] for src in survey.source_list for rx in src.receiver_list)}")
+
+# Multiple receiver case
+print("\n\n=== MULTIPLE RECEIVER LOCATIONS CASE ===")
+receiver_locations_multi = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+receiver_list_multi = [
+    fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_multi, orientation="z", data_type="ppm", component="real",
+    )
+]
+
+source_list_multi = [
+    fdem.sources.MagDipole(
+        receiver_list=receiver_list_multi, frequency=freq,
+        location=np.array([0.0, 0.0, 30.0]), orientation="z", moment=1.0,
+    ) for freq in frequencies
+]
+
+survey_multi = fdem.survey.Survey(source_list_multi)
+simulation_multi = fdem.Simulation1DLayered(
+    survey=survey_multi, thicknesses=np.array([20.0, 40.0]), sigmaMap=maps.IdentityMap(nP=3),
+)
+
+debug_coefficient_construction(simulation_single, "Single Receiver")
+debug_coefficient_construction(simulation_multi, "Multiple Receiver Locations")
+
+# Show the actual problem
+print(f"\n=== THE PROBLEM ===")
+print("With multiple receiver locations:")
+print("- C0s has shape (4, 101) because there are 4 total receiver evaluations")  
+print("- But W has shape (2, 2) because Is only accounts for 2 entries instead of 4")
+print("- This causes dimension mismatch in W @ computation")
+
+# Let's see what happens if we fix n_w
+print(f"\n=== WHAT SHOULD HAPPEN ===")
+single_total_rx = sum(rx.locations.shape[0] for src in survey_single.source_list for rx in src.receiver_list)
+multi_total_rx = sum(rx.locations.shape[0] for src in survey_multi.source_list for rx in src.receiver_list)
+print(f"Single case total receiver evaluations: {single_total_rx}")
+print(f"Multi case total receiver evaluations: {multi_total_rx}")
+print(f"Therefore W should be ({multi_total_rx}, {multi_total_rx}) not (2, 2)")
++ # Let's trigger coefficient computation first
+def create_and_compute_simulation(receiver_locations, label):
+    receiver_list = [
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations, orientation="z", data_type="ppm", component="real",
+        )
+    ]
+    
+    frequencies = np.array([382, 1822], dtype=float)
+    source_list = [
+        fdem.sources.MagDipole(
+            receiver_list=receiver_list, frequency=freq,
+            location=np.array([0.0, 0.0, 30.0]), orientation="z", moment=1.0,
+        ) for freq in frequencies
+    ]
+    
+    survey = fdem.survey.Survey(source_list)
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=np.array([20.0, 40.0]), sigmaMap=maps.IdentityMap(nP=3),
+    )
+    
+    # Trigger coefficient computation
+    simulation._compute_coefficients()
+    
+    print(f"\n=== {label} ===")
+    print(f"C0s shape: {simulation._C0s.shape}")
+    print(f"C1s shape: {simulation._C1s.shape}")
+    print(f"W shape: {simulation._W.shape}")
+    print(f"lambs shape: {simulation._lambs.shape}")
+    print(f"Number of receiver locations total: {simulation._lambs.shape[0]}")
+    
+    total_rx_evals = sum(rx.locations.shape[0] for src in survey.source_list for rx in src.receiver_list)
+    print(f"Expected total receiver evaluations: {total_rx_evals}")
+    print(f"W matrix shape vs expected: {simulation._W.shape} vs ({total_rx_evals}, {total_rx_evals})")
+    
+    return simulation
+
+# Single receiver case
+simulation_single = create_and_compute_simulation(np.array([10.0, 0.0, 30.0]), "SINGLE RECEIVER")
+
+# Multiple receiver case  
+simulation_multi = create_and_compute_simulation(np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]]), "MULTIPLE RECEIVER LOCATIONS")
+
+# Show the actual problem
+print(f"\n=== THE PROBLEM ===")
+print("With multiple receiver locations:")
+print("- C0s has shape (4, 101) because there are 4 total receiver evaluations")  
+print("- But W has shape (2, 2) because the indexing logic is wrong")
+print("- This causes dimension mismatch in W @ computation")
+
+print(f"\n=== WHAT SHOULD HAPPEN ===")
+print(f"Multi case total receiver evaluations: 4")
+print(f"Therefore W should be (4, 4) not (2, 2)")

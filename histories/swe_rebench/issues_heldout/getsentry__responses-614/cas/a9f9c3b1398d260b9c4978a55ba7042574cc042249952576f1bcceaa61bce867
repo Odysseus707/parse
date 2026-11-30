@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Validation that the fix for GitHub issue works correctly.
+Issue: Exception variable does not include request object
+"""
+
+import requests
+import responses
+
+
+def make_request(verb):
+    """Helper function from the original issue."""
+    try:
+        requests.request(verb, "https://httpbin.org/delay/2", timeout=1)
+    except requests.ReadTimeout as exc:
+        return type(exc.request)
+
+
+@responses.activate
+def test_original_issue_get():
+    """Test the exact GET case from the issue."""
+    responses.get("https://httpbin.org/delay/2", body=requests.ReadTimeout())
+    assert make_request("GET") == requests.models.PreparedRequest
+
+
+@responses.activate  
+def test_original_issue_post():
+    """Test the exact POST case from the issue."""
+    responses.post("https://httpbin.org/delay/2", body=requests.ReadTimeout())
+    assert make_request("POST") == requests.models.PreparedRequest
+
+
+@responses.activate
+def test_exception_handling_pattern():
+    """Test the usage pattern described in the issue."""
+    responses.get("https://api.service.com/data", body=requests.ConnectionError("DNS resolution failed"))
+    
+    try:
+        requests.get("https://api.service.com/data")
+        result = "Request succeeded"
+    except Exception as exc:
+        request = exc.request  # This should now work!
+        result = f"Request to url {request.url} with method {request.method} failed."
+    
+    assert "Request to url https://api.service.com/data with method GET failed." in result
+
+
+@responses.activate
+def test_various_exception_types():
+    """Test that various exception types get request objects attached."""
+    test_cases = [
+        (requests.ReadTimeout(), "ReadTimeout"),
+        (requests.ConnectionError(), "ConnectionError"), 
+        (requests.HTTPError(), "HTTPError"),
+        (requests.Timeout(), "Timeout"),
+    ]
+    
+    for exception, name in test_cases:
+        responses.get(f"https://example.com/{name.lower()}", body=exception)
+        try:
+            requests.get(f"https://example.com/{name.lower()}")
+            assert False, f"Should have raised {name}"
+        except Exception as exc:
+            assert exc.request is not None, f"{name} should have request attribute"
+            assert isinstance(exc.request, requests.PreparedRequest)
+            assert exc.request.url == f"https://example.com/{name.lower()}"
+
+
+@responses.activate
+def test_callback_exceptions():
+    """Test that callback-returned exceptions also get request objects."""
+    def callback_returns_exception(request):
+        return requests.TooManyRedirects("Too many redirects")
+        
+    responses.add_callback(
+        responses.GET,
+        "https://callback.example.com/test",
+        callback_returns_exception
+    )
+    
+    try:
+        requests.get("https://callback.example.com/test")
+        assert False, "Should have raised TooManyRedirects"
+    except requests.TooManyRedirects as exc:
+        assert exc.request is not None
+        assert isinstance(exc.request, requests.PreparedRequest)
+        assert exc.request.url == "https://callback.example.com/test"
+
+
+if __name__ == "__main__":
+    print("Validating fix for: Exception variable does not include request object")
+    print("=" * 70)
+    
+    test_functions = [
+        test_original_issue_get,
+        test_original_issue_post, 
+        test_exception_handling_pattern,
+        test_various_exception_types,
+        test_callback_exceptions,
+    ]
+    
+    for test_func in test_functions:
+        try:
+            test_func()
+            print(f"✅ {test_func.__name__}")
+        except Exception as e:
+            print(f"❌ {test_func.__name__}: {e}")
+            raise
+    
+    print("=" * 70)
+    print("All tests passed! The issue has been resolved.")
+    print("Exception objects now correctly include request objects.")

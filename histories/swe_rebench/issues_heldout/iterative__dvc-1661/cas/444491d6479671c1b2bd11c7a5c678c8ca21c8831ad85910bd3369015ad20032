@@ -1,0 +1,129 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue for directories.
+
+This script simulates the scenario where directory MD5 computation 
+happens repeatedly, especially after cache directory metadata changes.
+"""
+
+import os
+import tempfile
+import shutil
+from unittest.mock import patch, MagicMock
+
+# Add the dvc module to the path
+import sys
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.remote.local import RemoteLOCAL
+
+
+def create_test_repo():
+    """Create a temporary DVC repository for testing."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix='dvc_test_')
+    os.chdir(test_dir)
+    
+    # Initialize git repo (required for DVC)
+    os.system('git init')
+    os.system('git config user.name "Test User"')
+    os.system('git config user.email "test@example.com"')
+    
+    # Initialize DVC repo
+    ret = main(['init'])
+    if ret != 0:
+        raise Exception("Failed to initialize DVC repo")
+        
+    # Create a large directory with many files to trigger the MD5 computation
+    data_dir = 'large_dataset'
+    os.makedirs(data_dir)
+    
+    # Create 150 files (more than LARGE_DIR_SIZE=100) to trigger the message
+    for i in range(150):
+        with open(os.path.join(data_dir, f'file_{i}.txt'), 'w') as f:
+            f.write(f'Content of file {i}\n' * 10)  # Make files slightly larger
+    
+    return test_dir, data_dir
+
+
+def test_md5_recomputation_issue():
+    """Test that demonstrates the MD5 recomputation issue."""
+    print("Creating test repository...")
+    test_dir, data_dir = create_test_repo()
+    
+    try:
+        print(f"Working in: {test_dir}")
+        print(f"Created directory with 150 files: {data_dir}")
+        
+        # Add the large directory to DVC
+        print("\nAdding large directory to DVC...")
+        ret = main(['add', data_dir])
+        if ret != 0:
+            raise Exception("Failed to add directory to DVC")
+            
+        print("Directory added successfully.")
+        
+        # Mock the collect_dir_cache method to track how many times it's called
+        original_collect_dir_cache = RemoteLOCAL.collect_dir_cache
+        call_count = {'count': 0}
+        
+        def mocked_collect_dir_cache(self, dname):
+            call_count['count'] += 1
+            print(f"collect_dir_cache called! Count: {call_count['count']}")
+            return original_collect_dir_cache(self, dname)
+        
+        # Test status multiple times to see if MD5 is recomputed
+        print("\nTesting dvc status (1st time)...")
+        with patch.object(RemoteLOCAL, 'collect_dir_cache', side_effect=mocked_collect_dir_cache):
+            ret = main(['status'])
+            if ret != 0:
+                raise Exception("Failed to run status")
+                
+        initial_calls = call_count['count']
+        print(f"Initial collect_dir_cache calls: {initial_calls}")
+        
+        # Simulate cache metadata change (like after reboot)
+        # This is the problematic scenario
+        print("\nSimulating cache metadata change (like after reboot)...")
+        
+        # Reset call count
+        call_count['count'] = 0
+        
+        # Test status again - this should NOT recompute MD5 if properly cached
+        print("Testing dvc status (2nd time) after cache metadata change...")
+        with patch.object(RemoteLOCAL, 'collect_dir_cache', side_effect=mocked_collect_dir_cache):
+            # Mock _cache_metadata_changed to return True (simulating inode change)
+            with patch.object(RemoteLOCAL, '_cache_metadata_changed', return_value=True):
+                ret = main(['status'])
+                if ret != 0:
+                    raise Exception("Failed to run status")
+                    
+        second_calls = call_count['count']
+        print(f"Second collect_dir_cache calls: {second_calls}")
+        
+        # The issue: MD5 is being recomputed when it shouldn't be
+        if second_calls > 0:
+            print("\n❌ ISSUE REPRODUCED: Directory MD5 is being recomputed unnecessarily!")
+            print("   This is the bug reported in the issue.")
+            return True
+        else:
+            print("\n✅ No unnecessary recomputation - issue is fixed!")
+            return False
+            
+    finally:
+        # Cleanup
+        os.chdir('/')
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    issue_reproduced = test_md5_recomputation_issue()
+    if issue_reproduced:
+        print("\n🔍 Issue successfully reproduced!")
+        sys.exit(1)  # Exit with error code to indicate issue exists
+    else:
+        print("\n✅ Issue not reproduced - fix is working!")
+        sys.exit(0)

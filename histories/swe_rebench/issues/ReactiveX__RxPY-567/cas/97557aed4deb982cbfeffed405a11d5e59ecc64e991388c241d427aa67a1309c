@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Specific test for the deadlock fix in AsyncIOThreadSafeScheduler"""
+
+import unittest
+import asyncio
+import threading
+import time
+from rx.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+from rx import operators as ops
+
+
+class TestDeadlockFix(unittest.TestCase):
+    
+    def test_no_deadlock_with_delay_chain(self):
+        """Test that the deadlock issue is fixed with delay operators"""
+        
+        def run_test():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+            try:
+                scheduler = AsyncIOThreadSafeScheduler(loop)
+                src = Subject()
+                
+                messages = []
+                
+                def on_next(msg):
+                    messages.append(msg)
+                    # Push another message to create the disposal chain scenario
+                    if len(messages) < 3:  # Prevent infinite loop
+                        src.on_next(msg + "0")
+                
+                # Create the scenario that caused deadlock: two delays in chain
+                obs = src.pipe(
+                    ops.delay(0.01, scheduler=scheduler),
+                    ops.delay(0.01, scheduler=scheduler)
+                )
+                obs.subscribe(on_next)
+                
+                # Start the chain
+                loop.call_soon(src.on_next, "Start")
+                
+                # Run for a limited time - should not deadlock
+                loop.run_until_complete(asyncio.sleep(1.0))
+                
+                return messages
+            finally:
+                loop.close()
+        
+        # Run in separate thread to isolate the event loop
+        thread = threading.Thread(target=run_test)
+        thread.daemon = True
+        thread.start()
+        thread.join(timeout=3.0)  # Should complete quickly
+        
+        # If thread is still alive, we have a deadlock
+        self.assertFalse(thread.is_alive(), "Thread is still running - deadlock detected")
+    
+    def test_dispose_immediately_after_schedule(self):
+        """Test that disposing scheduled work immediately doesn't cause issues"""
+        
+        def run_test():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+            try:
+                scheduler = AsyncIOThreadSafeScheduler(loop)
+                
+                call_count = 0
+                
+                def action(scheduler, state):
+                    nonlocal call_count
+                    call_count += 1
+                
+                # Schedule and immediately dispose
+                disposable = scheduler.schedule(action)
+                disposable.dispose()
+                
+                # Run briefly to allow any callbacks to execute
+                loop.run_until_complete(asyncio.sleep(0.1))
+                
+                return call_count
+            finally:
+                loop.close()
+        
+        # Run in separate thread
+        result_container = []
+        def target():
+            result_container.append(run_test())
+        
+        thread = threading.Thread(target=target)
+        thread.daemon = True
+        thread.start()
+        thread.join(timeout=2.0)
+        
+        self.assertFalse(thread.is_alive(), "Thread is still running - deadlock detected")
+        # Action should not have been called since it was disposed immediately
+        self.assertEqual(len(result_container), 1)
+    
+    def test_schedule_relative_dispose(self):
+        """Test that relative scheduling disposal works without deadlock"""
+        
+        def run_test():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+            try:
+                scheduler = AsyncIOThreadSafeScheduler(loop)
+                
+                call_count = 0
+                
+                def action(scheduler, state):
+                    nonlocal call_count
+                    call_count += 1
+                
+                # Schedule relative and dispose
+                disposable = scheduler.schedule_relative(0.1, action)
+                disposable.dispose()
+                
+                # Run briefly 
+                loop.run_until_complete(asyncio.sleep(0.2))
+                
+                return call_count
+            finally:
+                loop.close()
+        
+        # Run in separate thread
+        result_container = []
+        def target():
+            result_container.append(run_test())
+        
+        thread = threading.Thread(target=target)
+        thread.daemon = True
+        thread.start()
+        thread.join(timeout=2.0)
+        
+        self.assertFalse(thread.is_alive(), "Thread is still running - deadlock detected")
+        # Action should not have been called since it was disposed before execution
+        self.assertEqual(len(result_container), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

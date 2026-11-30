@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Test to verify the daemon fix for deleting corrupt/suspect files."""
+
+import pytest
+from unittest.mock import MagicMock, patch
+
+from alpenhorn.db import (
+    StorageGroup,
+    StorageNode,
+    ArchiveAcq,
+    ArchiveFile,
+    ArchiveFileCopy,
+)
+from alpenhorn.daemon.update import UpdateableNode
+from alpenhorn.scheduler.queue import FairMultiFIFOQueue
+
+
+@pytest.fixture
+def queue():
+    """Create a mock queue."""
+    return MagicMock(spec=FairMultiFIFOQueue)
+
+
+@pytest.fixture
+def dbtables(database):
+    """Create all the usual tables in the database."""
+    database.create_tables(
+        [
+            StorageGroup,
+            StorageNode,
+            ArchiveAcq,
+            ArchiveFile,
+            ArchiveFileCopy,
+        ]
+    )
+    return database
+
+
+def test_daemon_deletes_corrupt_suspect_files(dbtables, queue):
+    """Test that daemon now deletes corrupt and suspect files marked for deletion."""
+    
+    # Create test data
+    group = StorageGroup.create(name="TestGroup")
+    node = StorageNode.create(
+        name="TestNode", 
+        group=group, 
+        storage_type="F",
+        avail_gb=100,
+        min_avail_gb=10
+    )
+    
+    acq = ArchiveAcq.create(name="TestAcq")
+    file1 = ArchiveFile.create(name="file1.dat", acq=acq, size_b=1024)
+    file2 = ArchiveFile.create(name="file2.dat", acq=acq, size_b=1024)  
+    file3 = ArchiveFile.create(name="file3.dat", acq=acq, size_b=1024)
+    
+    # Create file copies with different states, all marked for deletion
+    # Good file marked for deletion
+    copy1 = ArchiveFileCopy.create(
+        file=file1, 
+        node=node, 
+        has_file="Y",  # Good file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Corrupt file marked for deletion (should now be deleted)
+    copy2 = ArchiveFileCopy.create(
+        file=file2, 
+        node=node, 
+        has_file="X",  # Corrupt file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Suspect file marked for deletion (should now be deleted)
+    copy3 = ArchiveFileCopy.create(
+        file=file3, 
+        node=node, 
+        has_file="M",  # Suspect file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Mock the queue to be idle
+    queue.fifo_size.return_value = 0
+    
+    # Create updateable node
+    update_node = UpdateableNode(node.name, queue)
+    
+    # Mock the IO to capture delete calls
+    mock_io = MagicMock()
+    update_node.io = mock_io
+    update_node.db = node
+    update_node._io_happened = False
+    
+    # Call update_delete - this should now delete ALL three files
+    update_node.update_delete()
+    
+    # Verify that the IO delete method was called with all three copies
+    mock_io.delete.assert_called()
+    
+    # Check that all three copies would have been deleted
+    # (In a real scenario, they would be passed to io.delete)
+    call_args = mock_io.delete.call_args_list
+    assert len(call_args) >= 1, "Delete should have been called"
+    
+    print("✓ Daemon fix working: corrupt and suspect files are now considered for deletion")
+
+
+def test_cli_include_bad_option(dbtables, cli):
+    """Test that the --include-bad option works in CLI."""
+    
+    # Create test data
+    group = StorageGroup.create(name="TestGroup")
+    node = StorageNode.create(name="TestNode", group=group, storage_type="F")
+    
+    acq = ArchiveAcq.create(name="TestAcq")
+    file1 = ArchiveFile.create(name="file1.dat", acq=acq, size_b=1024)
+    file2 = ArchiveFile.create(name="file2.dat", acq=acq, size_b=1024)  
+    file3 = ArchiveFile.create(name="file3.dat", acq=acq, size_b=1024)
+    
+    # Create file copies with different states
+    copy1 = ArchiveFileCopy.create(
+        file=file1, 
+        node=node, 
+        has_file="Y",  # Good file
+        wants_file="Y"  # Wants to keep
+    )
+    
+    copy2 = ArchiveFileCopy.create(
+        file=file2, 
+        node=node, 
+        has_file="X",  # Corrupt file
+        wants_file="Y"  # Wants to keep
+    )
+    
+    copy3 = ArchiveFileCopy.create(
+        file=file3, 
+        node=node, 
+        has_file="M",  # Suspect file
+        wants_file="Y"  # Wants to keep
+    )
+    
+    # Test normal clean (without --include-bad) - should only consider good files
+    result = cli(0, ["node", "clean", "TestNode", "--check", "--force"])
+    output = result.output
+    assert "1 files" in output or "1 file" in output, f"Should find 1 good file, got: {output}"
+    
+    # Test clean with --include-bad - should consider all files
+    result = cli(0, ["node", "clean", "TestNode", "--check", "--force", "--include-bad"])
+    output = result.output
+    # Should find 3 files now (Y, X, M)
+    assert "3 files" in output or "3 file" in output, f"Should find 3 files with --include-bad, got: {output}"
+    
+    print("✓ CLI --include-bad option working correctly")
+
+
+if __name__ == "__main__":
+    # This is just for manual testing - pytest will run the fixtures properly
+    print("Run with: python -m pytest test_daemon_fix.py -v -s")

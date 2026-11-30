@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Final verification that exactly reproduces and fixes the reported issue
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def main():
+    print("Final verification of the reported issue fix...")
+    print("=" * 50)
+    
+    # Exact setup from the tutorial
+    frequencies = np.array([382, 1822, 7970, 35920, 130100], dtype=float)
+
+    # THE EXACT CHANGE MENTIONED IN THE ISSUE:
+    # OLD (working): receiver_locations = np.array([10.0, 0.0, 30.0])
+    # NEW (was failing): receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # This was failing before
+    
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="imag",
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+
+    # Defining a 1D Layered Earth Model
+    thicknesses = np.array([10.0, 10.0, 20.0])
+    conductivity_model = np.array([0.001, 0.01, 0.1, 0.1])
+
+    simulation_conductivity = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=maps.IdentityMap(nP=conductivity_model.size)
+    )
+
+    print("Attempting the exact line that was failing before:")
+    print("dpred_conductivity = simulation_conductivity.dpred(conductivity_model)")
+    
+    try:
+        # THIS IS THE EXACT LINE THAT WAS FAILING WITH "ValueError: dimension mismatch"
+        dpred_conductivity = simulation_conductivity.dpred(conductivity_model)
+        print("✅ SUCCESS! No more 'ValueError: dimension mismatch'")
+        print(f"✅ Predicted data shape: {dpred_conductivity.shape}")
+        print(f"✅ Expected data points: {survey.nD}")
+        print(f"✅ First few values: {dpred_conductivity[:5]}")
+        
+        # Verify correctness
+        assert dpred_conductivity.shape[0] == survey.nD
+        print("✅ Data shape matches survey expectation")
+        
+        return True
+        
+    except Exception as e:
+        print(f"❌ FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    print("\n" + "=" * 50)
+    if success:
+        print("🎉 ISSUE FIXED: fdem.Simulation1DLayered now works with multiple receiver locations!")
+    else:
+        print("💥 ISSUE NOT FIXED: The problem still exists.")
+        exit(1)

@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Verification that the Matrix transaction ID issue has been fixed.
+
+This script confirms that the issue described in the GitHub issue has been resolved:
+- Matrix v3 messages no longer use hardcoded transaction ID "0"
+- Each message gets a unique, incrementing transaction ID
+- Transaction ID counter resets on new login sessions
+"""
+
+import sys
+from unittest.mock import patch, Mock
+import requests
+from json import dumps
+
+# Add the apprise module to the path  
+sys.path.insert(0, '/workspace/caronc__apprise__1.8')
+
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def main():
+    print("🔍 Verifying Matrix transaction ID fix...")
+    print()
+    
+    # Mock response
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost', 
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    request = Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    put_requests = []
+    
+    def mock_put(url, *args, **kwargs):
+        put_requests.append(url)
+        return request
+        
+    def mock_post(url, *args, **kwargs):
+        return request
+        
+    def mock_get(url, *args, **kwargs):
+        return request
+    
+    with patch('requests.post', side_effect=mock_post), \
+         patch('requests.put', side_effect=mock_put), \
+         patch('requests.get', side_effect=mock_get):
+        
+        # Test the exact scenario from the issue
+        matrix = NotifyMatrix(
+            host='localhost',
+            user='testuser', 
+            password='testpass',
+            targets=['#general'],
+            version='3'  # Matrix v3
+        )
+        
+        print("📨 Sending first message...")
+        result1 = matrix.send(body="First message")
+        assert result1 is True
+        
+        first_urls = [url for url in put_requests if '/send/m.room.message/' in url]
+        assert len(first_urls) == 1
+        first_txn = first_urls[0].split('/send/m.room.message/')[-1]
+        print(f"   Transaction ID: {first_txn}")
+        
+        put_requests.clear()
+        
+        print("📨 Sending second message (should use different transaction ID)...")
+        result2 = matrix.send(body="Second message") 
+        assert result2 is True
+        
+        second_urls = [url for url in put_requests if '/send/m.room.message/' in url]
+        assert len(second_urls) == 1
+        second_txn = second_urls[0].split('/send/m.room.message/')[-1]
+        print(f"   Transaction ID: {second_txn}")
+        
+        # Verify fix
+        if first_txn != second_txn:
+            print()
+            print("✅ SUCCESS: Transaction IDs are different!")
+            print(f"   First message:  {first_txn}")
+            print(f"   Second message: {second_txn}")
+            print()
+            print("🎉 The Matrix v3 duplicate message issue has been FIXED!")
+            print("   Subsequent messages will no longer be rejected as duplicates.")
+            return True
+        else:
+            print()
+            print("❌ FAILURE: Transaction IDs are still the same!")
+            print("   The fix did not work correctly.")
+            return False
+
+
+if __name__ == '__main__':
+    success = main()
+    sys.exit(0 if success else 1)

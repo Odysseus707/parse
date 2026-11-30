@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+Test that the installation_type fix integrates properly with the analytics system.
+"""
+
+import os
+import sys
+import django
+from unittest import mock
+
+# Set up Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'kolibri.deployment.default.settings.base')
+django.setup()
+
+from kolibri.core.analytics.utils import perform_ping
+from kolibri.utils import server
+
+
+def test_analytics_payload_with_dev_mode():
+    """Test that analytics payload properly shows devserver in development mode"""
+    print("=== Testing Analytics Payload Integration ===")
+    
+    # Mock the necessary components for perform_ping
+    fake_instance = mock.MagicMock()
+    fake_instance.id = "test-instance-id"
+    fake_instance.platform = "test-platform"
+    fake_instance.sysversion = "test-sysversion" 
+    fake_instance.database.id = "test-db-id"
+    fake_instance.system_id = "test-system-id"
+    fake_instance.node_id = "test-node-id"
+    
+    with mock.patch("kolibri.core.analytics.utils.InstanceIDModel.get_or_create_current_instance", 
+                   return_value=(fake_instance, True)):
+        with mock.patch("kolibri.core.analytics.utils.get_device_setting", return_value="en"):
+            with mock.patch("kolibri.core.analytics.utils.get_current_timezone") as tz_mock:
+                tz_mock.return_value.zone = "UTC"
+                with mock.patch("kolibri.core.analytics.utils.local_now") as now_mock:
+                    import datetime
+                    from dateutil import parser
+                    
+                    # Mock time functions
+                    test_started = datetime.datetime.now()
+                    now_mock.return_value = test_started + datetime.timedelta(minutes=5)
+                    
+                    with mock.patch("kolibri.core.analytics.utils.dump_zipped_json") as dump_mock:
+                        dump_mock.return_value = b"test-data"
+                        
+                        with mock.patch("kolibri.core.analytics.utils.requests.post") as post_mock:
+                            mock_response = mock.MagicMock()
+                            mock_response.content = b'{"id": "test-ping-id"}'
+                            mock_response.raise_for_status.return_value = None
+                            post_mock.return_value = mock_response
+                            
+                            # Test in development mode
+                            with mock.patch("django.conf.settings.DEVELOPER_MODE", True, create=True):
+                                result = perform_ping(test_started.isoformat())
+                                
+                                # Check that the installer field was set correctly
+                                # We need to inspect what was passed to dump_zipped_json
+                                call_args = dump_mock.call_args[0][0]  # First positional argument
+                                installer_value = call_args.get("installer", "NOT_FOUND")
+                                
+                                print(f"Analytics payload installer in dev mode: '{installer_value}'")
+                                if installer_value == "devserver":
+                                    print("✓ SUCCESS: Development mode correctly identified")
+                                else:
+                                    print("✗ FAILURE: Development mode not correctly identified")
+                                    
+                            # Test in production mode  
+                            with mock.patch("django.conf.settings.DEVELOPER_MODE", False, create=True):
+                                # Mock installation_type to return a production value
+                                with mock.patch("kolibri.core.analytics.utils.installation_type", 
+                                              return_value="whl"):
+                                    result = perform_ping(test_started.isoformat())
+                                    
+                                    # Check that the installer field was set correctly
+                                    call_args = dump_mock.call_args[0][0]  # First positional argument
+                                    installer_value = call_args.get("installer", "NOT_FOUND")
+                                    
+                                    print(f"Analytics payload installer in prod mode: '{installer_value}'")
+                                    if installer_value == "whl":
+                                        print("✓ SUCCESS: Production mode correctly preserved")
+                                    else:
+                                        print("✗ FAILURE: Production mode not correctly preserved")
+
+
+if __name__ == "__main__":
+    print("Testing analytics integration with installation_type fix...")
+    test_analytics_payload_with_dev_mode()
+    print("\nIntegration test complete!")

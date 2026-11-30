@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates the problem where multiple messages sent using
+the same Matrix notification instance are rejected as duplicates because
+they all use the same transaction ID (0).
+"""
+
+import sys
+import os
+
+# Add the apprise module to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, Mock
+import requests
+import json
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_transaction_ids_with_mock():
+    """Test that shows the transaction ID issue with mocked requests."""
+    
+    print("=== Matrix Transaction ID Issue Reproduction ===\n")
+    
+    # Mock response data
+    mock_response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',  
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    # Create mock response
+    mock_response = Mock()
+    mock_response.content = json.dumps(mock_response_data).encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track the URLs that are called
+    called_urls = []
+    called_methods = []
+    
+    def track_put_requests(url, *args, **kwargs):
+        """Track PUT requests to see transaction IDs"""
+        called_urls.append(url)
+        called_methods.append('PUT')
+        print(f"PUT Request to: {url}")
+        return mock_response
+        
+    def track_post_requests(url, *args, **kwargs):
+        """Track POST requests"""  
+        called_urls.append(url)
+        called_methods.append('POST')
+        print(f"POST Request to: {url}")
+        return mock_response
+        
+    def track_get_requests(url, *args, **kwargs):
+        """Track GET requests"""
+        called_urls.append(url)
+        called_methods.append('GET')
+        print(f"GET Request to: {url}")
+        return mock_response
+    
+    # Apply patches
+    with patch('requests.put', side_effect=track_put_requests), \
+         patch('requests.post', side_effect=track_post_requests), \
+         patch('requests.get', side_effect=track_get_requests):
+        
+        # Create Matrix notification instance (V3 by default)
+        obj = NotifyMatrix(
+            host='localhost',
+            user='testuser',
+            password='testpass',
+            targets=['#general']
+        )
+        
+        print(f"Matrix version: {obj.version}")
+        print(f"Using V3 API: {obj.version == '3'}\n")
+        
+        # Clear any previous calls
+        called_urls.clear()
+        called_methods.clear()
+        
+        # Send first message
+        print("--- Sending First Message ---")
+        result1 = obj.send(body="First test message")
+        print(f"First message result: {result1}")
+        
+        # Show the URLs called for first message
+        urls_after_first = list(called_urls)
+        print(f"URLs called for first message: {len(urls_after_first)}")
+        for i, url in enumerate(urls_after_first):
+            print(f"  {i+1}. {url}")
+            
+        # Clear for next comparison
+        called_urls.clear()
+        called_methods.clear()
+        
+        print("\n--- Sending Second Message ---")
+        # Send second message with same instance (same session)
+        result2 = obj.send(body="Second test message") 
+        print(f"Second message result: {result2}")
+        
+        # Show the URLs called for second message
+        urls_after_second = list(called_urls)
+        print(f"URLs called for second message: {len(urls_after_second)}")
+        for i, url in enumerate(urls_after_second):
+            print(f"  {i+1}. {url}")
+            
+        # Check for duplicate transaction IDs
+        txn_ids_first = []
+        txn_ids_second = []
+        
+        for url in urls_after_first:
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+                txn_ids_first.append(txn_id)
+                
+        for url in urls_after_second:
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+                txn_ids_second.append(txn_id)
+        
+        print(f"\n--- Transaction ID Analysis ---")
+        print(f"First message transaction IDs: {txn_ids_first}")
+        print(f"Second message transaction IDs: {txn_ids_second}")
+        
+        # The issue: both messages use the same transaction ID
+        if txn_ids_first and txn_ids_second:
+            if txn_ids_first == txn_ids_second:
+                print("❌ ISSUE CONFIRMED: Both messages use identical transaction IDs!")
+                print("   Matrix server will treat second message as duplicate and ignore it.")
+                return False
+            else:
+                print("✅ FIXED: Messages use different transaction IDs")
+                return True
+        else:
+            print("? Could not extract transaction IDs for comparison")
+            return False
+
+
+if __name__ == "__main__":
+    success = test_transaction_ids_with_mock()
+    sys.exit(0 if success else 1)

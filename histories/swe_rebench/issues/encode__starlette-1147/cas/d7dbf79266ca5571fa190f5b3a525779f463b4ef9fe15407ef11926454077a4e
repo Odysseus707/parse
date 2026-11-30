@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Final verification test to ensure the session cookie path fix works correctly
+in all scenarios mentioned in the issue description.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route, Router
+from starlette.testclient import TestClient
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+async def clear_session(request):
+    request.session.clear()
+    return JSONResponse({"session": request.session})
+
+
+def create_basic_app():
+    """Create a basic app with session middleware."""
+    app = Starlette()
+    app.add_route("/update_session", update_session, methods=["POST"])
+    app.add_route("/clear_session", clear_session, methods=["POST"])
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    return app
+
+
+def extract_cookie_path(set_cookie_header):
+    """Extract the path from a Set-Cookie header."""
+    path_match = re.search(r"path=([^;]+)", set_cookie_header)
+    return path_match.group(1) if path_match else None
+
+
+def test_issue_requirements():
+    """Test that the issue requirements are fully satisfied."""
+    print("=== Final Verification of Issue Requirements ===")
+    print("Issue: Session cookie should use root path instead of hardcoded '/'")
+    print()
+    
+    # Test Case 1: Normal app (no mount, no root_path) - should default to "/"
+    print("1. Normal app (no mount, no root_path):")
+    app1 = create_basic_app()
+    client1 = TestClient(app1)
+    
+    response = client1.post("/update_session", json={"test": "value1"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    print(f"   Cookie path: {cookie_path}")
+    assert cookie_path == "/", f"Expected '/', got '{cookie_path}'"
+    print("   ✅ PASS: Defaults to '/' when no root_path")
+    
+    # Test Case 2: App mounted under subpath - should use mount path
+    print("\n2. App mounted under /api/v1:")
+    mounted_app = Router([
+        Mount("/api/v1", app=create_basic_app())
+    ])
+    client2 = TestClient(mounted_app)
+    
+    response = client2.post("/api/v1/update_session", json={"test": "value2"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    print(f"   Cookie path: {cookie_path}")
+    assert cookie_path == "/api/v1", f"Expected '/api/v1', got '{cookie_path}'"
+    print("   ✅ PASS: Uses mount path from root_path")
+    
+    # Test Case 3: App with explicit root_path - should use that path
+    print("\n3. App with explicit root_path /custom/app:")
+    app3 = create_basic_app()
+    client3 = TestClient(app3, root_path="/custom/app")
+    
+    response = client3.post("/update_session", json={"test": "value3"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    print(f"   Cookie path: {cookie_path}")
+    assert cookie_path == "/custom/app", f"Expected '/custom/app', got '{cookie_path}'"
+    print("   ✅ PASS: Uses explicit root_path")
+    
+    # Test Case 4: Clear session functionality - should also use correct path
+    print("\n4. Clear session with mounted app:")
+    response = client2.post("/api/v1/clear_session")
+    clear_cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    print(f"   Clear cookie path: {clear_cookie_path}")
+    assert clear_cookie_path == "/api/v1", f"Expected '/api/v1', got '{clear_cookie_path}'"
+    print("   ✅ PASS: Clear session also uses correct path")
+    
+    # Test Case 5: Edge case - empty root_path should default to "/"
+    print("\n5. Edge case - empty root_path:")
+    app5 = create_basic_app()
+    client5 = TestClient(app5, root_path="")
+    
+    response = client5.post("/update_session", json={"test": "value5"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    print(f"   Cookie path: {cookie_path}")
+    assert cookie_path == "/", f"Expected '/', got '{cookie_path}'"
+    print("   ✅ PASS: Empty root_path defaults to '/'")
+    
+    print("\n🎉 ALL TESTS PASSED!")
+    print("✅ Issue requirements fully satisfied:")
+    print("   - Session cookies now use ASGI root_path instead of hardcoded '/'")
+    print("   - Works correctly with mounted applications")
+    print("   - Works correctly with explicit root_path")
+    print("   - Maintains backward compatibility")
+    print("   - Handles edge cases properly")
+
+
+if __name__ == "__main__":
+    test_issue_requirements()

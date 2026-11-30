@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Final verification that the fix matches the exact examples from the issue.
+"""
+
+import datetime
+from unittest.mock import patch
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def create_test_stack():
+    """Create a test stack."""
+    stack = Stack(
+        name="sbox-01/sbucket",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1", 
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="sbucket",
+        notifications=[],
+        on_failure="ROLLBACK",
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+    return stack
+
+
+def test_exact_issue_examples():
+    """Test the exact examples from the GitHub issue."""
+    
+    print("=== Final Verification Against Issue Examples ===\n")
+    
+    # Create stack and actions
+    stack = create_test_stack()
+    actions = StackActions(stack)
+    
+    # Mock the logger to capture output
+    with patch.object(actions, 'logger') as mock_logger:
+        # Mock describe_events to return the exact problematic events from the issue
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {
+                "StackEvents": [
+                    # Success case from issue - this was showing "Hook Successfully completed FAIL"
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "Bucket",
+                        "ResourceType": "AWS::S3::Bucket", 
+                        "ResourceStatus": "CREATE_IN_PROGRESS",
+                        "HookType": "sample::Generic::Megahookblock",
+                        "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                        "HookStatusReason": "Hook succeeded with message: Hook Successfully completed",
+                        "HookFailureMode": "FAIL",
+                    },
+                    # Failure case from issue - this was showing "...failed. FAIL"  
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "Bucket",
+                        "ResourceType": "AWS::S3::Bucket",
+                        "ResourceStatus": "CREATE_IN_PROGRESS", 
+                        "HookType": "sample::Generic::Megahookwarn",
+                        "HookStatus": "HOOK_COMPLETE_FAILED",
+                        "HookStatusReason": "Hook failed with message: Rule [\n        [CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured\n        [FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to \"true\" under the bucket-level 'PublicAccessBlockConfiguration'.\n        ] failed.",
+                        "HookFailureMode": "FAIL",
+                    }
+                ]
+            }
+            
+            # Call the method that logs events
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            # Check what was logged
+            print("Actual logged messages after fix:")
+            logged_messages = []
+            for i, call in enumerate(mock_logger.info.call_args_list):
+                message = call[0][0]
+                logged_messages.append(message)
+                print(f"  {i+1}. {message}")
+            
+            print("\n=== Verification Results ===")
+            
+            # Check first message (success case)
+            success_msg = logged_messages[0]
+            if "Hook Successfully completed FAIL" in success_msg:
+                print("❌ FAIL: Success message still contains confusing 'FAIL'")
+            elif "Hook Successfully completed" in success_msg and "FAIL" not in success_msg:
+                print("✅ PASS: Success message is clean without appended 'FAIL'")
+            else:
+                print(f"⚠️  WARNING: Unexpected success message format: {success_msg}")
+            
+            # Check second message (failure case)  
+            failure_msg = logged_messages[1]
+            if "failed. FAIL" in failure_msg:
+                print("❌ FAIL: Failure message still contains confusing 'FAIL'")
+            elif "failed." in failure_msg and failure_msg.count("FAIL") == 0:
+                print("✅ PASS: Failure message is clean without appended 'FAIL'")
+            else:
+                print(f"⚠️  WARNING: Unexpected failure message format: {failure_msg}")
+            
+            print("\n=== Comparison with Issue Description ===")
+            print("BEFORE (confusing - from issue):")
+            print("  Hook succeeded with message: Hook Successfully completed FAIL")
+            print("  Hook failed with message: Rule [...] failed. FAIL")
+            print("\nAFTER (fixed - our output):")
+            for msg in logged_messages:
+                # Extract just the hook-related part for cleaner display
+                parts = msg.split()
+                hook_msg_start_idx = None
+                for i, part in enumerate(parts):
+                    if part in ["HOOK_COMPLETE_SUCCEEDED", "HOOK_COMPLETE_FAILED"]:
+                        hook_msg_start_idx = i + 1
+                        break
+                if hook_msg_start_idx and hook_msg_start_idx < len(parts):
+                    hook_msg = " ".join(parts[hook_msg_start_idx:])
+                    print(f"  {hook_msg}")
+                else:
+                    print(f"  {msg}")
+
+
+if __name__ == "__main__":
+    test_exact_issue_examples()

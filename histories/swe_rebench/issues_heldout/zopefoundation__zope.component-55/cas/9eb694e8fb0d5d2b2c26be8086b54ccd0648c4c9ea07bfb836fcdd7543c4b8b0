@@ -1,0 +1,168 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility factory permission issue.
+
+The issue: Utilities registered in ZCML with a factory do not respect permission attribute.
+Expected: When a utility is registered with both factory and permission, the factory 
+should be wrapped with protectedFactory like other ZCML registrations do.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+
+def _makeConfigContext():
+    """Test context that captures actions."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_utility_with_factory_and_permission():
+    """Test that demonstrates the issue."""
+    print("Testing utility registration with factory and permission...")
+    
+    class IMyUtility(Interface):
+        """Test utility interface."""
+        pass
+    
+    @implementer(IMyUtility)
+    class MyFactory(object):
+        """Test factory."""
+        def __call__(self):
+            return "created utility"
+    
+    # Register utility with factory and permission
+    context = _makeConfigContext()
+    
+    try:
+        utility(context, factory=MyFactory, provides=IMyUtility, permission='zope.View')
+        print("Registration successful")
+        
+        # Check what was registered
+        actions = context._actions
+        print(f"Number of actions: {len(actions)}")
+        
+        # Get the registerUtility action
+        register_action = None
+        for args, kw in actions:
+            if args and len(args) > 0 and callable(args[0]) and hasattr(args[0], '__name__') and args[0].__name__ == 'handler':
+                if len(args) > 1 and args[1] == 'registerUtility':
+                    register_action = (args, kw)
+                    break
+        
+        if register_action:
+            args, kw = register_action
+            print(f"Register utility args: {args}")
+            print(f"Register utility kwargs: {kw}")
+            
+            component_arg = args[2]  # The component argument
+            factory_kwarg = kw.get('factory')  # The factory keyword argument
+            
+            print(f"Component argument: {component_arg}")
+            print(f"Factory keyword argument: {factory_kwarg}")
+            
+            # The issue: component should be None (since we're using factory)
+            # but the factory should be wrapped with protectedFactory
+            if component_arg is None and factory_kwarg is MyFactory:
+                print("ISSUE DETECTED: Factory is not wrapped with protectedFactory!")
+                print("Expected: factory should be wrapped to enforce permission")
+                return False
+            else:
+                print("Unexpected state - need to investigate further")
+                return False
+        else:
+            print("Could not find registerUtility action")
+            return False
+            
+    except Exception as e:
+        print(f"Error during registration: {e}")
+        return False
+    
+    return True
+
+
+def test_adapter_with_factory_and_permission():
+    """Test how adapter handles the same scenario for comparison."""
+    print("\nTesting adapter registration with factory and permission (for comparison)...")
+    
+    from zope.component.zcml import adapter
+    from zope.interface import Interface
+    
+    class IMyUtility(Interface):
+        pass
+    
+    class ITarget(Interface):
+        pass
+    
+    class MyAdapterFactory(object):
+        def __init__(self, context):
+            pass
+    
+    context = _makeConfigContext()
+    
+    try:
+        adapter(context, factory=[MyAdapterFactory], provides=ITarget, for_=[IMyUtility], permission='zope.View')
+        print("Adapter registration successful")
+        
+        # Check actions
+        actions = context._actions
+        print(f"Number of actions: {len(actions)}")
+        
+        # Get the registerAdapter action
+        register_action = None
+        for args, kw in actions:
+            if args and len(args) > 0 and callable(args[0]) and hasattr(args[0], '__name__') and args[0].__name__ == 'handler':
+                if len(args) > 1 and args[1] == 'registerAdapter':
+                    register_action = (args, kw)
+                    break
+                    
+        if register_action:
+            args, kw = register_action
+            factory_arg = args[2]  # The factory argument
+            print(f"Adapter factory argument: {factory_arg}")
+            
+            # Check if factory is wrapped
+            if hasattr(factory_arg, 'factory'):
+                print("Adapter factory IS wrapped (has .factory attribute)")
+                print(f"Original factory: {factory_arg.factory}")
+                return True
+            else:
+                print("Adapter factory is NOT wrapped")
+                return False
+        else:
+            print("Could not find registerAdapter action")
+            return False
+            
+    except Exception as e:
+        print(f"Error during adapter registration: {e}")
+        return False
+
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("REPRODUCING ZCML UTILITY FACTORY PERMISSION ISSUE")
+    print("=" * 60)
+    
+    # Test the problematic case
+    utility_result = test_utility_with_factory_and_permission()
+    
+    # Test the working case for comparison
+    adapter_result = test_adapter_with_factory_and_permission()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Utility with factory+permission working correctly: {utility_result}")
+    print(f"Adapter with factory+permission working correctly: {adapter_result}")
+    
+    if not utility_result and adapter_result:
+        print("\nCONFIRMED: The issue exists!")
+        print("- Adapter correctly wraps factory with protectedFactory")  
+        print("- Utility does NOT wrap factory with protectedFactory")
+    else:
+        print("\nUnexpected results - need investigation")

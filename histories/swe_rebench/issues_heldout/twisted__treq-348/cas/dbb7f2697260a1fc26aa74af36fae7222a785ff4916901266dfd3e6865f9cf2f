@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix works correctly and doesn't break existing functionality.
+"""
+
+import sys
+sys.path.insert(0, 'src')
+
+from twisted.internet import defer
+from twisted.internet.testing import StringTransport
+from twisted.web.http_headers import Headers
+from twisted.internet.protocol import Protocol
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+
+from treq.content import collect, _BodyCollector
+
+
+def test_normal_operation():
+    """Test that normal operation still works."""
+    print("=== Test 1: Normal Operation ===")
+    
+    data_collected = []
+    def collector(data):
+        data_collected.append(data)
+    
+    # Setup
+    finished = defer.Deferred()
+    transport = StringTransport()
+    protocol = _BodyCollector(finished, collector)
+    protocol.makeConnection(transport)
+    
+    # Send data
+    protocol.dataReceived(b'chunk1')
+    protocol.dataReceived(b'chunk2') 
+    
+    # Connection lost normally
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    success = finished.called and data_collected == [b'chunk1', b'chunk2']
+    print(f"✓ Normal operation: {'PASS' if success else 'FAIL'}")
+    print(f"  Data collected: {data_collected}")
+    print(f"  Finished called: {finished.called}")
+    return success
+
+
+def test_exception_handling():
+    """Test that exceptions close transport and propagate."""
+    print("\n=== Test 2: Exception Handling ===")
+    
+    def failing_collector(data):
+        if data == b'bad_data':
+            raise ValueError("Simulated collector error")
+        return data
+    
+    # Setup
+    finished = defer.Deferred()
+    transport = StringTransport()
+    protocol = _BodyCollector(finished, failing_collector)
+    protocol.makeConnection(transport)
+    
+    # Send good data first
+    try:
+        protocol.dataReceived(b'good_data')
+        print("  Good data processed successfully")
+    except Exception as e:
+        print(f"  Unexpected error on good data: {e}")
+        return False
+    
+    # Send bad data - should raise exception and close transport
+    exception_raised = False
+    transport_closed = False
+    try:
+        protocol.dataReceived(b'bad_data')
+    except ValueError as e:
+        exception_raised = True
+        transport_closed = transport.disconnecting
+        print(f"  Exception properly raised: {e}")
+        print(f"  Transport closed: {transport_closed}")
+    
+    # Connection lost
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    success = exception_raised and transport_closed
+    print(f"✓ Exception handling: {'PASS' if success else 'FAIL'}")
+    return success
+
+
+def test_edge_cases():
+    """Test edge cases."""
+    print("\n=== Test 3: Edge Cases ===")
+    
+    results = []
+    
+    # Case 1: Protocol without transport (shouldn't crash)
+    print("  Case 1: Protocol without transport")
+    finished = defer.Deferred()
+    def simple_collector(data):
+        raise RuntimeError("No transport test")
+    
+    protocol = _BodyCollector(finished, simple_collector)
+    # Don't call makeConnection - no transport
+    
+    try:
+        protocol.dataReceived(b'test')
+    except RuntimeError:
+        results.append(True)
+        print("    ✓ Handled protocol without transport")
+    except Exception as e:
+        results.append(False)
+        print(f"    ✗ Unexpected error: {e}")
+    
+    # Case 2: Transport is None
+    print("  Case 2: Transport is None")
+    protocol.transport = None
+    try:
+        protocol.dataReceived(b'test2') 
+    except RuntimeError:
+        results.append(True)
+        print("    ✓ Handled None transport")
+    except Exception as e:
+        results.append(False)
+        print(f"    ✗ Unexpected error: {e}")
+        
+    success = all(results)
+    print(f"✓ Edge cases: {'PASS' if success else 'FAIL'}")
+    return success
+
+
+def test_original_collect_function():
+    """Test the actual collect() function integration."""
+    print("\n=== Test 4: collect() Function Integration ===")
+    
+    class MockResponse:
+        def __init__(self):
+            self.length = 100
+            self.transport = StringTransport()
+            self.protocol = None
+            
+        def deliverBody(self, protocol):
+            self.protocol = protocol
+            protocol.makeConnection(self.transport)
+            # Send some data immediately
+            protocol.dataReceived(b'data1')
+            protocol.dataReceived(b'data2')
+    
+    # Test successful collection
+    print("  Testing successful collection...")
+    data_received = []
+    response = MockResponse()
+    
+    d = collect(response, data_received.append)
+    
+    success1 = data_received == [b'data1', b'data2'] and not response.transport.disconnecting
+    print(f"    Successful collection: {'PASS' if success1 else 'FAIL'}")
+    
+    # Test failing collection  
+    print("  Testing failing collection...")
+    def failing_collector(data):
+        if data == b'data2':
+            raise ValueError("Fail on second chunk")
+        return data
+    
+    response2 = MockResponse()
+    data_received2 = []
+    
+    try:
+        d2 = collect(response2, failing_collector)
+        # The deferred should have failed
+        transport_closed = response2.transport.disconnecting
+        print(f"    Transport closed on exception: {transport_closed}")
+        success2 = transport_closed
+    except ValueError:
+        # Exception propagated correctly
+        transport_closed = response2.transport.disconnecting
+        print(f"    Transport closed on immediate exception: {transport_closed}")
+        success2 = transport_closed
+    
+    success = success1 and success2
+    print(f"✓ Integration test: {'PASS' if success else 'FAIL'}")
+    return success
+
+
+def main():
+    """Run all tests."""
+    print("Comprehensive Test Suite for treq.collect() Fix")
+    print("=" * 50)
+    
+    tests = [
+        test_normal_operation,
+        test_exception_handling, 
+        test_edge_cases,
+        test_original_collect_function
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = test()
+            results.append(result)
+        except Exception as e:
+            print(f"Test failed with exception: {e}")
+            results.append(False)
+    
+    print(f"\n{'='*50}")
+    print(f"Overall Result: {'PASS' if all(results) else 'FAIL'}")
+    print(f"Tests passed: {sum(results)}/{len(results)}")
+    
+    return all(results)
+
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

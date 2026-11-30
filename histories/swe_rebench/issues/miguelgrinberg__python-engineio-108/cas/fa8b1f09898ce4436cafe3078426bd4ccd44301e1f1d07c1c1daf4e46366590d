@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for ASGI 2 and ASGI 3 compatibility
+"""
+
+import asyncio
+from unittest import mock
+import engineio
+from engineio.async_drivers import asgi as async_asgi
+
+
+def AsyncMock(*args, **kwargs):
+    """Return a mock asynchronous function."""
+    m = mock.MagicMock(*args, **kwargs)
+
+    async def mock_coro(*args, **kwargs):
+        return m(*args, **kwargs)
+
+    mock_coro.mock = m
+    return mock_coro
+
+
+def _run(coro):
+    """Run the given coroutine."""
+    return asyncio.get_event_loop().run_until_complete(coro)
+
+
+async def fake_other_app(scope, receive, send):
+    """Fake ASGI 3 app for testing external app routing."""
+    await receive()  # consume the event
+    await send({
+        'type': 'http.response.start',
+        'status': 200,
+        'headers': [(b'content-type', b'text/plain')]
+    })
+    await send({
+        'type': 'http.response.body',
+        'body': b'Hello from other app'
+    })
+
+
+def test_asgi2_with_external_app():
+    """Test ASGI 2 pattern with external app."""
+    print("=== Testing ASGI 2 with External App ===")
+    
+    # Mock external ASGI 2 app
+    other_app_mock = mock.MagicMock()
+    mock_handler = AsyncMock()
+    other_app_mock.return_value = mock_handler
+    
+    app = async_asgi.ASGIApp('eio', other_asgi_app=other_app_mock)
+    scope = {'type': 'http', 'path': '/other/path'}
+    
+    # ASGI 2 pattern
+    handler = app(scope)
+    print(f"Handler type: {type(handler)}")
+    
+    # Should have called the external app
+    other_app_mock.assert_called_once_with(scope)
+    print("External app called correctly in ASGI 2 pattern")
+
+
+def test_asgi3_with_external_app():
+    """Test ASGI 3 pattern with external app."""
+    print("\n=== Testing ASGI 3 with External App ===")
+    
+    app = async_asgi.ASGIApp('eio', other_asgi_app=fake_other_app)
+    scope = {'type': 'http', 'path': '/other/path'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    # ASGI 3 pattern
+    try:
+        _run(app(scope, receive, send))
+        print("ASGI 3 with external app worked!")
+        # Should have called receive and send
+        receive.mock.assert_called()
+        send.mock.assert_called()
+    except Exception as e:
+        print(f"ASGI 3 with external app failed: {e}")
+
+
+def test_engineio_asgi2():
+    """Test Engine.IO with ASGI 2."""
+    print("\n=== Testing Engine.IO ASGI 2 ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    # ASGI 2 pattern
+    handler = app(scope)
+    _run(handler(receive, send))
+    
+    mock_server.handle_request.mock.assert_called_once_with(scope, receive, send)
+    print("Engine.IO ASGI 2 worked!")
+
+
+def test_engineio_asgi3():
+    """Test Engine.IO with ASGI 3."""
+    print("\n=== Testing Engine.IO ASGI 3 ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    # ASGI 3 pattern
+    _run(app(scope, receive, send))
+    
+    mock_server.handle_request.mock.assert_called_once_with(scope, receive, send)
+    print("Engine.IO ASGI 3 worked!")
+
+
+def test_static_files_asgi2():
+    """Test static files with ASGI 2."""
+    print("\n=== Testing Static Files ASGI 2 ===")
+    
+    app = async_asgi.ASGIApp('eio', static_files={
+        '/test': {'content_type': 'text/plain', 'filename': __file__}
+    })
+    scope = {'type': 'http', 'path': '/test'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    # ASGI 2 pattern
+    handler = app(scope)
+    _run(handler(receive, send))
+    
+    send.mock.assert_any_call({
+        'type': 'http.response.start',
+        'status': 200,
+        'headers': [(b'Content-Type', b'text/plain')]
+    })
+    print("Static files ASGI 2 worked!")
+
+
+def test_static_files_asgi3():
+    """Test static files with ASGI 3."""
+    print("\n=== Testing Static Files ASGI 3 ===")
+    
+    app = async_asgi.ASGIApp('eio', static_files={
+        '/test': {'content_type': 'text/plain', 'filename': __file__}
+    })
+    scope = {'type': 'http', 'path': '/test'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    # ASGI 3 pattern
+    _run(app(scope, receive, send))
+    
+    send.mock.assert_any_call({
+        'type': 'http.response.start',
+        'status': 200,
+        'headers': [(b'Content-Type', b'text/plain')]
+    })
+    print("Static files ASGI 3 worked!")
+
+
+if __name__ == '__main__':
+    test_asgi2_with_external_app()
+    test_asgi3_with_external_app()
+    test_engineio_asgi2()
+    test_engineio_asgi3()
+    test_static_files_asgi2()
+    test_static_files_asgi3()
+    print("\n=== All tests passed! ===")

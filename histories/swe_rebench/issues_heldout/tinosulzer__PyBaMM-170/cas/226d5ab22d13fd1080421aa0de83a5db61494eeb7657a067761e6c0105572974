@@ -1,0 +1,125 @@
+edit r0/debug_spm.py
+- #!/usr/bin/env python
+# Debug script to understand the SPM issue
+
+import pybamm
+import numpy as np
+import tests
+
+def debug_spm_issue():
+    print("=== Debugging SPM Issue ===")
+    
+    # Create model
+    model = pybamm.li_ion.SPM()
+    
+    # Get default parameter values
+    param = model.default_parameter_values
+    print("\nDefault parameter values from parameter object:")
+    print(f"cn0 = {param['cn0']}")  # Should be for negative electrode
+    print(f"cp0 = {param['cp0']}")  # Should be for positive electrode
+    print(f"cn_max = {param['cn_max']}")
+    print(f"cp_max = {param['cp_max']}")
+    
+    # Check what the dimensional values actually are in the CSV
+    print("\nReading directly from CSV to see the issue:")
+    import pandas as pd
+    df = pd.read_csv("input/parameters/lithium-ion/parameters/LCO.csv", skiprows=2)
+    cn0_row = df[df['Name'] == 'cn0']
+    cp0_row = df[df['Name'] == 'cp0']
+    if not cn0_row.empty:
+        print(f"CSV cn0: {cn0_row.iloc[0]['Value']} {cn0_row.iloc[0]['Units']} - {cn0_row.iloc[0]['Meaning']}")
+    if not cp0_row.empty:
+        print(f"CSV cp0: {cp0_row.iloc[0]['Value']} {cp0_row.iloc[0]['Units']} - {cp0_row.iloc[0]['Meaning']}")
+    
+    # Process model with parameters
+    modeltest = tests.StandardModelTest(model)
+    modeltest.test_all()
+    
+    # Get results
+    T, Y = modeltest.solver.t, modeltest.solver.y
+    
++ #!/usr/bin/env python
+# Debug script to understand the SPM issue
+
+import pybamm
+import numpy as np
+import tests
+
+def debug_spm_issue():
+    print("=== Debugging SPM Issue ===")
+    
+    # Create model
+    model = pybamm.li_ion.SPM()
+    
+    # Get default parameter values
+    param = model.default_parameter_values
+    print("\nDefault parameter values from parameter object:")
+    print(f"cn0 = {param['cn0']} mol/m³ (should be for NEGATIVE electrode)")  
+    print(f"cp0 = {param['cp0']} mol/m³ (should be for POSITIVE electrode)")
+    print(f"cn_max = {param['cn_max']} mol/m³ (max for NEGATIVE electrode)")
+    print(f"cp_max = {param['cp_max']} mol/m³ (max for POSITIVE electrode)")
+    
+    # Calculate dimensionless initial concentrations
+    cn0_dimless = param['cn0'] / param['cn_max']  # This should be for negative electrode
+    cp0_dimless = param['cp0'] / param['cp_max']  # This should be for positive electrode
+    
+    print(f"\nDimensionless initial concentrations:")
+    print(f"cn0 (dimless) = {cn0_dimless:.4f} (negative electrode)")
+    print(f"cp0 (dimless) = {cp0_dimless:.4f} (positive electrode)")
+    
+    # But due to CSV labeling error:
+    print(f"\nTHE PROBLEM: Due to CSV labeling error...")
+    print(f"cn0 = 1000 mol/m³ is labeled as 'Initial lithium concentration in POSITIVE electrode'")
+    print(f"cp0 = 1000 mol/m³ is labeled as 'Initial lithium concentration in NEGATIVE electrode'")
+    print(f"So effectively we have:")
+    print(f"Negative electrode starts with very LOW concentration (1000/{param['cn_max']:.0f} = {1000/param['cn_max']:.4f})")
+    print(f"Positive electrode starts with relatively HIGH concentration (1000/{param['cp_max']:.0f} = {1000/param['cp_max']:.4f})")
+    print(f"This is backwards!")
+    
+    # Process model with parameters
+    modeltest = tests.StandardModelTest(model)
+    modeltest.test_all()
+    
+    # Get results
+    T, Y = modeltest.solver.t, modeltest.solver.y
+    
+    # Evaluate surface concentrations
+    cn_surf_vals = model.variables["cn_surf"].evaluate(T, Y)
+    cp_surf_vals = model.variables["cp_surf"].evaluate(T, Y)
+    
+    print(f"\nSurface concentration evolution:")
+    print(f"cn_surf (negative electrode): {cn_surf_vals.flatten()[[0, 25, 50, 75, 99]]}")
+    print(f"cp_surf (positive electrode): {cp_surf_vals.flatten()[[0, 25, 50, 75, 99]]}")
+    
+    # Check if concentrations are going negative
+    print(f"\nMin values:")
+    print(f"min(cn_surf): {np.min(cn_surf_vals)}")
+    print(f"min(cp_surf): {np.min(cp_surf_vals)}")
+    
+    # Check trends
+    cn_first = cn_surf_vals[0, 0]
+    cn_last = cn_surf_vals[0, -1]
+    cp_first = cp_surf_vals[0, 0]  
+    cp_last = cp_surf_vals[0, -1]
+    
+    print(f"\nTrends:")
+    print(f"cn_surf: {cn_first:.6f} -> {cn_last:.6f} ({'DECREASES' if cn_last < cn_first else 'INCREASES'})")
+    print(f"cp_surf: {cp_first:.6f} -> {cp_last:.6f} ({'DECREASES' if cp_last < cp_first else 'INCREASES'})")
+    
+    # Expected vs actual behavior
+    print(f"\nExpected behavior during discharge:")
+    print(f"- cn_surf should DECREASE (lose Li+)")  
+    print(f"- cp_surf should INCREASE (gain Li+)")
+    print(f"\nActual behavior:")
+    print(f"- cn_surf {'correctly' if cn_last < cn_first else 'incorrectly'} decreases")
+    print(f"- cp_surf {'correctly' if cp_last > cp_first else 'incorrectly'} increases")
+    
+    # What should the values be?
+    print(f"\nWhat they SHOULD be for typical behavior:")
+    print(f"Negative electrode typically starts around 80-90% of cn_max")
+    print(f"Positive electrode typically starts around 20-30% of cp_max")
+    print(f"So cn0 should be around {0.85*param['cn_max']:.0f} mol/m³")  
+    print(f"And cp0 should be around {0.25*param['cp_max']:.0f} mol/m³")
+
+if __name__ == "__main__":
+    debug_spm_issue()

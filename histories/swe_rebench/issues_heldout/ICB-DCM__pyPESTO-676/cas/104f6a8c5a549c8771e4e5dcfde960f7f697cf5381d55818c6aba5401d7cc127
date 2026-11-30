@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify validation interval edge cases.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+import pypesto.result as result
+from scipy.stats import chi2
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function
+    f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x[0]-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+def create_fake_result(x_val, problem_all_data):
+    """Create a fake result at a specific parameter value."""
+    fake_result = pypesto.Result()
+    fake_opt_result_list = result.OptimizeResult()
+    
+    # Create an optimizer result entry
+    opt_entry = optimize.OptimizerResult()
+    opt_entry['x'] = np.array([x_val])
+    opt_entry['fval'] = problem_all_data.objective(np.array([x_val]))
+    fake_opt_result_list.append(opt_entry)
+    fake_result.optimize_result = fake_opt_result_list
+    
+    return fake_result
+
+def test_edge_cases():
+    """Test edge cases for validation intervals."""
+    
+    print("=== Comprehensive edge case testing ===")
+    
+    # Set up problems
+    lb = np.array([-20])
+    ub = np.array([20])
+
+    # Training data problem: optimum at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    # Full data problem: training + validation data 
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data
+            lsq_residual_objective(2)   # validation data  
+        ]),
+        lb, ub)
+
+    # Fit training data only
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    x_train_opt = result_training_data.optimize_result.get_for_key('x')[0][0]
+
+    # Fit full data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    x_full_opt = result_all_data.optimize_result.get_for_key('x')[0][0]
+    
+    print(f"Training optimum: x={x_train_opt:.6f}")
+    print(f"Full data optimum: x={x_full_opt:.6f}")
+    
+    # Test Case 1: Exact optimum
+    print(f"\n--- Test Case 1: Exact optimum ---")
+    sig_exact = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Significance at exact optimum: {sig_exact:.10f}")
+    assert abs(sig_exact - 1.0) < 1e-10, f"Should be 1.0, got {sig_exact}"
+    print("✓ PASS: Significance = 1 at optimum")
+    
+    # Test Case 2: Numerical precision near optimum
+    print(f"\n--- Test Case 2: Near optimum (numerical precision) ---")
+    tiny_deviations = [1e-10, 1e-8, 1e-6, 1e-4]
+    for dev in tiny_deviations:
+        x_test = x_full_opt + dev
+        fake_result = create_fake_result(x_test, problem_all_data)
+        sig = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            fake_result
+        )
+        print(f"Deviation {dev:.0e}: significance = {sig:.10f}")
+        # Should still be 1.0 for very small deviations
+        assert sig >= 0.9999, f"Significance should be close to 1.0 for small deviations, got {sig}"
+    print("✓ PASS: Small deviations maintain significance ~ 1.0")
+    
+    # Test Case 3: Large deviations approaching 0
+    print(f"\n--- Test Case 3: Large deviations (approaching 0) ---")
+    large_deviations = [10, 50, 100, 500, 1000]
+    prev_sig = 1.0
+    for dev in large_deviations:
+        x_test = x_full_opt + dev
+        fake_result = create_fake_result(x_test, problem_all_data)
+        sig = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            fake_result
+        )
+        print(f"Deviation {dev:4d}: significance = {sig:.2e}")
+        # Should be monotonically decreasing and approaching 0
+        assert sig <= prev_sig, f"Significance should decrease monotonically, got {sig} > {prev_sig}"
+        assert sig >= 0, f"Significance should be non-negative, got {sig}"
+        prev_sig = sig
+    print("✓ PASS: Large deviations approach significance 0")
+    
+    # Test Case 4: Negative deviations (other direction)
+    print(f"\n--- Test Case 4: Negative deviations ---")
+    neg_deviations = [10, 50, 100, 500]
+    for dev in neg_deviations:
+        x_test = x_full_opt - dev
+        fake_result = create_fake_result(x_test, problem_all_data)
+        sig = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            fake_result
+        )
+        print(f"Deviation {-dev:4d}: significance = {sig:.2e}")
+        assert sig >= 0, f"Significance should be non-negative, got {sig}"
+        # Should also approach 0
+        if dev >= 100:
+            assert sig < 1e-50, f"Large negative deviations should have very small significance, got {sig}"
+    print("✓ PASS: Negative large deviations also approach significance 0")
+    
+    # Test Case 5: Mathematical consistency check
+    print(f"\n--- Test Case 5: Mathematical consistency ---")
+    test_points = [x_full_opt, x_full_opt + 1, x_full_opt + 5, x_full_opt + 20]
+    for x_test in test_points:
+        fake_result = create_fake_result(x_test, problem_all_data)
+        sig_computed = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            fake_result
+        )
+        
+        # Manual calculation
+        nllh_new = fake_result.optimize_result.get_for_key('fval')[0]
+        nllh_old = problem_all_data.objective(
+            problem_all_data.get_reduced_vector(
+                result_training_data.optimize_result.get_for_key('x')[0]
+            )
+        )
+        delta_nllh = nllh_new - nllh_old
+        sig_manual = chi2.sf(max(0, 2 * delta_nllh), 1)
+        
+        diff = abs(sig_computed - sig_manual)
+        print(f"x={x_test:6.1f}: computed={sig_computed:.2e}, manual={sig_manual:.2e}, diff={diff:.2e}")
+        assert diff < 1e-12, f"Mathematical inconsistency: diff={diff}"
+    print("✓ PASS: Mathematical consistency verified")
+    
+    # Test Case 6: return_significance=False (opposite behavior)
+    print(f"\n--- Test Case 6: return_significance=False ---")
+    fake_result = create_fake_result(x_full_opt, problem_all_data)
+    sig_false = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        fake_result,
+        return_significance=False
+    )
+    sig_true = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        fake_result,
+        return_significance=True
+    )
+    print(f"At optimum: significance=True -> {sig_true:.6f}, significance=False -> {sig_false:.6f}")
+    assert abs(sig_true + sig_false - 1.0) < 1e-10, "Should sum to 1"
+    print("✓ PASS: return_significance parameter works correctly")
+    
+    print(f"\n=== All tests passed! ===")
+
+if __name__ == "__main__":
+    test_edge_cases()

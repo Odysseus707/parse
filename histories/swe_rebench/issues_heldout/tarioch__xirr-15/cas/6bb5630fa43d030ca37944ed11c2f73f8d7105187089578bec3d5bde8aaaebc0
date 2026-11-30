@@ -1,0 +1,136 @@
+edit r6/src/xirr/math.py
+- def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        result = scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), -0.999999999999999, 1e20)
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
++ def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        # Try to find better bounds for brentq
+        try:
+            result = _find_xirr_with_dynamic_bounds(valuesPerDate)
+        except Exception:
+            # If all else fails, return None
+            result = None
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
+
+
+def _find_xirr_with_dynamic_bounds(valuesPerDate):
+    '''Find XIRR with dynamically determined bounds to ensure sign change.'''
+    
+    # Test a range of values to find a sign change
+    # Start with reasonable bounds and expand if needed
+    test_points = [
+        (-1.1, 1.0),    # Standard wide range
+        (-2.0, 1.0),    # Even wider
+        (-0.5, 2.0),    # Positive range
+        (-1.5, 0.5),    # Another combination
+    ]
+    
+    # Also try ranges that might capture the singularity near -1.0
+    for i in range(2, 10):
+        test_points.append((-1.0 - 0.1*i, -1.0 + 0.1*i))
+    
+    for a, b in test_points:
+        try:
+            fa = xnpv(valuesPerDate, a)
+            fb = xnpv(valuesPerDate, b)
+            
+            # Check if we have a sign change (avoiding NaN/infinity)
+            if (fa != float('inf') and fa != float('-inf') and 
+                fb != float('inf') and fb != float('-inf') and
+                not (fa != fa) and not (fb != fb) and  # Check for NaN
+                fa * fb < 0):  # Different signs
+                return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), a, b)
+        except (OverflowError, ZeroDivisionError):
+            continue  # Try next bounds
+    
+    # If no sign change found in standard ranges, try a more systematic approach
+    # Search for sign change by expanding bounds exponentially
+    negative_point = -1.1
+    positive_point = 0.1
+    
+    max_attempts = 20
+    attempt = 0
+    
+    while attempt < max_attempts:
+        try:
+            fn = xnpv(valuesPerDate, negative_point)
+            fp = xnpv(valuesPerDate, positive_point)
+            
+            # Check for valid finite values
+            if (fn != float('inf') and fn != float('-inf') and not (fn != fn) and
+                fp != float('inf') and fp != float('-inf') and not (fp != fp)):
+                
+                if fn * fp < 0:  # Different signs
+                    return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), negative_point, positive_point)
+                    
+        except (OverflowError, ZeroDivisionError):
+            pass
+            
+        # Expand bounds
+        negative_point *= 1.5
+        if negative_point > -1.000001:  # Don't get too close to the singularity
+            negative_point = -1.1
+        positive_point *= 1.5
+        attempt += 1
+    
+    # Last resort: try very wide bounds
+    try:
+        a, b = -100.0, 100.0
+        fa = xnpv(valuesPerDate, a)
+        fb = xnpv(valuesPerDate, b)
+        
+        if (fa != float('inf') and fa != float('-inf') and 
+            fb != float('inf') and fb != float('-inf') and
+            not (fa != fa) and not (fb != fb) and
+            fa * fb < 0):
+            return scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), a, b)
+    except (OverflowError, ZeroDivisionError):
+        pass
+    
+    # Could not find suitable bounds
+    raise ValueError("Could not find bracketing interval for XIRR")

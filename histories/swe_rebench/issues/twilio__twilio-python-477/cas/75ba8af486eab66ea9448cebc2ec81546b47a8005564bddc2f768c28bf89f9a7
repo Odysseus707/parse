@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with non-standard SSL ports in webhook validation.
+
+Issue: Incoming SMS webhook using HTTPS on non-standard port (4433) fails validation
+because the port is incorrectly stripped from the URL during validation.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from twilio.request_validator import RequestValidator
+
+def test_standard_vs_nonstandard_ports():
+    """Test validation behavior with standard vs non-standard ports."""
+    
+    print("=== Testing Port Handling in Request Validation ===\n")
+    
+    # Setup
+    token = "12345"
+    validator = RequestValidator(token)
+    
+    # Base parameters for testing
+    params = {
+        "CallSid": "CA1234567890ABCDE",
+        "Digits": "1234",
+        "From": "+14158675309",
+        "To": "+18005551212",
+        "Caller": "+14158675309",
+    }
+    
+    # Standard HTTPS URL without port (should work)
+    base_url = "https://mycompany.com/myapp.php?foo=1&bar=2"
+    expected_signature = "RSOYDt4T1cUTdK1PDd93/VVr8B8="
+    
+    print(f"Base URL: {base_url}")
+    print(f"Expected signature: {expected_signature}")
+    result = validator.validate(base_url, params, expected_signature)
+    print(f"Validation result: {result}")
+    print()
+    
+    # Test case 1: HTTPS with standard port 443 (should be treated same as no port)
+    url_443 = "https://mycompany.com:443/myapp.php?foo=1&bar=2"
+    print(f"URL with standard HTTPS port 443: {url_443}")
+    result_443 = validator.validate(url_443, params, expected_signature)
+    print(f"Validation result: {result_443}")
+    print("(Should be True - port 443 should be removed for validation)")
+    print()
+    
+    # Test case 2: HTTPS with non-standard port 4433 (should FAIL with current code)
+    url_4433 = "https://mycompany.com:4433/myapp.php?foo=1&bar=2"
+    print(f"URL with non-standard HTTPS port 4433: {url_4433}")
+    
+    # To properly test this, we need to compute what the signature SHOULD be
+    # with the port included
+    computed_sig_with_port = validator.compute_signature(url_4433, params)
+    print(f"Computed signature WITH port 4433: {computed_sig_with_port}")
+    
+    result_4433 = validator.validate(url_4433, params, computed_sig_with_port)
+    print(f"Validation result using correct signature: {result_4433}")
+    print("(Should be True - port 4433 should be KEPT for validation)")
+    print()
+    
+    # Test what happens if we try to validate with the signature that excludes the port
+    result_4433_wrong_sig = validator.validate(url_4433, params, expected_signature)
+    print(f"Validation result using signature WITHOUT port: {result_4433_wrong_sig}")
+    print("(Should be False - this is the BUG reported in the issue)")
+    print()
+    
+    # Test case 3: HTTP with standard port 80 (should be treated same as no port)
+    url_http_80 = "http://mycompany.com:80/myapp.php?foo=1&bar=2" 
+    print(f"URL with standard HTTP port 80: {url_http_80}")
+    
+    # Compute what signature should be for HTTP URL
+    http_base_url = "http://mycompany.com/myapp.php?foo=1&bar=2"
+    http_expected_sig = validator.compute_signature(http_base_url, params)
+    print(f"Expected signature for HTTP without port: {http_expected_sig}")
+    
+    result_http_80 = validator.validate(url_http_80, params, http_expected_sig)
+    print(f"Validation result: {result_http_80}")
+    print("(Should be True - port 80 should be removed for validation)")
+    print()
+    
+    # Test case 4: HTTP with non-standard port 8080
+    url_http_8080 = "http://mycompany.com:8080/myapp.php?foo=1&bar=2"
+    computed_sig_http_8080 = validator.compute_signature(url_http_8080, params)
+    print(f"URL with non-standard HTTP port 8080: {url_http_8080}")
+    print(f"Computed signature WITH port 8080: {computed_sig_http_8080}")
+    
+    result_http_8080 = validator.validate(url_http_8080, params, computed_sig_http_8080)
+    print(f"Validation result using correct signature: {result_http_8080}")
+    print("(Should be True - port 8080 should be KEPT for validation)")
+    print()
+    
+    # Summary
+    print("=== SUMMARY ===")
+    print("ISSUE: Current implementation removes ALL ports for HTTPS/HTTP URLs")
+    print("EXPECTED: Only remove standard ports (80 for HTTP, 443 for HTTPS)")
+    print("IMPACT: Webhooks on non-standard ports fail validation")
+    
+    return {
+        'base': result,
+        'https_443': result_443,
+        'https_4433_correct': result_4433,
+        'https_4433_wrong': result_4433_wrong_sig,
+        'http_80': result_http_80,
+        'http_8080': result_http_8080
+    }
+
+if __name__ == "__main__":
+    results = test_standard_vs_nonstandard_ports()
+    
+    # Check for the specific issue
+    if results['https_4433_wrong']:  # If this is True, the bug is FIXED
+        print("\n✅ ISSUE APPEARS TO BE FIXED: Non-standard port validation works correctly")
+    else:
+        print("\n❌ ISSUE CONFIRMED: Non-standard port validation fails as reported")
+        
+    if not results['https_443']:  # If this is False, we broke standard port handling
+        print("❌ REGRESSION: Standard port 443 handling is broken")
+        
+    if not results['http_80']:  # If this is False, we broke standard HTTP port handling  
+        print("❌ REGRESSION: Standard port 80 handling is broken")

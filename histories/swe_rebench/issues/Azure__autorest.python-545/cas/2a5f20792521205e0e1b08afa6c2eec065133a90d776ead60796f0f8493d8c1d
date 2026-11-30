@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the real issue with parameter ordering.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_actual_issue_scenario():
+    """Create a scenario that actually demonstrates the bug."""
+    
+    print("=== Testing Actual Issue Scenario ===")
+    
+    # Create parameters such that the CURRENT sorting logic puts them in wrong order
+    # The issue happens when the sorting logic puts a parameter that WILL HAVE a default
+    # in the signature before a parameter that WILL NOT HAVE a default in the signature
+    
+    # This parameter WILL HAVE a default in signature (because it has client_default_value)
+    param_with_eventual_default = get_parameter(
+        name="param_with_default",
+        required=True,
+        default_value="actual_default_value"
+    )
+    
+    # This parameter WILL NOT HAVE a default in signature (required, no client default)
+    param_without_eventual_default = get_parameter(
+        name="param_without_default",
+        required=True,
+        default_value=None  # No client default
+    )
+    
+    # But let's arrange them in an order that might expose the flaw
+    # Actually, let me check what the current logic produces...
+    
+    # Test case: what if we have parameters in an order that exposes the flaw?
+    # Let's say we have: [param_with_default, param_without_default] as input
+    
+    parameter_list = [param_with_eventual_default, param_without_eventual_default]
+    
+    pl = ParameterList(parameter_list)
+    
+    print("Input order:")
+    for i, param in enumerate(parameter_list):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: has_default_in_signature={has_default}")
+    
+    print("\nOutput order from current logic:")
+    method_params = pl.method
+    for i, param in enumerate(method_params):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: has_default_in_signature={has_default}")
+    
+    # Now check if we have the invalid Python syntax situation
+    # (parameter with default followed by parameter without default)
+    has_issue = False
+    for i in range(len(method_params) - 1):
+        current_param = method_params[i]
+        next_param = method_params[i + 1]
+        
+        current_has_default = (current_param._default_value()[0] is not None or not current_param.required)
+        next_has_default = (next_param._default_value()[0] is not None or not next_param.required)
+        
+        if current_has_default and not next_has_default:
+            print(f"\n❌ PROBLEM: '{current_param.serialized_name}' (has default) "
+                  f"followed by '{next_param.serialized_name}' (no default)")
+            has_issue = True
+    
+    if not has_issue:
+        print("\n✅ Current ordering is correct")
+    
+    return not has_issue
+
+
+def test_more_complex_scenario():
+    """Test a more complex scenario that might reveal the issue."""
+    
+    print("\n\n=== Testing More Complex Scenario ===")
+    
+    # Let's try to create a case where the current logic fails
+    # Maybe if we have multiple parameters in a problematic arrangement
+    
+    # Parameter 1: Required with client default -> WILL HAVE default in signature
+    param1 = get_parameter("first_param", True, "default1")
+    
+    # Parameter 2: Required without client default -> WILL NOT HAVE default in signature  
+    param2 = get_parameter("second_param", True, None)
+    
+    # Parameter 3: Non-required -> WILL HAVE default (None) in signature
+    param3 = get_parameter("third_param", False, None)
+    
+    print("Individual parameter analysis:")
+    params = [param1, param2, param3]
+    for i, param in enumerate(params):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        print(f"  Param {i+1} ({param.serialized_name}): "
+              f"has_default_in_signature={has_default}")
+    
+    # Try different input orders
+    test_orders = [
+        [param1, param2, param3],  # default, no-default, default
+        [param2, param1, param3],  # no-default, default, default  
+        [param1, param3, param2],  # default, default, no-default <- This should be problematic!
+    ]
+    
+    for i, parameter_list in enumerate(test_orders):
+        print(f"\n--- Test Order {i+1} ---")
+        print("Input:", [p.serialized_name for p in parameter_list])
+        
+        pl = ParameterList(parameter_list)
+        method_params = pl.method
+        print("Output:", [p.serialized_name for p in method_params])
+        
+        # Check for syntax error condition
+        for j in range(len(method_params) - 1):
+            current = method_params[j]
+            next_param = method_params[j + 1]
+            
+            current_has_default = (current._default_value()[0] is not None or not current.required)
+            next_has_default = (next_param._default_value()[0] is not None or not next_param.required)
+            
+            if current_has_default and not next_has_default:
+                print(f"❌ SYNTAX ERROR CONDITION: '{current.serialized_name}' followed by '{next_param.serialized_name}'")
+                return False
+    
+    print("✅ All complex scenarios handled correctly")
+    return True
+
+
+def test_swagger_like_scenario():
+    """Try to simulate what might happen with Swagger definitions."""
+    
+    print("\n\n=== Testing Swagger-like Scenario ===")
+    
+    # Simulate what might happen in real Swagger processing
+    # where parameter order from spec might not be optimal for Python
+    
+    # Imagine we have parameters defined in Swagger like this:
+    # param_a: required=true, default="some_value"   <- This will have default in Python sig
+    # param_b: required=true, default=null          <- This will NOT have default in Python sig
+    
+    param_a = get_parameter("filter", True, "CostManagement")
+    param_b = get_parameter("scope", True, None)
+    
+    # If they come in this order from Swagger processing
+    parameter_list = [param_a, param_b]
+    
+    pl = ParameterList(parameter_list)
+    
+    print("Swagger-like input order:")
+    for i, param in enumerate(parameter_list):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: has_default_in_signature={has_default}")
+    
+    print("\nAfter current sorting:")
+    method_params = pl.method
+    signature_parts = []
+    for i, param in enumerate(method_params):
+        default_val, default_decl, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: has_default_in_signature={has_default}")
+        if has_default:
+            signature_parts.append(f"{param.serialized_name}={default_decl}")
+        else:
+            signature_parts.append(param.serialized_name)
+    
+    full_signature = f"def operation({', '.join(signature_parts)}):"
+    print(f"\nGenerated signature: {full_signature}")
+    
+    # Check if this is valid Python
+    try:
+        # This is a bit hacky, but let's see if we can compile it
+        # We'll create a mock function body to make it valid
+        test_code = f"""
+def test_func({', '.join(signature_parts)}):
+    pass
+"""
+        compile(test_code, '<string>', 'exec')
+        print("✅ Generated signature is valid Python")
+        return True
+    except SyntaxError as e:
+        print(f"❌ Generated signature has SyntaxError: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    result1 = test_actual_issue_scenario()
+    result2 = test_more_complex_scenario() 
+    result3 = test_swagger_like_scenario()
+    
+    if not (result1 and result2 and result3):
+        print("\n🔥 ISSUE REPRODUCED!")
+        sys.exit(1)
+    else:
+        print("\n✅ No issues found with current implementation")
+        sys.exit(0)

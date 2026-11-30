@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""More realistic attempt to reproduce the issue."""
+
+import numpy as np
+from astropy.table import Table
+from astropy.units import Quantity
+import lightkurve as lk
+from lightkurve.lightcurve import LightCurve, QColumn, QTimeSeries
+import traceback
+
+print("Testing realistic scenarios that might cause the issue...")
+
+# Let's examine what makes a column become a QColumn vs staying a Quantity
+def inspect_lightcurve_columns(lc, name):
+    print(f"\n{name} inspection:")
+    for colname in lc.colnames:
+        col = lc[colname]
+        print(f"  {colname}: {type(col)} (unit: {getattr(col, 'unit', 'None')})")
+        print(f"    has .value: {hasattr(col, 'value')}")
+        if hasattr(col, 'unit'):
+            print(f"    unit: {col.unit}")
+
+# Scenario 1: Create light curves that might have different internal representations
+try:
+    print("\n=== Scenario 1: Different instantiation methods ===")
+    
+    # Method 1: Using arrays without explicit units
+    lc1 = LightCurve(
+        time=np.array([1, 2, 3, 4]), 
+        flux=np.array([10, 20, 30, 40]),
+        flux_err=np.array([1, 2, 3, 4])
+    )
+    inspect_lightcurve_columns(lc1, "LC1 (arrays)")
+    
+    # Method 2: Using quantities
+    lc2 = LightCurve(
+        time=Quantity([5, 6, 7, 8], unit='d'),
+        flux=Quantity([50, 60, 70, 80], unit='electron/s'), 
+        flux_err=Quantity([5, 6, 7, 8], unit='electron/s')
+    )
+    inspect_lightcurve_columns(lc2, "LC2 (quantities)")
+    
+    # Try to stitch
+    from lightkurve.collections import LightCurveCollection
+    lcc = LightCurveCollection([lc1, lc2])
+    print("\nAttempting to stitch...")
+    stitched = lcc.stitch()
+    print("✓ Stitch successful")
+    inspect_lightcurve_columns(stitched, "Stitched result")
+    
+except Exception as e:
+    print(f"✗ Error: {type(e).__name__}: {e}")
+    traceback.print_exc()
+
+# Scenario 2: Force creation of QColumns by manipulating the internal table
+try:
+    print("\n=== Scenario 2: Manual QColumn creation ===")
+    
+    # Create a light curve normally
+    lc_normal = LightCurve(
+        time=np.array([1, 2, 3, 4]), 
+        flux=np.array([10, 20, 30, 40])
+    )
+    
+    # Manually create another one with QColumns
+    # We need to bypass the normal LightCurve constructor
+    table_data = {}
+    table_data['time'] = QColumn([5, 6, 7, 8])  # This should stay as QColumn
+    table_data['flux'] = QColumn([50, 60, 70, 80])  # This should stay as QColumn
+    
+    # Create table and then convert to LightCurve
+    manual_table = Table(table_data)
+    lc_manual = LightCurve(manual_table)
+    
+    inspect_lightcurve_columns(lc_normal, "Normal LC")
+    inspect_lightcurve_columns(lc_manual, "Manual LC")
+    
+    # Try to stitch
+    from lightkurve.collections import LightCurveCollection
+    lcc2 = LightCurveCollection([lc_normal, lc_manual])
+    print("\nAttempting to stitch manual light curves...")
+    stitched2 = lcc2.stitch()
+    print("✓ Manual stitch successful")
+    inspect_lightcurve_columns(stitched2, "Manual stitched result")
+    
+except Exception as e:
+    print(f"✗ Manual error: {type(e).__name__}: {e}")
+    traceback.print_exc()
+    if "unmergeable object classes" in str(e):
+        print("✓ Successfully reproduced the exact error!")
+
+print("\nDone.")

@@ -1,0 +1,107 @@
+#!/usr/bin/env python
+
+"""
+Debug test to trace the exact flow of directory MD5 computation.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import time
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.utils.fs import get_mtime_and_size, get_inode
+
+def debug_directory_md5_flow():
+    """Debug the directory MD5 computation flow."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Initialize git repo first (required for DVC)
+        os.chdir(test_dir)
+        subprocess.run(['git', 'init'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], check=True, capture_output=True)
+        
+        # Initialize a DVC repo
+        print("Initializing DVC repo...")
+        main(['init', '--no-scm'])
+        
+        # Create a directory with fewer files for easier debugging
+        data_dir = os.path.join(test_dir, "data", "images")
+        os.makedirs(data_dir)
+        
+        # Create 10 files (still > LARGE_DIR_SIZE threshold would be 100, but let's trace the logic anyway)
+        print("Creating test files...")
+        for i in range(10):
+            file_path = os.path.join(data_dir, f"image_{i:03d}.txt")
+            with open(file_path, 'w') as f:
+                f.write(f"This is test image file number {i}\n" * 10)
+        
+        print(f"Created {len(os.listdir(data_dir))} files in {data_dir}")
+        
+        # Examine initial directory metadata
+        print("\n=== Initial Directory Metadata ===")
+        orig_mtime, orig_size = get_mtime_and_size(data_dir)
+        orig_inode = get_inode(data_dir)
+        print(f"Initial mtime: {orig_mtime}")
+        print(f"Initial size: {orig_size}")  
+        print(f"Initial inode: {orig_inode}")
+        
+        # Open the repo and trace state operations
+        repo = Repo()
+        
+        print("\n=== First State Update Call ===")
+        with repo.state:
+            # Manually trace what happens in state update
+            path = data_dir
+            actual_mtime, actual_size = get_mtime_and_size(path)
+            actual_inode = get_inode(path)
+            print(f"Actual mtime: {actual_mtime}")
+            print(f"Actual size: {actual_size}")
+            print(f"Actual inode: {actual_inode}")
+            
+            existing_record = repo.state.get_state_record_for_inode(actual_inode)
+            print(f"Existing record: {existing_record}")
+            
+            # This should trigger collect_dir_cache
+            md5_1 = repo.state.update(path)
+            print(f"First MD5: {md5_1}")
+            
+        print("\n=== Second State Update Call ===") 
+        with repo.state:
+            # Check metadata again
+            actual_mtime, actual_size = get_mtime_and_size(path)
+            actual_inode = get_inode(path)
+            print(f"Actual mtime: {actual_mtime}")
+            print(f"Actual size: {actual_size}")
+            print(f"Actual inode: {actual_inode}")
+            print(f"Mtime changed: {actual_mtime != orig_mtime}")
+            print(f"Size changed: {actual_size != orig_size}")
+            
+            existing_record = repo.state.get_state_record_for_inode(actual_inode)
+            print(f"Existing record: {existing_record}")
+            
+            if existing_record:
+                mtime, size, md5, timestamp = existing_record
+                print(f"Stored mtime: {mtime}")
+                print(f"Stored size: {size}")
+                print(f"Stored md5: {md5}")
+                print(f"Metadata changed: {actual_mtime != mtime or actual_size != size}")
+            
+            # This should ideally NOT trigger collect_dir_cache if metadata unchanged
+            md5_2 = repo.state.update(path)
+            print(f"Second MD5: {md5_2}")
+            print(f"MD5s match: {md5_1 == md5_2}")
+        
+    finally:
+        # Clean up
+        os.chdir("/")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    debug_directory_md5_flow()

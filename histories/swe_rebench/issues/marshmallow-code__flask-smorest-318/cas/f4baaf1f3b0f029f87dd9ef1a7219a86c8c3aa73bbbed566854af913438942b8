@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the 304 documentation issue.
+
+This script demonstrates that HTTP 304 responses are wrongly documented 
+as having JSON payloads following ErrorSchema.
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+
+
+def test_304_documentation_issue():
+    """Test that shows 304 is documented with ErrorSchema when it shouldn't be."""
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a simple blueprint
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    def get_test():
+        """Simple GET endpoint"""
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check if 304 response is defined globally
+        components = spec_dict.get('components', {})
+        responses = components.get('responses', {})
+        
+        print("=== GLOBAL RESPONSES IN COMPONENTS ===")
+        for status_code_name, response_def in responses.items():
+            print(f"{status_code_name}: {response_def}")
+            
+        # Check specifically for 304
+        if 'NOT_MODIFIED' in responses:
+            not_modified_response = responses['NOT_MODIFIED']
+            print(f"\n=== ISSUE FOUND ===")
+            print(f"304 (NOT_MODIFIED) response definition:")
+            print(json.dumps(not_modified_response, indent=2))
+            
+            # Check if it has a schema (it shouldn't for 304)
+            content = not_modified_response.get('content', {})
+            if content:
+                print(f"\n❌ PROBLEM: 304 response has content/schema when it should be empty!")
+                print(f"Content: {content}")
+                return True
+            else:
+                print(f"\n✅ OK: 304 response correctly has no content")
+                return False
+        else:
+            print("304 (NOT_MODIFIED) not found in global responses")
+            return False
+
+
+def test_specific_endpoint_documentation():
+    """Test documentation for a specific endpoint that might use 304."""
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint with ETag enabled
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    @blp.etag
+    @blp.response(200)
+    def get_test():
+        """GET endpoint with ETag"""
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        print("\n=== SPECIFIC ENDPOINT DOCUMENTATION ===")
+        paths = spec_dict.get('paths', {})
+        for path, path_def in paths.items():
+            for method, method_def in path_def.items():
+                responses = method_def.get('responses', {})
+                print(f"Path: {path}, Method: {method}")
+                for status_code, response_def in responses.items():
+                    print(f"  {status_code}: {response_def}")
+                    
+                    # Check if 304 has content when it shouldn't
+                    if str(status_code) == '304':
+                        content = response_def.get('content', {})
+                        if content:
+                            print(f"    ❌ PROBLEM: Endpoint 304 has content when it shouldn't!")
+                        else:
+                            print(f"    ✅ OK: Endpoint 304 correctly has no content")
+
+
+if __name__ == '__main__':
+    print("Testing 304 documentation issue...")
+    
+    # Test global response registration
+    issue_found = test_304_documentation_issue()
+    
+    # Test specific endpoint documentation
+    test_specific_endpoint_documentation()
+    
+    if issue_found:
+        print("\n🔍 CONFIRMED: Issue reproduced - 304 responses are documented with ErrorSchema")
+        exit(1)
+    else:
+        print("\n✅ No issue found - 304 responses are correctly documented")
+        exit(0)

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+
+"""
+Test to validate the fix for unnamed mount path parameter issue
+This test validates both the fix and ensures no regression
+"""
+
+import pytest
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.responses import PlainTextResponse
+from starlette.testclient import TestClient
+
+
+def ok(request):
+    return PlainTextResponse("OK")
+
+
+def test_unnamed_mount_preserves_path_param():
+    """Test that unnamed mounts preserve path parameters for child routes"""
+    
+    # Create the exact scenario from the issue
+    response = PlainTextResponse("static file")
+    app = Starlette()
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=response, name='static'),
+    ]))
+    
+    # This should now work (was failing before the fix)
+    result = app.url_path_for('static', path='css/bootstrap.min.css')
+    assert str(result) == '/stuff/static/css/bootstrap.min.css'
+    
+    # Direct access should still work
+    direct_result = app.routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+    assert str(direct_result) == '/static/css/bootstrap.min.css'
+
+
+def test_named_mount_still_works():
+    """Ensure named mounts continue to work as before"""
+    
+    response = PlainTextResponse("static file")
+    app = Starlette()
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=response, name='static'),
+    ]), name='outer')
+    
+    # Named mount access should work
+    result = app.url_path_for('outer:static', path='css/bootstrap.min.css')
+    assert str(result) == '/stuff/static/css/bootstrap.min.css'
+
+
+def test_deep_nesting_works():
+    """Test that deeply nested unnamed mounts work"""
+    
+    inner_router = Router([
+        Route("/{path:path}", ok, name="deep_route"),
+    ])
+    
+    app = Starlette()
+    app.mount('/level1', app=Router(routes=[
+        Mount('/level2', app=Router(routes=[
+            Mount('/level3', app=inner_router, name='deepest'),
+        ])),
+    ]))
+    
+    result = app.url_path_for('deepest:deep_route', path='test/path')
+    assert str(result) == '/level1/level2/level3/test/path'
+
+
+def test_mixed_named_unnamed():
+    """Test mix of named and unnamed mounts"""
+    
+    inner_router = Router([
+        Route("/{user}/{path:path}", ok, name="user_files"),
+    ])
+    
+    app = Starlette()
+    app.mount('/files', app=Router(routes=[
+        Mount('/user', app=inner_router, name='user'),
+    ]), name='files_mount')
+    
+    result = app.url_path_for('files_mount:user:user_files', user='john', path='docs/readme.txt')
+    assert str(result) == '/files/user/john/docs/readme.txt'
+
+
+def test_http_requests_still_work():
+    """Ensure HTTP requests still work correctly after the fix"""
+    
+    response = PlainTextResponse("test content")
+    app = Starlette()
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=response, name='static'),
+    ]))
+    
+    client = TestClient(app)
+    resp = client.get('/stuff/static/anything')
+    assert resp.status_code == 200
+    assert resp.text == 'test content'
+
+
+def test_original_issue_example():
+    """Test the exact example from the GitHub issue"""
+    
+    # This mimics the StaticFiles behavior for url_path_for testing
+    class MockStaticApp:
+        def url_path_for(self, name, **path_params):
+            if "path" in path_params:
+                return f"/static/{path_params['path']}"
+            raise ValueError("Missing path parameter")
+    
+    app = Starlette()
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=MockStaticApp(), name='static'),
+    ]))
+    
+    # This was the failing case in the issue
+    result = app.url_path_for('static', path='css/bootstrap.min.css')
+    assert str(result) == '/stuff/static/css/bootstrap.min.css'
+
+
+if __name__ == "__main__":
+    test_unnamed_mount_preserves_path_param()
+    test_named_mount_still_works()
+    test_deep_nesting_works()
+    test_mixed_named_unnamed()
+    test_http_requests_still_work()
+    test_original_issue_example()
+    print("All tests passed!")

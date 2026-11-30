@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+Simple edge case tests for Matrix transaction ID fix.
+"""
+
+import sys
+from unittest import mock
+import requests
+from json import dumps
+
+# Add the apprise module to the path
+sys.path.insert(0, '/workspace/caronc__apprise__1.8')
+
+from apprise import Apprise
+
+# Mock response for successful Matrix API calls
+MATRIX_GOOD_RESPONSE = dumps({
+    'room_id': '!abc123:localhost',
+    'room_alias': '#abc123:localhost',
+    'joined_rooms': ['!abc123:localhost', '!def456:localhost'],
+    'access_token': 'abcd1234',
+    'home_server': 'localhost',
+})
+
+def test_many_messages():
+    """Test sending many messages to ensure counter keeps incrementing."""
+    
+    print("Testing many messages...")
+    
+    # Prepare mock responses
+    response = mock.Mock()
+    response.status_code = requests.codes.ok
+    response.content = MATRIX_GOOD_RESPONSE.encode('utf-8')
+    
+    # Track transaction IDs
+    txn_ids = []
+    
+    def track_put(url, *args, **kwargs):
+        if 'send/m.room.message/' in url:
+            txn_id = int(url.split('/')[-1])
+            txn_ids.append(txn_id)
+        return response
+    
+    def track_post(url, *args, **kwargs):
+        return response
+    
+    # Mock the HTTP requests
+    with mock.patch('requests.put', side_effect=track_put), \
+         mock.patch('requests.post', side_effect=track_post):
+        
+        # Create Matrix notification object
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#general?v=3')
+        
+        # Send 50 messages
+        for i in range(50):
+            result = obj.notify(body=f'Message {i}', title='Test')
+            assert result is True
+        
+        # Verify all IDs are unique and sequential
+        expected_ids = list(range(50))
+        assert txn_ids == expected_ids
+        assert len(set(txn_ids)) == 50  # All unique
+        
+        print(f"✅ Sent 50 messages with transaction IDs 0-49")
+
+def test_counter_state():
+    """Test that counter state is maintained properly."""
+    
+    print("Testing counter state...")
+    
+    # Prepare mock responses
+    response = mock.Mock()
+    response.status_code = requests.codes.ok
+    response.content = MATRIX_GOOD_RESPONSE.encode('utf-8')
+    
+    # Track transaction IDs
+    txn_ids = []
+    
+    def track_put(url, *args, **kwargs):
+        if 'send/m.room.message/' in url:
+            txn_id = int(url.split('/')[-1])
+            txn_ids.append(txn_id)
+        return response
+    
+    def track_post(url, *args, **kwargs):
+        return response
+    
+    # Mock the HTTP requests
+    with mock.patch('requests.put', side_effect=track_put), \
+         mock.patch('requests.post', side_effect=track_post):
+        
+        # Create Matrix notification object
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#general?v=3')
+        
+        # Check initial state
+        assert obj.transaction_id_counter == 0
+        print(f"Initial counter: {obj.transaction_id_counter}")
+        
+        # Send first batch of messages
+        for i in range(5):
+            obj.notify(body=f'Batch 1 Message {i}', title='Test')
+        
+        assert obj.transaction_id_counter == 5
+        print(f"After batch 1, counter: {obj.transaction_id_counter}")
+        
+        # Send second batch
+        for i in range(3):
+            obj.notify(body=f'Batch 2 Message {i}', title='Test')
+            
+        assert obj.transaction_id_counter == 8
+        print(f"After batch 2, counter: {obj.transaction_id_counter}")
+        
+        # Verify sequence
+        assert txn_ids == [0, 1, 2, 3, 4, 5, 6, 7]
+        print(f"Transaction ID sequence: {txn_ids}")
+
+if __name__ == '__main__':
+    test_many_messages()
+    test_counter_state()
+    print("🎉 All edge case tests passed!")

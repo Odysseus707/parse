@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""
+Edge case testing for Matrix transaction ID fix.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix, MatrixVersion
+import json
+
+def test_v2_unaffected():
+    """Test that Matrix V2 is unaffected by the transaction ID changes."""
+    
+    print("=== Testing Matrix V2 Unaffected ===")
+    
+    obj = NotifyMatrix(
+        host='localhost',
+        user='user', 
+        password='passwd',
+        targets=['#abcd'],
+        version=MatrixVersion.V2  # V2, not V3
+    )
+    
+    response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#abcd:localhost', 
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@user:localhost'
+    }
+    
+    called_paths = []
+    
+    def mock_request_handler(url, *args, **kwargs):
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        path = parsed.path
+        called_paths.append(path)
+        print(f"Mock request to path: {path}")
+        
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        if '/join/' in path or '/createRoom' in path:
+            mock_resp.content = json.dumps({'room_id': '!abc123:localhost'})
+        elif '/send/' in path:
+            mock_resp.content = json.dumps({'event_id': f'$event{len(called_paths)}:localhost'})
+        else:
+            mock_resp.content = json.dumps(response_data)
+        return mock_resp
+    
+    with patch('requests.post', side_effect=mock_request_handler), \
+         patch('requests.get', side_effect=mock_request_handler), \
+         patch('requests.put', side_effect=mock_request_handler):
+        
+        result1 = obj.send(body="First V2 message")
+        result2 = obj.send(body="Second V2 message")
+        
+        print(f"V2 message results: {result1}, {result2}")
+        
+        # Check that V2 paths don't have transaction IDs
+        send_paths = [p for p in called_paths if '/send/m.room.message' in p]
+        v2_paths = [p for p in send_paths if '/v2/' in p]
+        
+        print(f"V2 send paths: {v2_paths}")
+        
+        # V2 paths should NOT contain transaction IDs
+        for path in v2_paths:
+            if '/send/m.room.message/' in path and not path.endswith('/send/m.room.message'):
+                print(f"❌ ERROR: V2 path contains unexpected transaction ID: {path}")
+                return False
+                
+        print("✅ V2 API correctly unaffected by transaction ID changes")
+        return True
+
+def test_multiple_instances_isolation():
+    """Test that multiple Matrix instances have isolated counters."""
+    
+    print("\n=== Testing Multiple Instance Isolation ===")
+    
+    # Create two separate instances
+    obj1 = NotifyMatrix(
+        host='localhost',
+        user='user1', 
+        password='passwd1',
+        targets=['#room1'],
+        version=MatrixVersion.V3
+    )
+    
+    obj2 = NotifyMatrix(
+        host='localhost',
+        user='user2', 
+        password='passwd2',
+        targets=['#room2'],
+        version=MatrixVersion.V3
+    )
+    
+    response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#abcd:localhost', 
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@user:localhost'
+    }
+    
+    called_paths_obj1 = []
+    called_paths_obj2 = []
+    
+    def mock_request_handler_obj1(url, *args, **kwargs):
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        path = parsed.path
+        called_paths_obj1.append(path)
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        if '/join/' in path or '/createRoom' in path:
+            mock_resp.content = json.dumps({'room_id': '!abc123:localhost'})
+        elif '/send/' in path:
+            mock_resp.content = json.dumps({'event_id': f'$event1_{len(called_paths_obj1)}:localhost'})
+        else:
+            mock_resp.content = json.dumps(response_data)
+        return mock_resp
+        
+    def mock_request_handler_obj2(url, *args, **kwargs):
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        path = parsed.path
+        called_paths_obj2.append(path)
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        if '/join/' in path or '/createRoom' in path:
+            mock_resp.content = json.dumps({'room_id': '!abc123:localhost'})
+        elif '/send/' in path:
+            mock_resp.content = json.dumps({'event_id': f'$event2_{len(called_paths_obj2)}:localhost'})
+        else:
+            mock_resp.content = json.dumps(response_data)
+        return mock_resp
+    
+    with patch('requests.post', side_effect=mock_request_handler_obj1), \
+         patch('requests.get', side_effect=mock_request_handler_obj1), \
+         patch('requests.put', side_effect=mock_request_handler_obj1):
+        
+        obj1.send(body="Object 1 message")
+        
+    with patch('requests.post', side_effect=mock_request_handler_obj2), \
+         patch('requests.get', side_effect=mock_request_handler_obj2), \
+         patch('requests.put', side_effect=mock_request_handler_obj2):
+         
+        obj2.send(body="Object 2 message")
+    
+    # Extract transaction IDs for each object
+    txn_ids_obj1 = []
+    txn_ids_obj2 = []
+    
+    for path in called_paths_obj1:
+        if '/send/m.room.message/' in path:
+            txn_id = path.split('/send/m.room.message/')[-1]
+            txn_ids_obj1.append(txn_id)
+            
+    for path in called_paths_obj2:
+        if '/send/m.room.message/' in path:
+            txn_id = path.split('/send/m.room.message/')[-1]
+            txn_ids_obj2.append(txn_id)
+    
+    print(f"Object 1 transaction IDs: {txn_ids_obj1}")
+    print(f"Object 2 transaction IDs: {txn_ids_obj2}")
+    
+    # Both should start from '1' since they're separate instances
+    if txn_ids_obj1 == ['1'] and txn_ids_obj2 == ['1']:
+        print("✅ Multiple instances correctly have isolated counters")
+        return True
+    else:
+        print("❌ Multiple instance isolation failed")
+        return False
+
+if __name__ == "__main__":
+    success1 = test_v2_unaffected()
+    success2 = test_multiple_instances_isolation()
+    
+    if success1 and success2:
+        print("\n✅ All edge case tests passed!")
+        sys.exit(0)
+    else:
+        print("\n❌ Some edge case tests failed!")
+        sys.exit(1)

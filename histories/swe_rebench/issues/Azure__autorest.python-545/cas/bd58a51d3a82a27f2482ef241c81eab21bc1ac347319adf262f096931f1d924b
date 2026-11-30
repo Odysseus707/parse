@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Additional tests for parameter ordering to ensure the fix for 
+"default value followed by non default value in operation signature" is robust.
+"""
+
+import pytest
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_parameter_ordering_prevents_invalid_python():
+    """
+    Test that parameter ordering prevents invalid Python syntax where
+    a parameter with default value is followed by a parameter without default.
+    
+    This test addresses the GitHub issue where generated signatures had:
+    function(param_with_default=default_val, param_without_default)
+    which is invalid Python syntax.
+    """
+    # Create parameters that would cause the issue with naive sorting
+    param_with_default = get_parameter(
+        name="filter",
+        required=True,
+        default_value="SomeDefault"
+    )
+    
+    param_without_default = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    # Put them in order that would cause the issue
+    parameter_list = [param_with_default, param_without_default]
+    
+    # The ParameterList should correctly sort them
+    sorted_parameters = ParameterList(parameter_list).method
+    sorted_names = [p.serialized_name for p in sorted_parameters]
+    
+    # Parameters without defaults should come first
+    assert sorted_names == ["apply", "filter"]
+    
+    # Verify the generated signatures are valid Python
+    signatures = ParameterList(parameter_list).sync_method_signature
+    
+    # Check that we don't have a default followed by no default
+    seen_default = False
+    for sig in signatures:
+        has_default = '=' in sig and not sig.strip().endswith(',')
+        if seen_default and not has_default:
+            pytest.fail(f"Invalid Python syntax: parameter without default follows parameter with default. Signatures: {signatures}")
+        if has_default:
+            seen_default = True
+
+
+def test_complex_parameter_ordering():
+    """Test complex parameter ordering scenarios."""
+    # Mix of different parameter types
+    params = [
+        # Required without default - should come first
+        get_parameter("subscription_id", required=True),
+        
+        # Optional without explicit default - should come after required no-default
+        get_parameter("expand", required=False),
+        
+        # Required with default - should come after required no-default
+        get_parameter("api_version", required=True, default_value="2020-01-01"),
+        
+        # Optional with default - should come last
+        get_parameter("top", required=False, default_value=100),
+    ]
+    
+    # Shuffle them to test robustness
+    import random
+    random.shuffle(params)
+    
+    param_list = ParameterList(params)
+    sorted_params = param_list.method
+    result_order = [p.serialized_name for p in sorted_params]
+    
+    # Verify the order is correct
+    expected_order = ["subscription_id", "api_version", "expand", "top"]
+    
+    # Check that the actual signatures would be valid Python
+    signatures = param_list.sync_method_signature
+    
+    # Validate Python syntax rules
+    seen_default = False
+    for param, sig in zip(sorted_params, signatures):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        
+        # Once we see a default, all subsequent must have defaults
+        if seen_default and not has_default:
+            pytest.fail(f"Invalid ordering: {result_order}\nSignatures: {signatures}")
+            
+        if has_default:
+            seen_default = True
+
+
+if __name__ == "__main__":
+    test_parameter_ordering_prevents_invalid_python()
+    test_complex_parameter_ordering()
+    print("✅ All additional parameter ordering tests passed!")

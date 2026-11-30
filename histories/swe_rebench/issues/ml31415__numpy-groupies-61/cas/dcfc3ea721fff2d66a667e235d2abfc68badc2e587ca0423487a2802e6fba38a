@@ -1,0 +1,103 @@
+edit r3/numpy_groupies/utils_numpy.py
+- def offset_labels(group_idx, inshape, axis, order, size):
+    """
+    Offset group labels by dimension. This is used when we
+    reduce over a subset of the dimensions of by. It assumes that the reductions
+    dimensions have been flattened in the last dimension
+    Copied from
+    https://stackoverflow.com/questions/46256279/bin-elements-per-row-vectorized-2d-bincount-for-numpy
+    """
+
+    # Handle the common case that was broken: 2D array with axis=0
+    if len(inshape) == 2 and axis == 0:
+        # Use the same logic as ravel_multi_index for consistency
+        # This ensures label = group * num_cols + col (row-major ordering)
+        group_idx_2d = np.broadcast_to(np.expand_dims(group_idx, 1), inshape)
+        col_idx_2d = np.broadcast_to(np.arange(inshape[1]), (inshape[0], inshape[1]))
+        labels = group_idx_2d * inshape[1] + col_idx_2d
+        return labels
+    
+    # For all other cases, use the original offset logic but be more careful
+    newaxes = tuple(ax for ax in range(len(inshape)) if ax != axis)
+    group_idx_expanded = np.expand_dims(group_idx, newaxes)
+    group_idx_broadcast = np.broadcast_to(group_idx_expanded, inshape)
+    
+    if axis not in (-1, len(inshape) - 1):
+        group_idx_broadcast = np.moveaxis(group_idx_broadcast, axis, -1)
+    newshape = group_idx_broadcast.shape
+
+    # Create proper offset indices that match ravel_multi_index behavior
+    if len(newshape) > 1:
+        # For multi-dimensional case, create indices for all dimensions except the last
+        strides = np.ones(len(newshape) - 1, dtype=int)
+        for i in range(len(newshape) - 2, -1, -1):
+            strides[i] = strides[i + 1] * newshape[i + 1] if i + 1 < len(newshape) - 1 else newshape[-1]
+        
+        # Create meshgrid-like indices
+        indices_list = []
+        for i in range(len(newshape) - 1):
+            idx_range = np.arange(newshape[i])
+            idx_shape = [1] * (len(newshape) - 1)
+            idx_shape[i] = newshape[i]
+            idx_array = idx_range.reshape(idx_shape)
+            # Broadcast to full shape except last dimension
+            broadcast_shape = list(newshape[:-1])
+            broadcast_shape[i] = newshape[i]
+            for j in range(len(broadcast_shape)):
+                if j != i and broadcast_shape[j] == 1:
+                    broadcast_shape[j] = newshape[j]
+            idx_array = np.broadcast_to(idx_array, newshape[:-1])
+            indices_list.append(idx_array)
+        
+        # Calculate linear indices for the first N-1 dimensions
+        if indices_list:
+            linear_offsets = sum(idx * stride for idx, stride in zip(indices_list, strides))
+            linear_offsets = np.expand_dims(linear_offsets, -1)  # Add back the last dimension
+            linear_offsets = np.broadcast_to(linear_offsets, newshape)
+        else:
+            linear_offsets = 0
+    else:
+        linear_offsets = 0
+
+    group_idx_broadcast = group_idx_broadcast + linear_offsets
+    
+    if axis not in (-1, len(inshape) - 1):
+        return np.moveaxis(group_idx_broadcast, -1, axis)
+    else:
+        return group_idx_broadcast
++ def offset_labels(group_idx, inshape, axis, order, size):
+    """
+    Offset group labels by dimension. This is used when we
+    reduce over a subset of the dimensions of by. It assumes that the reductions
+    dimensions have been flattened in the last dimension
+    Copied from
+    https://stackoverflow.com/questions/46256279/bin-elements-per-row-vectorized-2d-bincount-for-numpy
+    """
+
+    # For 2D array with axis=0, replicate the ravel_multi_index behavior exactly
+    # to maintain backward compatibility
+    if len(inshape) == 2 and axis == 0:
+        # Create the multi-index arrays as ravel_multi_index would
+        # group_idx is applied to rows, so expand to (N, 1) then broadcast to (N, M)
+        group_indices = np.broadcast_to(np.expand_dims(group_idx, 1), inshape)
+        # column indices: [0, 1, ..., M-1] broadcast to (N, M)
+        col_indices = np.broadcast_to(np.arange(inshape[1]), (inshape[0], inshape[1]))
+        # Use ravel_multi_index with shape (size, inshape[1]) to get row-major ordering
+        labels = np.ravel_multi_index([group_indices, col_indices], (size, inshape[1]), order='C')
+        return labels
+    
+    # For all other cases, use a simplified version of the original logic
+    newaxes = tuple(ax for ax in range(len(inshape)) if ax != axis)
+    group_idx = np.broadcast_to(np.expand_dims(group_idx, newaxes), inshape)
+    if axis not in (-1, len(inshape) - 1):
+        group_idx = np.moveaxis(group_idx, axis, -1)
+    newshape = group_idx.shape
+
+    group_idx = (group_idx +
+                 np.arange(np.prod(newshape[:-1]), dtype=int).reshape((*newshape[:-1], -1))
+                 * size
+                 )
+    if axis not in (-1, len(inshape) - 1):
+        return np.moveaxis(group_idx, -1, axis)
+    else:
+        return group_idx

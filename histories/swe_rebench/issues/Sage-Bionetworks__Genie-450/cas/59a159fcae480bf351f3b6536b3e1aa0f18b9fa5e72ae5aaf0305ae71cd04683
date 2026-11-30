@@ -1,0 +1,201 @@
+edit r12/reproduce_issue.py
+- #!/usr/bin/env python3
+
+import pandas as pd
+import sys
+import os
+
+# Add the current directory to the path so we can import genie modules
+sys.path.insert(0, '/workspace/Sage-Bionetworks__Genie__13.0')
+
+from genie_registry.clinical import _check_int_dead_consistency
+
+def test_current_behavior():
+    """Test the current behavior with DEAD=False scenarios"""
+    
+    print("=== Testing Current Behavior ===")
+    
+    # Test Case 1: DEAD=False with proper INT_DOD='Not Applicable' but invalid YEAR_DEATH
+    print("\nTest Case 1: DEAD=False with INT_DOD='Not Applicable' but YEAR_DEATH has a value")
+    df1 = pd.DataFrame({
+        "INT_DOD": ["Not Applicable"],
+        "DEAD": [False],
+        "YEAR_DEATH": [2020]  # This should be 'Not Applicable' according to the requirement
+    })
+    error1 = _check_int_dead_consistency(df1)
+    print(f"Error returned: '{error1.strip()}'")
+    print(f"Expected: Should detect inconsistency but currently may not")
+    
+    # Test Case 2: DEAD=False with proper INT_DOD='Not Applicable' and YEAR_DEATH='Not Applicable'  
+    print("\nTest Case 2: DEAD=False with both INT_DOD and YEAR_DEATH = 'Not Applicable'")
+    df2 = pd.DataFrame({
+        "INT_DOD": ["Not Applicable"],
+        "DEAD": [False],
+        "YEAR_DEATH": ["Not Applicable"]
+    })
+    error2 = _check_int_dead_consistency(df2)
+    print(f"Error returned: '{error2.strip()}'")
+    print(f"Expected: No error (both properly set to 'Not Applicable')")
+    
+    # Test Case 3: DEAD=True with INT_DOD value and YEAR_DEATH value (should be OK)
+    print("\nTest Case 3: DEAD=True with proper INT_DOD and YEAR_DEATH values")
+    df3 = pd.DataFrame({
+        "INT_DOD": [1234],
+        "DEAD": [True],
+        "YEAR_DEATH": [2020]
+    })
+    error3 = _check_int_dead_consistency(df3)
+    print(f"Error returned: '{error3.strip()}'")
+    print(f"Expected: No error")
+    
+    # Test Case 4: DEAD=False with INT_DOD='Unknown' (currently flagged as error)
+    print("\nTest Case 4: DEAD=False with INT_DOD='Unknown' (current behavior)")
+    df4 = pd.DataFrame({
+        "INT_DOD": ["Unknown"],
+        "DEAD": [False]
+    })
+    error4 = _check_int_dead_consistency(df4)
+    print(f"Error returned: '{error4.strip()}'")
+    print(f"Expected: Error (this is current behavior)")
+
+if __name__ == "__main__":
+    test_current_behavior()
++ #!/usr/bin/env python3
+
+import pandas as pd
+import sys
+import os
+from unittest import mock
+
+# Add the current directory to the path so we can import genie modules
+sys.path.insert(0, '/workspace/Sage-Bionetworks__Genie__13.0')
+
+from genie_registry.clinical import _check_int_dead_consistency, Clinical
+import genie_registry.clinical as clinical_module
+
+# Mock data for oncotree
+onco_map_dict = {
+    "AMPCA": {
+        'CANCER_TYPE': "Ampullary Cancer",
+        'CANCER_TYPE_DETAILED': "Ampullary Carcinoma",
+        'ONCOTREE_CODE': "AMPCA",
+        'ONCOTREE_LEVELS': {
+            'TISSUE': "Digestive System",
+            'ORGAN': "Pancreas",
+            'SYSTEM': "Digestive System",
+        },
+    }
+}
+
+def test_current_behavior():
+    """Test the current behavior with DEAD=False scenarios"""
+    
+    print("=== Testing Current Behavior ===")
+    
+    # Test Case 1: DEAD=False with proper INT_DOD='Not Applicable' but invalid YEAR_DEATH
+    print("\nTest Case 1: DEAD=False with INT_DOD='Not Applicable' but YEAR_DEATH has a value")
+    df1 = pd.DataFrame({
+        "INT_DOD": ["Not Applicable"],
+        "DEAD": [False],
+        "YEAR_DEATH": [2020]  # This should be 'Not Applicable' according to the requirement
+    })
+    error1 = _check_int_dead_consistency(df1)
+    print(f"_check_int_dead_consistency Error: '{error1.strip()}'")
+    print(f"Expected: Should detect inconsistency but currently may not")
+    
+    # Test the combined validation function
+    # Create a full clinical dataframe with required columns
+    print("\n--- Full validation test ---")
+    sample_df = pd.DataFrame({
+        "SAMPLE_ID": ["GENIE-SAGE-ID1"],
+        "PATIENT_ID": ["ID1"],
+        "AGE_AT_SEQ_REPORT": [10000],
+        "ONCOTREE_CODE": ["AMPCA"],
+        "SAMPLE_TYPE": [1],
+        "SEQ_ASSAY_ID": ["SAGE-1"],
+        "SEQ_DATE": ["Jan-2013"],
+        "YEAR_DEATH": [2020],  # Violates the rule!
+        "INT_DOD": ["Not Applicable"],
+        "DEAD": [False],  # Patient is alive, so both should be "Not Applicable"
+        "CENTER": ["SAGE"]
+    })
+    
+    patient_df = pd.DataFrame({
+        "PATIENT_ID": ["ID1"],
+        "SEX": [1],
+        "PRIMARY_RACE": [1],
+        "SECONDARY_RACE": [1],
+        "TERTIARY_RACE": [1],
+        "ETHNICITY": [1],
+        "BIRTH_YEAR": [1990],
+        "CENTER": ["SAGE"],
+        "YEAR_CONTACT": [2000],
+        "INT_CONTACT": [1000]
+    })
+    
+    clinical_df = patient_df.merge(sample_df, on="PATIENT_ID")
+    
+    # Mock the synapse client and other dependencies
+    syn = mock.create_autospec(clinical_module.synapseclient.Synapse)
+    
+    def mock_table_query(query):
+        mock_table = mock.create_autospec(clinical_module.synapseclient.table.CsvFileTable)
+        if "syn7434222" in query:  # sex mapping
+            mock_data = pd.DataFrame({
+                "CODE": [1, 2, 99],
+                "CBIO_LABEL": ['Male', 'Female', 'Unknown'],
+                "DESCRIPTION": ['Male', 'Female', 'Not coded']
+            })
+        elif "syn7434236" in query:  # race mapping
+            mock_data = pd.DataFrame({
+                "CODE": [1, 99],
+                "CBIO_LABEL": ['Test', 'Unknown'],
+                "DESCRIPTION": ['Test', 'Unknown']
+            })
+        elif "syn7434242" in query:  # ethnicity mapping
+            mock_data = pd.DataFrame({
+                "CODE": [1, 99],
+                "CBIO_LABEL": ['Test', 'Unknown'],
+                "DESCRIPTION": ['Test', 'Unknown']
+            })
+        elif "syn7434273" in query:  # sample type mapping
+            mock_data = pd.DataFrame({
+                "CODE": [1, 99],
+                "CBIO_LABEL": ['Test', 'Unknown'],
+                "DESCRIPTION": ['Test', 'Unknown']
+            })
+        elif "syn8545211" in query and "patient" in query:  # patient cols
+            mock_data = pd.DataFrame({"fieldName": ["PATIENT_ID", "SEX", "PRIMARY_RACE", "SECONDARY_RACE", "TERTIARY_RACE", "ETHNICITY", "BIRTH_YEAR", "CENTER", "YEAR_CONTACT", "INT_CONTACT", "YEAR_DEATH", "INT_DOD", "DEAD"]})
+        elif "syn8545211" in query and "sample" in query:  # sample cols
+            mock_data = pd.DataFrame({"fieldName": ["SAMPLE_ID", "PATIENT_ID", "AGE_AT_SEQ_REPORT", "ONCOTREE_CODE", "SAMPLE_TYPE", "SEQ_ASSAY_ID", "SEQ_DATE"]})
+        else:
+            mock_data = pd.DataFrame()
+        
+        mock_table.asDataFrame.return_value = mock_data
+        return mock_table
+    
+    syn.tableQuery.side_effect = mock_table_query
+    
+    clin_class = Clinical(syn, "SAGE")
+    
+    with mock.patch("genie.process_functions.get_oncotree_code_mappings", return_value=onco_map_dict):
+        try:
+            error, warning = clin_class._validate(clinical_df, "http://fake-url")
+            print(f"Full validation Error: '{error}'")
+            print(f"Full validation Warning: '{warning}'")
+            
+            # Check if our specific issue is detected
+            if "Not Applicable" in error and "DEAD" in error:
+                print("✓ The issue is already detected!")
+            elif "YEAR_DEATH" in error and "Not Applicable" in error:
+                print("✓ YEAR_DEATH inconsistency detected!")
+            else:
+                print("✗ The specific issue is NOT detected by current validation")
+                
+        except Exception as e:
+            print(f"Exception during validation: {e}")
+            import traceback
+            traceback.print_exc()
+
+if __name__ == "__main__":
+    test_current_behavior()

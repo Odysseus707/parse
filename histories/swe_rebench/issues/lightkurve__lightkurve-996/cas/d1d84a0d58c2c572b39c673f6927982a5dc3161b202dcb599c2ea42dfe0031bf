@@ -1,0 +1,136 @@
+edit r0/src/lightkurve/collections.py
+-     def stitch(self, corrector_func=lambda x: x.normalize()):
+        """Stitch all light curves in the collection into a single lk.LightCurve
+
+        Any function passed to `corrector_func` will be applied to each light curve
+        before stitching. For example, passing "lambda x: x.normalize().flatten()"
+        will normalize and flatten each light curve before stitching.
+
+        Parameters
+        ----------
+        corrector_func : function
+            Function that accepts and returns a `~lightkurve.lightcurve.LightCurve`.
+            This function is applied to each light curve in the collection
+            prior to stitching. The default is to normalize each light curve.
+
+        Returns
+        -------
+        lc : `~lightkurve.lightcurve.LightCurve`
+            Stitched light curve.
+        """
+        if corrector_func is None:
+            corrector_func = lambda x: x  # noqa: E731
+        with warnings.catch_warnings():  # ignore "already normalized" message
+            warnings.filterwarnings("ignore", message=".*already.*")
+            lcs = [corrector_func(lc) for lc in self]
+        # Need `join_type='inner'` until AstroPy supports masked Quantities
+        return vstack(lcs, join_type="inner", metadata_conflicts="silent")
++     def stitch(self, corrector_func=lambda x: x.normalize()):
+        """Stitch all light curves in the collection into a single lk.LightCurve
+
+        Any function passed to `corrector_func` will be applied to each light curve
+        before stitching. For example, passing "lambda x: x.normalize().flatten()"
+        will normalize and flatten each light curve before stitching.
+
+        Parameters
+        ----------
+        corrector_func : function
+            Function that accepts and returns a `~lightkurve.lightcurve.LightCurve`.
+            This function is applied to each light curve in the collection
+            prior to stitching. The default is to normalize each light curve.
+
+        Returns
+        -------
+        lc : `~lightkurve.lightcurve.LightCurve`
+            Stitched light curve.
+        """
+        if corrector_func is None:
+            corrector_func = lambda x: x  # noqa: E731
+        with warnings.catch_warnings():  # ignore "already normalized" message
+            warnings.filterwarnings("ignore", message=".*already.*")
+            lcs = [corrector_func(lc) for lc in self]
+        
+        # Harmonize column types to prevent vstack errors with mixed QColumn/Quantity types
+        lcs = self._harmonize_column_types(lcs)
+        
+        # Need `join_type='inner'` until AstroPy supports masked Quantities
+        return vstack(lcs, join_type="inner", metadata_conflicts="silent")
+
+    def _harmonize_column_types(self, light_curves):
+        """Ensure all light curves have consistent column types to prevent vstack errors.
+        
+        This method addresses issues where different light curves may have columns
+        of different but compatible types (e.g., QColumn vs Quantity) that cannot
+        be merged by astropy's vstack function.
+        
+        Parameters
+        ----------
+        light_curves : list of LightCurve
+            List of light curves to harmonize.
+            
+        Returns
+        -------
+        harmonized_lcs : list of LightCurve
+            List of light curves with harmonized column types.
+        """
+        if len(light_curves) <= 1:
+            return light_curves
+            
+        # Create copies to avoid modifying original light curves
+        harmonized_lcs = [lc.copy() for lc in light_curves]
+        
+        # Get all column names from all light curves
+        all_colnames = set()
+        for lc in harmonized_lcs:
+            all_colnames.update(lc.colnames)
+            
+        # For each column name, check if there are mixed types across light curves
+        for colname in all_colnames:
+            # Collect the types of this column across all light curves where it exists
+            column_types = []
+            for lc in harmonized_lcs:
+                if colname in lc.colnames:
+                    column_types.append(type(lc[colname]))
+                    
+            # If we have mixed types, harmonize them
+            if len(set(column_types)) > 1:
+                # Prefer astropy native types over lightkurve custom types
+                from .lightcurve import QColumn, QMaskedColumn
+                from astropy.units import Quantity
+                from astropy.table import Column, MaskedColumn
+                
+                # Convert QColumn/QMaskedColumn to regular Column/Quantity as appropriate
+                for lc in harmonized_lcs:
+                    if colname in lc.colnames:
+                        col = lc[colname]
+                        if isinstance(col, QColumn):
+                            # Convert QColumn to regular Column
+                            if hasattr(col, 'unit') and col.unit is not None:
+                                # If it has units, convert to Quantity
+                                new_col = Quantity(col.data, unit=col.unit, copy=False)
+                            else:
+                                # Otherwise convert to regular Column
+                                new_col = Column(col.data, name=col.name, 
+                                               description=col.description,
+                                               format=col.format, meta=col.meta, 
+                                               copy=False)
+                            lc.replace_column(colname, new_col)
+                        elif isinstance(col, QMaskedColumn):
+                            # Convert QMaskedColumn to regular MaskedColumn or Quantity
+                            if hasattr(col, 'unit') and col.unit is not None:
+                                # For masked quantities, we need to handle this carefully
+                                # Create a Quantity array with the same mask
+                                new_data = col.data
+                                if hasattr(col, 'mask') and col.mask is not None:
+                                    new_data = np.ma.array(col.data, mask=col.mask)
+                                new_col = Quantity(new_data, unit=col.unit, copy=False)
+                            else:
+                                # Convert to regular MaskedColumn
+                                new_col = MaskedColumn(col.data, name=col.name,
+                                                     description=col.description,
+                                                     format=col.format, meta=col.meta,
+                                                     mask=getattr(col, 'mask', None),
+                                                     copy=False)
+                            lc.replace_column(colname, new_col)
+                            
+        return harmonized_lcs

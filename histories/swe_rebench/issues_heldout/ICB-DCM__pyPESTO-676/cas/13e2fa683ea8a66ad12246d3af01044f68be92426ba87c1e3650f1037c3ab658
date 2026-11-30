@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""
+Better debug script to understand validation interval behavior.
+"""
+
+import numpy as np
+from scipy.stats import chi2
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_significance_mathematical():
+    """Test the mathematical behavior of significance."""
+    
+    print("=== Testing Mathematical Significance Behavior ===")
+    
+    # Setup similar to existing test
+    lb = np.array([-1])
+    ub = np.array([5])
+
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),  # Training data centered at 0
+        lb, ub)
+
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # Training data  
+            lsq_residual_objective(2)   # Validation data centered at 2
+        ]),
+        lb, ub)
+
+    # Fit training data
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0]
+    fval_opt_train = result_training_data.optimize_result.get_for_key('fval')[0]
+    
+    print(f"x_opt (training): {x_opt_train}")
+    print(f"fval_opt (training): {fval_opt_train}")
+
+    # Fit all data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    x_opt_all = result_all_data.optimize_result.get_for_key('x')[0]
+    fval_opt_all = result_all_data.optimize_result.get_for_key('fval')[0]
+    
+    print(f"x_opt (all data): {x_opt_all}")
+    print(f"fval_opt (all data): {fval_opt_all}")
+
+    # Now let's understand what the validation function actually does
+    print("\n--- Detailed breakdown of validation calculation ---")
+    
+    # Step 1: Get the optimal fit on full data (this is nllh_new)
+    nllh_new = fval_opt_all
+    print(f"nllh_new (optimal fit on full data): {nllh_new}")
+    
+    # Step 2: Evaluate training optimum on full data (this is nllh_old)  
+    x_train_on_full = problem_all_data.get_reduced_vector(x_opt_train)
+    nllh_old = problem_all_data.objective(x_train_on_full)
+    print(f"nllh_old (training optimum on full data): {nllh_old}")
+    
+    # Step 3: Compute difference
+    diff = nllh_new - nllh_old
+    print(f"Difference (nllh_new - nllh_old): {diff}")
+    
+    # Step 4: Compute significance 
+    significance = chi2.sf(2*diff, 1)
+    print(f"Significance: {significance}")
+    
+    # Test with validation_profile_significance function
+    sig_from_func = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Significance from function: {sig_from_func}")
+    
+    # Now let's test what happens when we use different "training" results
+    # that are not actually optimal
+    print("\n--- Testing non-optimal training parameters ---")
+    
+    test_params = [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0]
+    
+    for param in test_params:
+        # Create a fake result with this parameter
+        class FakeResult:
+            class OptimizeResult:
+                def get_for_key(self, key):
+                    if key == 'x':
+                        return [np.array([param])]
+                    elif key == 'fval': 
+                        # This should be the objective value for training data only
+                        return [param**2]  # Since training data is (x-0)^2
+            optimize_result = OptimizeResult()
+        
+        fake_result = FakeResult()
+        
+        # Compute nllh_old for this parameter on full data
+        x_param_on_full = problem_all_data.get_reduced_vector(np.array([param]))
+        nllh_param = problem_all_data.objective(x_param_on_full)
+        
+        # Difference with optimal
+        diff_param = nllh_new - nllh_param
+        significance_param = chi2.sf(2*diff_param, 1)
+        
+        print(f"Param {param:4.1f}: nllh_old={nllh_param:6.2f}, diff={diff_param:6.2f}, significance={significance_param:.6f}")
+
+
+def create_fake_result(param_value):
+    """Create a fake result object for testing."""
+    class FakeResult:
+        class OptimizeResult:
+            def get_for_key(self, key):
+                if key == 'x':
+                    return [np.array([param_value])]
+                elif key == 'fval': 
+                    return [param_value**2]  # Training objective: (x-0)^2
+        optimize_result = OptimizeResult()
+    return FakeResult()
+
+
+def test_validation_with_different_inputs():
+    """Test validation function with different inputs."""
+    
+    print("\n=== Testing validation function with different inputs ===")
+    
+    # Setup
+    lb = np.array([-1])
+    ub = np.array([5])
+
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),  # Training data centered at 0
+        lb, ub)
+
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # Training data  
+            lsq_residual_objective(2)   # Validation data centered at 2
+        ]),
+        lb, ub)
+
+    # Fit all data to get the reference
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]
+    print(f"Reference nllh_new: {nllh_new}")
+    
+    # Test different parameter values
+    test_params = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0]
+    
+    for param in test_params:
+        fake_result = create_fake_result(param)
+        
+        try:
+            significance = profile.validation_profile_significance(
+                problem_all_data,
+                fake_result,
+                result_all_data
+            )
+            
+            # Also compute manually for verification
+            x_param_on_full = problem_all_data.get_reduced_vector(np.array([param]))
+            nllh_old = problem_all_data.objective(x_param_on_full)
+            diff = nllh_new - nllh_old
+            manual_sig = chi2.sf(2*diff, 1)
+            
+            print(f"Param {param:4.1f}: func_sig={significance:.6f}, manual_sig={manual_sig:.6f}, nllh_old={nllh_old:6.2f}")
+            
+        except Exception as e:
+            print(f"Param {param:4.1f}: Error - {e}")
+
+
+if __name__ == "__main__":
+    test_significance_mathematical()
+    test_validation_with_different_inputs()

@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the two properties mentioned in the issue:
+1. Prediction for x_opt leads to significance 1
+2. Significance approaches zero for larger deviations
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def lsq_residual_objective(d: float):
+    """Returns an objective for the function f(x) = (x-d)^2"""
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x[0]-d) * np.ones_like(x)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_property_1_optimal_significance():
+    """
+    Test Property 1: Prediction for x_opt leads to significance 1
+    """
+    print("=== Testing Property 1: Significance = 1 at optimal point ===")
+    
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+
+    # Training data: objective with optimum at 0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    # Full data: training + validation both at same optimum (perfect consistency)
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data
+            lsq_residual_objective(0)   # validation data at same point
+        ]),
+        lb, ub)
+
+    # Fit training data
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+
+    # Fit full data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+
+    # Compute significance
+    significance = profile.validation_profile_significance(
+        problem_all_data, result_training_data, result_all_data, lsq_objective=True)
+    
+    print(f"Significance at optimal point: {significance:.10f}")
+    
+    # Should be very close to 1
+    assert abs(significance - 1.0) < 1e-6, f"Expected ~1.0, got {significance}"
+    print("✓ PASS: Significance at optimal point is 1")
+
+
+def test_property_2_decreasing_significance():
+    """
+    Test Property 2: Significance approaches zero for larger deviations
+    """
+    print("\n=== Testing Property 2: Significance decreases with deviation ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+
+    # Training data: objective with optimum at 0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+    
+    # Fit training data
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+
+    # Test different validation deviations
+    validation_deviations = [0.0, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0]
+    significances = []
+    
+    for dev in validation_deviations:
+        # Full data: training (opt at 0) + validation (opt at dev)
+        problem_all_data = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(0),      # training data
+                lsq_residual_objective(dev)     # validation data at dev
+            ]),
+            lb, ub)
+
+        # Fit full data
+        result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+        
+        # Compute significance
+        sig = profile.validation_profile_significance(
+            problem_all_data, result_training_data, result_all_data, lsq_objective=True)
+            
+        significances.append(sig)
+        print(f"Deviation: {dev:5.1f}, Significance: {sig:.6f}")
+    
+    # Check that significance decreases monotonically
+    is_decreasing = all(significances[i] >= significances[i+1] 
+                       for i in range(len(significances)-1))
+    
+    print(f"Is monotonically decreasing: {is_decreasing}")
+    assert is_decreasing, "Significance should decrease with increasing deviation"
+    
+    # Check that significance approaches 0 for large deviations
+    final_sig = significances[-1]
+    print(f"Final significance (at deviation 10.0): {final_sig:.6f}")
+    assert final_sig < 0.01, f"Expected final significance < 0.01, got {final_sig}"
+    print("✓ PASS: Significance properly decreases and approaches 0")
+
+
+def test_edge_cases():
+    """
+    Test edge cases to ensure robustness
+    """
+    print("\n=== Testing Edge Cases ===")
+    
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+    
+    # Very small deviation
+    problem_training = pypesto.Problem(lsq_residual_objective(0), lb, ub)
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    
+    problem_all_small = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),
+            lsq_residual_objective(0.01)  # tiny deviation
+        ]), lb, ub)
+    
+    result_all_small = optimize.minimize(problem_all_small, n_starts=3)
+    sig_small = profile.validation_profile_significance(
+        problem_all_small, result_training, result_all_small, lsq_objective=True)
+    
+    print(f"Very small deviation (0.01): significance = {sig_small:.6f}")
+    # Should still be close to 1 but slightly less
+    assert 0.9 < sig_small <= 1.0, f"Small deviation should give high significance, got {sig_small}"
+    
+    # Large deviation  
+    problem_all_large = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),
+            lsq_residual_objective(20.0)  # large deviation
+        ]), lb, ub)
+    
+    result_all_large = optimize.minimize(problem_all_large, n_starts=3)
+    sig_large = profile.validation_profile_significance(
+        problem_all_large, result_training, result_all_large, lsq_objective=True)
+    
+    print(f"Large deviation (20.0): significance = {sig_large:.6f}")
+    assert sig_large < 0.001, f"Large deviation should give very low significance, got {sig_large}"
+
+
+def main():
+    """Run all tests"""
+    print("Testing validation interval properties mentioned in the issue...\n")
+    
+    try:
+        test_property_1_optimal_significance()
+        test_property_2_decreasing_significance()
+        test_edge_cases()
+        print("\n🎉 ALL TESTS PASSED! The validation intervals now behave correctly.")
+        print("\nSummary:")
+        print("- At optimal point: significance = 1")  
+        print("- With increasing deviation: significance decreases toward 0")
+        return True
+    except AssertionError as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        return False
+    except Exception as e:
+        print(f"\n💥 UNEXPECTED ERROR: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

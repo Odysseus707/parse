@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+Simple test to verify validation interval behavior.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function
+    f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x[0]-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+def main():
+    """Test the key properties mentioned in the issue."""
+    
+    print("=== Testing validation interval significance properties ===")
+    
+    # Set up problems
+    lb = np.array([-1])
+    ub = np.array([5])
+
+    # Training data problem: optimum at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    # Full data problem: training + validation data 
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data
+            lsq_residual_objective(2)   # validation data  
+        ]),
+        lb, ub)
+
+    # Fit training data only
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    print(f"Training optimum: x={result_training_data.optimize_result.get_for_key('x')[0][0]:.4f}")
+
+    # Fit full data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    print(f"Full data optimum: x={result_all_data.optimize_result.get_for_key('x')[0][0]:.4f}")
+    
+    # Test 1: Significance at optimal point should be 1
+    print("\n--- Test 1: Significance at optimal point ---")
+    sig_optimal = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Significance at optimum: {sig_optimal}")
+    print(f"✓ Should be 1.0: {'PASS' if abs(sig_optimal - 1.0) < 1e-10 else 'FAIL'}")
+    
+    # Test 2: Significance with refitting (no result provided)
+    print("\n--- Test 2: Significance with refitting ---")
+    sig_refit = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data
+    )
+    print(f"Significance with refitting: {sig_refit}")
+    print(f"✓ Should be 1.0: {'PASS' if abs(sig_refit - 1.0) < 1e-10 else 'FAIL'}")
+    
+    # Test 3: Manual calculation to understand the math
+    print("\n--- Test 3: Mathematical verification ---")
+    
+    # Get the values used in the calculation
+    nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]
+    nllh_old = problem_all_data.objective(
+        problem_all_data.get_reduced_vector(
+            result_training_data.optimize_result.get_for_key('x')[0]
+        )
+    )
+    
+    delta_nllh = nllh_new - nllh_old
+    print(f"nllh_new (full data fit): {nllh_new:.6f}")
+    print(f"nllh_old (training opt on full data): {nllh_old:.6f}")
+    print(f"delta_nllh: {delta_nllh:.6f}")
+    
+    # The significance calculation in validation_intervals.py:
+    # return chi2.sf(2*(nllh_new-nllh_old), 1)
+    from scipy.stats import chi2
+    expected_sig = chi2.sf(2 * delta_nllh, 1)
+    print(f"Expected significance: {expected_sig:.6f}")
+    print(f"Actual significance: {sig_optimal:.6f}")
+    print(f"✓ Mathematically consistent: {'PASS' if abs(expected_sig - sig_optimal) < 1e-10 else 'FAIL'}")
+
+if __name__ == "__main__":
+    main()

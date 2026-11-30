@@ -1,0 +1,110 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test edge cases for the socket cleanup fix
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_exception_during_socket_close():
+    """Test that exceptions during socket close don't break the cleanup"""
+    
+    # Create mocks
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    
+    # Make socket.close raise an exception
+    mock_socket.close.side_effect = Exception("Cannot close socket")
+    
+    # Create session
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    session.sock_file = mock_socket_file
+    
+    # Mock send to fail
+    def mock_send_fail(data):
+        if data == 'connect':
+            raise socket.error("Socket send failed")
+        return esl.ESLEvent('')
+            
+    session.send = mock_send_fail
+    
+    print("Testing exception during socket close...")
+    
+    try:
+        session.connect()
+        print("ERROR: Should have failed")
+        return False
+    except Exception as e:
+        print(f"Exception caught as expected: {type(e).__name__}: {e}")
+        
+    # Check that cleanup still happened despite socket close error
+    if session.connected != False:
+        print("ERROR: session.connected should be False")
+        return False
+        
+    if session._outbound_connected != False:
+        print("ERROR: session._outbound_connected should be False")
+        return False
+        
+    # Socket file should still be closed even if socket close failed
+    if mock_socket_file.close.call_count == 0:
+        print("ERROR: Socket file close should have been called")
+        return False
+        
+    print("SUCCESS: Cleanup worked even with socket close exception")
+    return True
+
+
+def test_already_disconnected_case():
+    """Test that already connected sessions work properly"""
+    
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    session.sock_file = mock_socket_file
+    
+    # Set as already outbound connected
+    session._outbound_connected = True
+    session.session_data = {'test': 'data'}
+    
+    print("Testing already connected case...")
+    
+    # This should return immediately without doing anything
+    result = session.connect()
+    
+    if result != {'test': 'data'}:
+        print(f"ERROR: Should return existing session_data, got {result}")
+        return False
+        
+    # No socket operations should have happened
+    if mock_socket.send.called:
+        print("ERROR: Socket send should not be called for already connected session")
+        return False
+        
+    print("SUCCESS: Already connected case works correctly")
+    return True
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("TESTING EDGE CASES FOR SOCKET CLEANUP FIX")
+    print("=" * 60)
+    
+    test1_result = test_exception_during_socket_close()
+    print()
+    test2_result = test_already_disconnected_case()
+    
+    print()
+    print("=" * 60)
+    if test1_result and test2_result:
+        print("ALL EDGE CASE TESTS PASSED!")
+    else:
+        print("SOME EDGE CASE TESTS FAILED")
+    print("=" * 60)

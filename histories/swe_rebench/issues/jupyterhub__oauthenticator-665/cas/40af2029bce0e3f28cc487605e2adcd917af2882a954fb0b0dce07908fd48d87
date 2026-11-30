@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""
+Final integration test that simulates the exact scenario from the GitHub issue.
+This test verifies that adding groups no longer crashes JupyterHub on startup.
+"""
+
+import asyncio
+from oauthenticator.google import LocalGoogleOAuthenticator
+
+
+async def simulate_jupyterhub_group_loading_scenario():
+    """
+    Simulate the exact scenario described in the issue:
+    1. Configure LocalGoogleOAuthenticator 
+    2. Add load_groups configuration
+    3. During startup, JupyterHub calls check_allowed with auth_model having None auth_state
+    """
+    print("Simulating JupyterHub group loading scenario...")
+    
+    # Create the authenticator as in the issue
+    authenticator = LocalGoogleOAuthenticator()
+    authenticator.client_id = 'REDACTED'
+    authenticator.client_secret = 'REDACTED' 
+    authenticator.oauth_callback_url = 'https://REDACTED/hub/oauth_callback'
+    authenticator.allowed_users = {'a@mail.huji.ac.il', 'b@mail.huji.ac.il', 'c@mail.huji.ac.il', 'gdrive_share_host'}
+    authenticator.admin_users = {'a@mail.huji.ac.il'}
+    authenticator.username_map = {
+        n: n.replace('@', '_').replace('.', '_') 
+        for n in authenticator.allowed_users
+    }
+    
+    # This represents the group configuration from the issue
+    load_groups = {
+        'access_gdrive_share_host': {
+            'users': ['a@mail.huji.ac.il', 'b@mail.huji.ac.il']  # filtered as in issue
+        }
+    }
+    
+    print(f"Configured groups: {load_groups}")
+    print(f"Allowed users: {authenticator.allowed_users}")
+    print(f"Admin users: {authenticator.admin_users}")
+    
+    # Simulate what happens during JupyterHub startup when validating group membership
+    # JupyterHub calls check_allowed with auth_models that may have None auth_state
+    test_users = [
+        'a@mail.huji.ac.il',  # admin user
+        'b@mail.huji.ac.il',  # allowed user  
+        'c@mail.huji.ac.il',  # allowed user
+        'unknown@test.com'    # not allowed user
+    ]
+    
+    print("\nTesting check_allowed with None auth_state (simulating group loading)...")
+    
+    all_passed = True
+    for user in test_users:
+        # This is the critical test - auth_state is None during group loading
+        auth_model_with_none_auth_state = {
+            "name": user,
+            "admin": user in authenticator.admin_users,
+            "auth_state": None  # This used to cause the crash
+        }
+        
+        try:
+            result = await authenticator.check_allowed(user, auth_model_with_none_auth_state)
+            is_allowed = user in authenticator.allowed_users or user in authenticator.admin_users
+            print(f"  User {user}: allowed={is_allowed}, check_allowed={result} ✓")
+            
+            # The result should match the expected allowance
+            if result != is_allowed:
+                print(f"    WARNING: Result mismatch for {user}")
+                
+        except Exception as e:
+            print(f"  User {user}: ERROR - {e} ✗")
+            print(f"    This would have crashed JupyterHub startup!")
+            all_passed = False
+    
+    print("\nTesting normal authentication flow still works...")
+    
+    # Test that normal case with valid auth_state still works
+    valid_auth_model = {
+        "name": "a@mail.huji.ac.il",
+        "admin": True,
+        "auth_state": {
+            "user": {
+                "email": "a@mail.huji.ac.il",
+                "domain": "mail.huji.ac.il", 
+                "verified_email": True,
+                "google_groups": set()
+            }
+        }
+    }
+    
+    try:
+        result = await authenticator.check_allowed("a@mail.huji.ac.il", valid_auth_model)
+        print(f"  Normal auth flow: admin user allowed = {result} ✓")
+    except Exception as e:
+        print(f"  Normal auth flow: ERROR - {e} ✗")
+        all_passed = False
+    
+    return all_passed
+
+
+async def main():
+    print("=" * 70)
+    print("FINAL INTEGRATION TEST - Google OAuth Groups Issue Fix")
+    print("=" * 70)
+    print("This test simulates the exact scenario from the GitHub issue.")
+    print("Before the fix, this would crash with:")
+    print("  TypeError: 'NoneType' object is not subscriptable")
+    print("=" * 70)
+    
+    success = await simulate_jupyterhub_group_loading_scenario()
+    
+    print("\n" + "=" * 70)
+    if success:
+        print("🎉 SUCCESS: Issue is FIXED!")
+        print("   JupyterHub startup with groups will no longer crash.")
+        print("   All check_allowed calls handled gracefully.")
+    else:
+        print("❌ FAILURE: Issue persists or new problems introduced.")
+    print("=" * 70)
+    
+    return success
+
+
+if __name__ == "__main__":
+    success = asyncio.run(main())
+    exit(0 if success else 1)

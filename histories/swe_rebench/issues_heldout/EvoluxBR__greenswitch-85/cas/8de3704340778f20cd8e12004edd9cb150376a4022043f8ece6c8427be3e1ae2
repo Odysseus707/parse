@@ -1,0 +1,115 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Script to reproduce the socket cleanup issue in OutboundSession.connect()
+
+This script simulates the scenario where:
+1. An OutboundSession is created
+2. The underlying socket gets closed unexpectedly
+3. The connect() method is called, which tries to send 'connect' command
+4. The send() method raises OutboundSessionHasGoneAway because socket is closed
+5. The socket is not cleaned up properly, leading to resource leak
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_socket_cleanup_on_connect_failure():
+    """Test that socket is properly cleaned up when connect() fails."""
+    
+    # Create a mock socket that will raise an exception when send is called
+    mock_socket = mock.MagicMock()
+    # Configure the socket send method to raise an exception (simulating closed socket)
+    mock_socket.send.side_effect = socket.error("Socket is closed")
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    
+    # Initially, the session should be connected
+    assert session.connected == True
+    assert session._outbound_connected == False
+    
+    # Store references to check if cleanup happened
+    original_sock = session.sock
+    original_sock_file = session.sock_file
+    
+    print("Before connect() call:")
+    print(f"  session.connected: {session.connected}")
+    print(f"  session._outbound_connected: {session._outbound_connected}")
+    print(f"  socket send method called: {mock_socket.send.called}")
+    
+    # Try to connect - this should fail and raise OutboundSessionHasGoneAway
+    try:
+        session.connect()
+        print("ERROR: connect() should have raised an exception!")
+        assert False, "Expected OutboundSessionHasGoneAway exception"
+    except esl.OutboundSessionHasGoneAway:
+        print("SUCCESS: OutboundSessionHasGoneAway was raised as expected")
+    except Exception as e:
+        print(f"UNEXPECTED EXCEPTION: {type(e).__name__}: {e}")
+        raise
+    
+    print("\nAfter connect() call:")
+    print(f"  session.connected: {session.connected}")
+    print(f"  session._outbound_connected: {session._outbound_connected}")
+    print(f"  socket send method called: {mock_socket.send.called}")
+    
+    # Check if socket cleanup occurred
+    # According to the issue, the socket is NOT cleaned up properly
+    # This is what we want to reproduce and then fix
+    
+    print("\nChecking socket cleanup:")
+    print(f"  sock.close() called: {mock_socket.close.called}")
+    print(f"  sock_file.close() called: {session.sock_file.close.called}")
+    
+    # The issue is that socket cleanup doesn't happen when connect() fails
+    return session, mock_socket
+
+
+def test_successful_connect():
+    """Test successful connect for comparison."""
+    
+    # Create a mock socket that works normally
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    
+    # Mock the send method to work normally
+    mock_socket.send.return_value = None
+    
+    # Create an OutboundSession  
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    session.sock_file = mock_socket_file  # Override sock_file
+    
+    # Mock the send method to return a successful response
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'test': 'data'}
+    with mock.patch.object(session, 'send', return_value=mock_response):
+        session.connect()
+        
+    print("Successful connect test:")
+    print(f"  session._outbound_connected: {session._outbound_connected}")
+    print(f"  session.session_data: {session.session_data}")
+
+
+if __name__ == "__main__":
+    print("=== Testing Socket Cleanup Issue ===")
+    
+    print("\n1. Testing successful connect (for reference):")
+    test_successful_connect()
+    
+    print("\n2. Testing failed connect (reproducing the issue):")
+    session, mock_socket = test_socket_cleanup_on_connect_failure()
+    
+    print("\n=== Issue Analysis ===")
+    print("As demonstrated above, when connect() fails:")
+    print("- OutboundSessionHasGoneAway is raised correctly")  
+    print("- BUT socket cleanup does NOT happen automatically")
+    print("- sock.close() and sock_file.close() are NOT called")
+    print("- This leads to file descriptor leaks (CLOSE_WAIT state)")
+    
+    print("\nThe fix should ensure proper cleanup even when connect() fails.")

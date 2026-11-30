@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+
+"""
+Simple test to verify the current parameter sorting logic is correct.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def analyze_parameter_sorting_logic():
+    """Analyze whether the current sorting logic is theoretically sound."""
+    
+    print("=== ANALYZING PARAMETER SORTING LOGIC ===")
+    
+    # The current logic in ParameterList.method:
+    # if not parameter.client_default_value and parameter.required:
+    #     signature_parameters_no_default_value.append(parameter)
+    # else:
+    #     signature_parameters_default_value.append(parameter)
+    
+    print("Current sorting condition:")
+    print("  if not parameter.client_default_value and parameter.required:")
+    print("      -> goes to NO DEFAULT list")
+    print("  else:")
+    print("      -> goes to DEFAULT list")
+    
+    print("\nThis means parameters go to NO DEFAULT list when:")
+    print("  1. parameter.client_default_value is None/False-y AND")
+    print("  2. parameter.required is True")
+    
+    print("\nAll other parameters go to DEFAULT list, including:")
+    print("  - Parameters with client_default_value (regardless of required)")
+    print("  - Optional parameters (required=False, regardless of client_default_value)")
+    print("  - Any parameter where client_default_value is truthy")
+    
+    # Let's test what _default_value actually returns for different cases
+    print("\n=== TESTING _default_value BEHAVIOR ===")
+    
+    test_cases = [
+        ("Required, no client default", True, None),
+        ("Required, with client default", True, "default_value"),
+        ("Optional, no client default", False, None), 
+        ("Optional, with client default", False, "optional_default"),
+    ]
+    
+    for desc, required, client_default in test_cases:
+        param = get_parameter(f"param_{desc.lower().replace(' ', '_').replace(',', '')}", required, client_default)
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        
+        print(f"\n{desc}:")
+        print(f"  Input: required={required}, client_default_value={client_default}")
+        print(f"  _default_value() returns: {default_val}")
+        print(f"  Has default in signature: {has_default_in_signature}")
+        print(f"  Current sorting logic puts in NO_DEFAULT list: {not param.client_default_value and param.required}")
+        
+        # The key question: does the sorting logic align with has_default_in_signature?
+        should_be_in_no_default = not has_default_in_signature
+        currently_in_no_default = not param.client_default_value and param.required
+        
+        if should_be_in_no_default == currently_in_no_default:
+            print(f"  ✅ Sorting logic matches reality")
+        else:
+            print(f"  ❌ MISMATCH! Sorting logic: {currently_in_no_default}, Reality: {should_be_in_no_default}")
+
+
+def test_theoretical_problem_case():
+    """Test if there's a case where client_default_value=None but parameter still gets default."""
+    
+    print("\n\n=== TESTING THEORETICAL PROBLEM CASE ===")
+    
+    # Is there any case where:
+    # 1. client_default_value is None, AND
+    # 2. required is True, BUT  
+    # 3. _default_value() still returns a non-None default?
+    #
+    # If such a case exists, the current logic would incorrectly put it in the NO_DEFAULT list
+    # when it should be in the DEFAULT list.
+    
+    # Looking at _default_value():
+    # if self.client_default_value is not None:
+    #     return self.client_default_value, ...
+    # 
+    # if not self.required:
+    #     # sets default to None for optional params
+    # 
+    # if isinstance(self.schema, ConstantSchema):
+    #     # gets default from schema.constant_value
+    # 
+    # else:
+    #     # gets default from schema.default_value
+    #
+    # So yes, there could be cases!
+    
+    # However, for regular AnySchema, schema.default_value is usually None unless explicitly set.
+    # Let me check if there are schemas where default_value is set.
+    
+    # For now, let me test with the current setup to see if we can create such a mismatch.
+    
+    # Create a parameter that SHOULD have no default according to current logic
+    # but actually DOES have a default
+    param_should_no_default = get_parameter("test_param", required=True)  # client_default_value=None
+    
+    default_val, _, _ = param_should_no_default._default_value()
+    has_default = (default_val is not None)
+    
+    print(f"Parameter with client_default_value=None:")
+    print(f"  _default_value(): {default_val}")
+    print(f"  Actually has default: {has_default}")
+    print(f"  Current logic puts in NO_DEFAULT list: True")
+    
+    if has_default:
+        print(f"  ❌ PROBLEM: Parameter will have default in signature but is in NO_DEFAULT list!")
+        return False
+    else:
+        print(f"  ✅ OK: Parameter correctly identified as having no default")
+        return True
+
+
+def create_comprehensive_test():
+    """Create a comprehensive test that mimics real-world scenarios."""
+    
+    print("\n\n=== COMPREHENSIVE REAL-WORLD TEST ===")
+    
+    # Simulate a realistic operation signature with mixed parameters
+    # Similar to what might come from cost management swagger
+    
+    # Common pattern in Azure APIs:
+    # 1. Required resource identifiers (no defaults)
+    # 2. Optional query parameters (may have defaults)
+    # 3. Required parameters that happen to have sensible defaults
+    
+    params = [
+        # Required parameter, no default (should come first)
+        get_parameter("subscription_id", required=True),
+        
+        # Required parameter with default (should come after no-default params)  
+        get_parameter("api_version", required=True, default_value="2020-01-01"),
+        
+        # Optional parameter, no default (should come after required params)
+        get_parameter("filter", required=False),
+        
+        # Optional parameter with default (should come last)
+        get_parameter("top", required=False, default_value=100),
+    ]
+    
+    print("Realistic parameter set:")
+    for i, param in enumerate(params, 1):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        current_sort_category = "NO_DEFAULT" if (not param.client_default_value and param.required) else "DEFAULT"
+        print(f"  {i}. {param.serialized_name}: required={param.required}, client_default={param.client_default_value}")
+        print(f"      Actual default in signature: {default_val}")
+        print(f"      Has default: {has_default}")
+        print(f"      Current sorting category: {current_sort_category}")
+    
+    # Apply ParameterList sorting
+    param_list = ParameterList(params)
+    sorted_params = param_list.method
+    result_order = [p.serialized_name for p in sorted_params]
+    
+    print(f"\nParameterList sorting result: {result_order}")
+    
+    # Check the generated signatures for validity
+    sync_sigs = param_list.sync_method_signature
+    print(f"\nGenerated sync signatures:")
+    for sig in sync_sigs:
+        print(f"  {sig}")
+    
+    # Validate Python syntax rules
+    print(f"\nValidating Python syntax:")
+    seen_default = False
+    valid_syntax = True
+    
+    for i, (param, sig) in enumerate(zip(sorted_params, sync_sigs)):
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        
+        print(f"  Param {i+1} ({param.serialized_name}): has_default={has_default}")
+        
+        if seen_default and not has_default:
+            print(f"    ❌ INVALID: No default after we've seen defaults!")
+            valid_syntax = False
+        
+        if has_default:
+            seen_default = True
+    
+    if valid_syntax:
+        print(f"  ✅ Valid Python parameter ordering")
+    else:
+        print(f"  ❌ Invalid Python parameter ordering")
+    
+    return valid_syntax
+
+
+if __name__ == "__main__":
+    analyze_parameter_sorting_logic()
+    no_problem = test_theoretical_problem_case()
+    valid_ordering = create_comprehensive_test()
+    
+    if no_problem and valid_ordering:
+        print(f"\n🎉 All tests passed - current implementation appears correct!")
+        sys.exit(0)
+    else:
+        print(f"\n💥 Issues detected!")
+        sys.exit(1)

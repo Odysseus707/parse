@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Final verification that the exact issue from the bug report is fixed
+"""
+
+from PIL import Image, ImageOps, TiffImagePlugin
+import io
+
+def test_exact_bug_scenario():
+    """
+    Test the exact scenario reported in the bug:
+    - JPEG image with GPS EXIF data containing IFDRational values
+    - Calling PIL.ImageOps.exif_transpose(im) should not throw TypeError
+    """
+    print("Testing exact bug scenario...")
+    
+    # Create test image matching the bug report conditions
+    img = Image.new('RGB', (200, 150), color='green')
+    
+    # Create EXIF data that would cause the original error
+    exif = img.getexif()
+    
+    # Add GPSInfo with IFDRational values (this was the problematic part)
+    gps_info = {
+        5: TiffImagePlugin.IFDRational(2.2),  # GPSAltitude - caused "object of type 'IFDRational' has no len()"  
+        6: TiffImagePlugin.IFDRational(0.0),  # GPSAltitudeRef related
+    }
+    
+    # Set GPSInfoIFD (tag 34853) 
+    exif[34853] = gps_info
+    
+    # Set Orientation to trigger exif_transpose (as mentioned in bug report)
+    exif[274] = 6  # Rotate 270 CW
+    
+    print(f"Created EXIF with keys: {list(exif.keys())}")
+    print(f"GPS Info: {exif[34853]}")
+    print(f"Orientation: {exif[274]}")
+    
+    # Save image with the problematic EXIF data
+    buffer = io.BytesIO()
+    try:
+        img.save(buffer, format='JPEG', exif=exif.tobytes())
+        print("✓ Image saved successfully with GPS IFDRational EXIF data")
+    except Exception as e:
+        print(f"✗ Failed to save image: {e}")
+        return False
+    
+    buffer.seek(0)
+    
+    # Load the image back (simulating real-world usage)
+    try:
+        loaded_img = Image.open(buffer)
+        print("✓ Image loaded successfully")
+    except Exception as e:
+        print(f"✗ Failed to load image: {e}")
+        return False
+    
+    # This was the exact call that failed in the bug report
+    try:
+        result = ImageOps.exif_transpose(loaded_img)
+        print("✓ PIL.ImageOps.exif_transpose() succeeded!")
+        print("✓ Bug has been fixed!")
+        return True
+    except TypeError as e:
+        if "object of type 'IFDRational' has no len()" in str(e):
+            print(f"✗ Original bug still exists: {e}")
+            return False
+        else:
+            print(f"✗ Different TypeError: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ Unexpected error: {e}")
+        return False
+
+def test_various_ifdrational_values():
+    """Test various IFDRational values to ensure robustness"""
+    print("\nTesting various IFDRational values...")
+    
+    test_values = [
+        (0.0, "Zero"),
+        (1.0, "One"),
+        (2.2, "Original bug value"),
+        (255.0, "Max byte value"),
+        (256.0, "Overflow case"),
+        (100.75, "Fractional value"),
+    ]
+    
+    success_count = 0
+    
+    for value, description in test_values:
+        try:
+            img = Image.new('RGB', (50, 50), color='blue')
+            exif = img.getexif()
+            
+            # Use the IFDRational in GPS AltitudeRef (BYTE type)
+            gps_info = {5: TiffImagePlugin.IFDRational(value)}
+            exif[34853] = gps_info
+            exif[274] = 1  # Normal orientation
+            
+            # Should not throw the TypeError anymore
+            exif_bytes = exif.tobytes()
+            buffer = io.BytesIO()
+            img.save(buffer, format='JPEG', exif=exif_bytes)
+            buffer.seek(0)
+            loaded_img = Image.open(buffer)
+            result = ImageOps.exif_transpose(loaded_img)
+            
+            print(f"✓ {description} ({value}): OK")
+            success_count += 1
+            
+        except Exception as e:
+            print(f"✗ {description} ({value}): FAILED - {e}")
+    
+    print(f"IFDRational value tests: {success_count}/{len(test_values)} passed")
+    return success_count == len(test_values)
+
+def main():
+    """Run final verification tests"""
+    print("=" * 60)
+    print("FINAL VERIFICATION OF BUG FIX")
+    print("=" * 60)
+    
+    results = []
+    results.append(test_exact_bug_scenario())
+    results.append(test_various_ifdrational_values())
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print("\n" + "=" * 60)
+    print(f"FINAL RESULTS: {passed}/{total} test groups passed")
+    
+    if passed == total:
+        print("🎉 ALL TESTS PASSED - BUG IS FIXED!")
+        print("✓ TypeError: object of type 'IFDRational' has no len()")
+        print("  no longer occurs in exif_transpose() with GPS EXIF data")
+        return True
+    else:
+        print("❌ SOME TESTS FAILED - BUG MAY STILL EXIST")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

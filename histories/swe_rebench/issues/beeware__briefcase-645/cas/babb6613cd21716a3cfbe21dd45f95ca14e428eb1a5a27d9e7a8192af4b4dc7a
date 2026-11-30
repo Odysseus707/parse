@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the cleanup fix.
+"""
+
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+# Add the src directory to Python path
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class EdgeCaseTestCommand(CreateCommand):
+    """Test command for edge cases."""
+    
+    platform = 'test'
+    output_format = 'dummy'
+    description = 'Edge case test command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        self.subprocess = MagicMock()
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+
+
+def test_no_app_packages_directory():
+    """Test when app_packages directory doesn't exist at all."""
+    print("=== Testing when app_packages directory doesn't exist ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "test"
+        platform_path.mkdir()
+        
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        command = EdgeCaseTestCommand(base_path=base_path, apps={'testapp': app})
+        
+        # Set up bundle directory
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get app packages path (directory should not exist yet)
+        app_packages_path = command.app_packages_path(app)
+        print(f"app_packages_path: {app_packages_path}")
+        print(f"Directory exists: {app_packages_path.exists()}")
+        
+        # Call install_app_dependencies - should handle missing directory gracefully
+        command.install_app_dependencies(app)
+        
+        # Should have created the directory and called subprocess
+        command.subprocess.run.assert_called_once()
+        print("✅ SUCCESS: Handled missing directory correctly")
+        return True
+
+
+def test_app_packages_is_file():
+    """Test when app_packages_path is somehow a file instead of directory."""
+    print("\n=== Testing when app_packages_path is a file ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "test"
+        platform_path.mkdir()
+        
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        command = EdgeCaseTestCommand(base_path=base_path, apps={'testapp': app})
+        
+        # Set up bundle directory
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get app packages path and make it a file instead of directory
+        app_packages_path = command.app_packages_path(app)
+        # Create parent directories
+        app_packages_path.parent.mkdir(parents=True, exist_ok=True)
+        # Create a file instead of directory
+        app_packages_path.write_text("This should be a directory")
+        
+        print(f"Created file instead of directory: {app_packages_path}")
+        print(f"Is file: {app_packages_path.is_file()}")
+        
+        try:
+            # Call install_app_dependencies - should handle this gracefully
+            command.install_app_dependencies(app)
+            print("❌ FAILURE: Should have failed when app_packages_path is a file")
+            return False
+        except Exception as e:
+            print(f"Exception occurred (expected): {type(e).__name__}: {e}")
+            print("✅ SUCCESS: Correctly failed when app_packages_path is a file")
+            return True
+
+
+def main():
+    """Run edge case tests."""
+    print("Testing edge cases for the cleanup fix...")
+    
+    results = []
+    results.append(test_no_app_packages_directory())
+    results.append(test_app_packages_is_file())
+    
+    print(f"\n=== EDGE CASE SUMMARY ===")
+    passed = sum(results)
+    total = len(results)
+    print(f"Tests passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All edge case tests behaved as expected.")
+        return 0
+    else:
+        print("❌ Some edge case tests had unexpected behavior.")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

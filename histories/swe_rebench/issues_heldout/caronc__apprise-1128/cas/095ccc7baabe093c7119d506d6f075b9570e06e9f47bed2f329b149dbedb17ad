@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates that when sending multiple messages with the same
+Matrix instance, the transaction ID remains constant ("0"), causing
+subsequent messages to be rejected as duplicates by the Matrix homeserver.
+"""
+
+import sys
+from unittest.mock import patch, Mock
+import requests
+from json import dumps
+
+# Add the apprise module to the path
+sys.path.insert(0, '/workspace/caronc__apprise__1.8')
+
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_transaction_id_issue():
+    """Test to reproduce the transaction ID issue."""
+    
+    print("Testing Matrix v3 transaction ID issue...")
+    
+    # Mock response for login and room operations
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    request = Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    # Track the URLs that are called to see transaction IDs
+    called_urls = []
+    
+    def track_post_calls(url, *args, **kwargs):
+        """Track POST requests to see transaction IDs."""
+        called_urls.append(url)
+        print(f"POST called with URL: {url}")
+        return request
+        
+    def track_put_calls(url, *args, **kwargs):
+        """Track PUT requests to see transaction IDs.""" 
+        called_urls.append(url)
+        print(f"PUT called with URL: {url}")
+        return request
+        
+    def track_get_calls(url, *args, **kwargs):
+        """Track GET requests."""
+        called_urls.append(url)
+        print(f"GET called with URL: {url}")
+        return request
+    
+    with patch('requests.post', side_effect=track_post_calls), \
+         patch('requests.put', side_effect=track_put_calls), \
+         patch('requests.get', side_effect=track_get_calls):
+        
+        # Create Matrix notification instance
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='#general',
+            version='3'  # Matrix v3
+        )
+        
+        print("\n--- Sending first message ---")
+        called_urls.clear()
+        result1 = obj.send(body="First message")
+        print(f"First message result: {result1}")
+        
+        # Extract transaction IDs from the URLs
+        txn_ids_first = []
+        for url in called_urls:
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1]
+                txn_ids_first.append(txn_id)
+                print(f"  Transaction ID used: {txn_id}")
+        
+        print("\n--- Sending second message ---")
+        called_urls.clear()
+        result2 = obj.send(body="Second message")
+        print(f"Second message result: {result2}")
+        
+        # Extract transaction IDs from the URLs
+        txn_ids_second = []
+        for url in called_urls:
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1]
+                txn_ids_second.append(txn_id)
+                print(f"  Transaction ID used: {txn_id}")
+        
+        print("\n--- Analysis ---")
+        print(f"First message transaction IDs: {txn_ids_first}")
+        print(f"Second message transaction IDs: {txn_ids_second}")
+        
+        # Check if transaction IDs are the same (the bug)
+        if txn_ids_first and txn_ids_second:
+            if txn_ids_first[0] == txn_ids_second[0]:
+                print("❌ BUG CONFIRMED: Same transaction ID used for both messages!")
+                print("   This will cause the second message to be rejected as duplicate.")
+                return True
+            else:
+                print("✅ FIXED: Different transaction IDs used for each message.")
+                return False
+        else:
+            print("? Unable to determine transaction IDs from requests")
+            return False
+
+
+if __name__ == '__main__':
+    bug_found = test_transaction_id_issue()
+    if bug_found:
+        print("\n🐛 The transaction ID bug was reproduced successfully.")
+        sys.exit(1)
+    else:
+        print("\n✅ No bug found - transaction IDs are properly handled.")
+        sys.exit(0)

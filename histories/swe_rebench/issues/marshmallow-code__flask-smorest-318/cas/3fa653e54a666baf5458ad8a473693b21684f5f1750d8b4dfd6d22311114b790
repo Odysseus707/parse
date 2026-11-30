@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+Validation test for the fix - this should demonstrate correct behavior
+"""
+
+import http
+from flask import Flask
+from flask_smorest import Api
+
+
+def test_fix_validates_correctly():
+    """Test that validates the fix produces correct behavior"""
+    print("=== Validating Fix Produces Correct Behavior ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    with app.app_context():
+        # Trigger registration of all responses
+        api._register_responses()
+        
+        # Access some responses to trigger lazy loading
+        spec = api.spec
+        spec.components.response('CONTINUE')        # 1xx - should have NO content
+        spec.components.response('NO_CONTENT')      # 204 - should have NO content  
+        spec.components.response('NOT_MODIFIED')    # 304 - should have NO content
+        spec.components.response('BAD_REQUEST')     # 400 - should HAVE content
+        spec.components.response('NOT_FOUND')       # 404 - should HAVE content
+        
+        # Get the actual spec
+        spec_dict = spec.to_dict()
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        print("Testing status codes that should NOT have response bodies:")
+        no_body_should_pass = True
+        
+        # Test codes that should NOT have content
+        no_body_codes = [
+            ('CONTINUE', '1xx informational'),
+            ('SWITCHING_PROTOCOLS', '1xx informational'), 
+            ('PROCESSING', '1xx informational'),
+            ('EARLY_HINTS', '1xx informational'),
+            ('NO_CONTENT', '204 No Content'),
+            ('NOT_MODIFIED', '304 Not Modified'),
+        ]
+        
+        for name, description in no_body_codes:
+            if name in responses:
+                response_def = responses[name]
+                has_content = 'content' in response_def
+                is_correct = not has_content  # Should NOT have content
+                status_symbol = "✓" if is_correct else "✗"
+                
+                print(f"  {status_symbol} {name:20s}: has_content={str(has_content):5s} ({description})")
+                
+                if not is_correct:
+                    no_body_should_pass = False
+                    print(f"      Response: {response_def}")
+        
+        print("\nTesting status codes that SHOULD have response bodies:")
+        body_should_pass = True
+        
+        # Test codes that SHOULD have content
+        body_codes = [
+            ('BAD_REQUEST', '4xx client error'),
+            ('UNAUTHORIZED', '4xx client error'),
+            ('FORBIDDEN', '4xx client error'),
+            ('NOT_FOUND', '4xx client error'),
+            ('INTERNAL_SERVER_ERROR', '5xx server error'),
+            ('BAD_GATEWAY', '5xx server error'),
+        ]
+        
+        for name, description in body_codes:
+            if name in responses:
+                response_def = responses[name]
+                has_content = 'content' in response_def
+                is_correct = has_content  # Should HAVE content
+                status_symbol = "✓" if is_correct else "✗"
+                
+                print(f"  {status_symbol} {name:20s}: has_content={str(has_content):5s} ({description})")
+                
+                if not is_correct:
+                    body_should_pass = False
+                    print(f"      Response: {response_def}")
+        
+        overall_pass = no_body_should_pass and body_should_pass
+        
+        print(f"\n{'='*60}")
+        print("VALIDATION RESULTS:")
+        print(f"  No-body codes correct: {'✓ PASS' if no_body_should_pass else '✗ FAIL'}")
+        print(f"  Body codes correct:    {'✓ PASS' if body_should_pass else '✗ FAIL'}")
+        print(f"  Overall:               {'🎉 SUCCESS' if overall_pass else '❌ FAILURE'}")
+        
+        if overall_pass:
+            print(f"\nThe fix correctly:")
+            print(f"  • Excludes 1xx, 204, 304 from ErrorSchema registration")  
+            print(f"  • Preserves ErrorSchema for other status codes")
+            print(f"  • Aligns with HTTP RFC 7230 specifications")
+        
+        return overall_pass
+
+
+def test_original_issue_resolved():
+    """Test that the original issue from the GitHub issue is resolved"""
+    print("\n=== Testing Original Issue Resolution ===")
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    with app.app_context():
+        # The original issue: "Automatic doc says 304 comes with a JSON payload"
+        # This is NOT true according to https://httpstatuses.com/304
+        
+        api._register_responses()
+        spec = api.spec
+        spec.components.response('NOT_MODIFIED')
+        
+        spec_dict = spec.to_dict()
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        if 'NOT_MODIFIED' in responses:
+            not_modified_response = responses['NOT_MODIFIED']
+            has_content = 'content' in not_modified_response
+            
+            print("Original issue test - 304 NOT_MODIFIED:")
+            print(f"  Has content (JSON payload): {str(has_content)}")
+            
+            if not has_content:
+                print("  ✅ ISSUE RESOLVED: 304 correctly has no JSON payload")
+                print("  ✅ Documentation now aligns with HTTP standards")
+                return True
+            else:
+                print("  ❌ ISSUE PERSISTS: 304 still has JSON payload")
+                print(f"     Response: {not_modified_response}")
+                return False
+        else:
+            print("  ? NOT_MODIFIED not found in responses")
+            return False
+
+
+if __name__ == '__main__':
+    validation_passed = test_fix_validates_correctly()
+    issue_resolved = test_original_issue_resolved()
+    
+    print(f"\n{'='*60}")
+    print("FINAL VALIDATION:")
+    if validation_passed and issue_resolved:
+        print("🎉 ALL TESTS PASS - Fix successfully resolves the issue!")
+    else:
+        print("❌ Some validation issues remain")

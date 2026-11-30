@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""
+Test for server_default functionality to be added to the test suite.
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+from unittest import TestCase
+from unittest.mock import patch, MagicMock
+from crate.client.cursor import Cursor
+
+
+fake_cursor = MagicMock(name='fake_cursor')
+FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+FakeCursor.return_value = fake_cursor
+
+
+@patch('crate.client.connection.Cursor', FakeCursor)
+class SqlAlchemyServerDefaultTest(TestCase):
+
+    def setUp(self):
+        self.engine = sa.create_engine('crate://')
+        self.Base = declarative_base()
+
+    def test_column_server_default_function(self):
+        """Test server_default with function like NOW()"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            created_at = sa.Column(sa.DateTime, server_default=sa.text("NOW()"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'created_at TIMESTAMP DEFAULT NOW(), \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+    def test_column_server_default_literal(self):
+        """Test server_default with literal values"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            status = sa.Column(sa.String, server_default=sa.text("'active'"))
+            count = sa.Column(sa.Integer, server_default=sa.text("0"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'status STRING DEFAULT \'active\', \n\t'
+             'count INT DEFAULT 0, \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+    def test_column_server_default_with_not_null(self):
+        """Test server_default combined with NOT NULL constraint"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"), nullable=False)
+
+        self.Base.metadata.create_all(bind=self.engine)
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'timestamp TIMESTAMP DEFAULT NOW() NOT NULL, \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+    def test_column_server_default_vs_computed(self):
+        """Test that computed columns take precedence over server_default"""
+        class DummyTable(self.Base):
+            __tablename__ = 't'
+            pk = sa.Column(sa.String, primary_key=True)
+            value = sa.Column(sa.Integer)
+            computed_col = sa.Column(sa.Integer, server_default=sa.text("42"), 
+                                   computed=sa.text("value * 2"))
+
+        self.Base.metadata.create_all(bind=self.engine)
+        # Should use computed, not server_default
+        fake_cursor.execute.assert_called_with(
+            ('\nCREATE TABLE t (\n\t'
+             'pk STRING NOT NULL, \n\t'
+             'value INT, \n\t'
+             'computed_col INT GENERATED ALWAYS AS (value * 2), \n\t'
+             'PRIMARY KEY (pk)\n)\n\n'), ())
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

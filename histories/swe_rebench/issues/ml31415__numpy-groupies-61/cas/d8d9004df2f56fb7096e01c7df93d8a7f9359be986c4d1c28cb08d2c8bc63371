@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+
+import numpy as np
+import numpy_groupies as npg
+
+# Let's conceptually understand what SHOULD happen
+x = np.array([
+    [ 1.,  2.],  # row 0 -> group 1
+    [ 4.,  4.],  # row 1 -> group 2
+    [ 5.,  2.],  # row 2 -> group 2  
+    [np.nan, 3.], # row 3 -> group 0
+    [ 8.,  7.]]  # row 4 -> group 1
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+
+print("=== CONCEPTUAL UNDERSTANDING ===")
+print("We want to group rows by group_idx and aggregate within each group")
+print("Result shape should be (max_group+1, x.shape[1]) = (3, 2)")
+print()
+
+print("Groups:")
+for group_num in sorted(np.unique(group_idx)):
+    rows = np.where(group_idx == group_num)[0]
+    print(f"  Group {group_num}: rows {list(rows)} -> x[{rows.tolist()},:]")
+    for row in rows:
+        print(f"    x[{row},:] = {x[row]}")
+    
+    # What the aggregation should produce
+    group_data = x[rows]
+    print(f"    Group data:\n{group_data}")
+    if len(group_data) > 0:
+        agg_result = np.nanmax(group_data, axis=0)
+        print(f"    nanmax(axis=0): {agg_result}")
+    print()
+
+print("Expected final result:")
+expected = np.full((3, 2), np.nan)
+for group_num in range(3):
+    rows = np.where(group_idx == group_num)[0]
+    if len(rows) > 0:
+        expected[group_num] = np.nanmax(x[rows], axis=0)
+
+print(expected)
+print()
+
+# Now let's see what actually happens step by step in numpy-groupies
+print("=== TRACING NUMPY-GROUPIES ACTUAL EXECUTION ===")
+
+from numpy_groupies.utils_numpy import input_validation
+
+group_idx_valid, a_valid, flat_size, ndim_idx, size, unravel_shape = input_validation(
+    group_idx, x, size=None, order='C', axis=axis, func='nanmax'
+)
+
+print(f"After input_validation:")
+print(f"  group_idx_valid: {group_idx_valid}")
+print(f"  a_valid: {a_valid}")
+print(f"  size: {size}")
+print(f"  flat_size: {flat_size}")
+
+# Now let's see what the _max function gets
+print(f"\nWhat _max function receives:")
+print(f"  group_idx: {group_idx_valid}")
+print(f"  a: {a_valid}")  
+print(f"  flat_size: {flat_size} (this determines result array size)")
+print(f"  fill_value: nan")
+
+# Simulate the _max function logic
+dmin = np.finfo(np.float64).min
+ret = np.full(flat_size, np.nan, dtype=np.float64)  # Initialize with fill_value
+ret[group_idx_valid] = dmin  # max starts from minimum
+
+print(f"  Initial ret: {ret}")
+
+# Apply aggregation (np.maximum.at style)
+for i, (grp_idx, val) in enumerate(zip(group_idx_valid, a_valid)):
+    if not np.isnan(val):  # nanmax ignores NaN values
+        ret[grp_idx] = max(ret[grp_idx], val)
+    else:
+        # For nanmax, we need to be careful about NaN handling
+        if not np.isnan(ret[grp_idx]) or ret[grp_idx] == dmin:
+            # If current result isn't already NaN, then NaN doesn't overwrite valid numbers
+            pass
+        else:
+            # If result is already NaN or uninitialized, keep it as NaN  
+            pass
+
+print(f"  Final ret before reshape: {ret}")
+
+# Now reshape according to size
+if hasattr(size, '__len__') and len(size) > 1:
+    final_result = ret.reshape(size, order='C')
+    print(f"  Reshaped to {size}: \n{final_result}")
+else:
+    final_result = ret
+    print(f"  Final result: {final_result}")
+
+print()
+print("Actual result from npg.aggregate:")
+actual = npg.aggregate(group_idx, x, axis=axis, func='nanmax', fill_value=np.nan)
+print(actual)
+
+print()
+print("Match expected:", np.array_equal(actual, expected, equal_nan=True))

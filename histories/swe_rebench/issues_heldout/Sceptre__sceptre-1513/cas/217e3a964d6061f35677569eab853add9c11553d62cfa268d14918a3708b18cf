@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the CloudFormation hook status message confusion issue.
+"""
+
+import datetime
+from unittest.mock import patch, Mock
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def test_hook_message_confusion():
+    """Reproduce the issue where HookFailureMode is appended to HookStatusReason"""
+    
+    # Create a stack instance
+    stack = Stack(
+        name="sbox-01/sbucket",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="sbox-01-sbucket",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+    
+    actions = StackActions(stack)
+    
+    # Mock the describe_events to return hook events similar to the issue description
+    with patch.object(actions, 'describe_events') as mock_describe_events:
+        mock_describe_events.return_value = {
+            "StackEvents": [
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookblock",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Hook succeeded with message: Hook Successfully completed",
+                    "HookFailureMode": "FAIL",  # This is the problematic field
+                },
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookwarn",
+                    "HookStatus": "HOOK_COMPLETE_FAILED",
+                    "HookStatusReason": "Hook failed with message: Rule [\n[CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured\n[FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to \"true\" under the bucket-level 'PublicAccessBlockConfiguration'.\n] failed.",
+                    "HookFailureMode": "FAIL",  # This is also problematic
+                }
+            ]
+        }
+        
+        # Capture log output
+        import logging
+        import io
+        import sys
+        
+        # Set up logging capture
+        log_stream = io.StringIO()
+        handler = logging.StreamHandler(log_stream)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        # Call the method that logs events
+        actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+        
+        # Get the logged output
+        log_output = log_stream.getvalue()
+        logger.removeHandler(handler)
+        
+        print("=== CURRENT BEHAVIOR (PROBLEMATIC) ===")
+        print(log_output)
+        
+        # Check if the issue exists
+        lines = log_output.strip().split('\n')
+        for i, line in enumerate(lines):
+            if "Hook Successfully completed" in line and "FAIL" in line:
+                print(f"\n❌ ISSUE FOUND in line {i+1}: HookFailureMode 'FAIL' is appended to HookStatusReason")
+                print(f"Line: {line}")
+                
+        for i, line in enumerate(lines):
+            if "] failed." in line and "FAIL" in line:
+                print(f"\n❌ ISSUE FOUND in line {i+1}: HookFailureMode 'FAIL' is appended to HookStatusReason")
+                print(f"Line: {line}")
+                
+        return log_output
+
+
+if __name__ == "__main__":
+    print("Reproducing CloudFormation Hook Status Message Confusion Issue")
+    print("=" * 70)
+    test_hook_message_confusion()

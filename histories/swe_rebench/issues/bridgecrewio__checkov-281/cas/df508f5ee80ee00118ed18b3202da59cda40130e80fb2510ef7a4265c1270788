@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Script to verify the S3 encryption check fix.
+This script demonstrates that CKV_AWS_19 now recognizes both the old structure
+and the proper ServerSideEncryptionConfiguration structure.
+"""
+
+import tempfile
+import os
+from checkov.cloudformation.runner import Runner
+from checkov.runner_filter import RunnerFilter
+from checkov.cloudformation.checks.resource.aws.S3Encryption import check
+
+def test_fixed_behavior():
+    """Test that the fix works correctly."""
+    
+    # CloudFormation template with various structures
+    cfn_template = """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  ProperS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules:
+          - ApplyServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+  AnotherProperS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules:
+          - ApplyServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: some-key-id
+  OldStructureS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionRule:
+        ServerSideEncryptionByDefault:
+          SSEAlgorithm: AES256
+  NoEncryptionS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      AccessControl: PublicRead
+"""
+
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False) as f:
+        f.write(cfn_template)
+        temp_file = f.name
+
+    try:
+        # Run the check
+        runner = Runner()
+        report = runner.run(
+            root_folder=None,
+            files=[temp_file],
+            runner_filter=RunnerFilter(checks=[check.id])
+        )
+        
+        summary = report.get_summary()
+        print(f"Summary: {summary}")
+        print(f"Expected: 3 passed, 1 failed")
+        print(f"Actual: {summary['passed']} passed, {summary['failed']} failed")
+        
+        # Print details
+        for record in report.failed_checks:
+            print(f"FAILED: {record.resource} - {record.file_path}:{record.file_line_range}")
+            
+        for record in report.passed_checks:
+            print(f"PASSED: {record.resource} - {record.file_path}:{record.file_line_range}")
+            
+        # Verify the fix
+        assert summary['passed'] == 3, f"Expected 3 passed (all encrypted buckets), got {summary['passed']}"
+        assert summary['failed'] == 1, f"Expected 1 failed (unencrypted bucket), got {summary['failed']}"
+        
+        # Verify specific resources
+        passed_resources = {record.resource for record in report.passed_checks}
+        failed_resources = {record.resource for record in report.failed_checks}
+        
+        expected_passed = {
+            'AWS::S3::Bucket.ProperS3Bucket',
+            'AWS::S3::Bucket.AnotherProperS3Bucket', 
+            'AWS::S3::Bucket.OldStructureS3Bucket'
+        }
+        expected_failed = {
+            'AWS::S3::Bucket.NoEncryptionS3Bucket'
+        }
+        
+        assert passed_resources == expected_passed, f"Expected passed: {expected_passed}, got: {passed_resources}"
+        assert failed_resources == expected_failed, f"Expected failed: {expected_failed}, got: {failed_resources}"
+        
+        print("\n✓ Fix verified successfully!")
+        print("All buckets with encryption (both old and new structures) now pass.")
+        print("Unencrypted bucket correctly fails.")
+        
+        return True
+        
+    finally:
+        os.unlink(temp_file)
+
+if __name__ == "__main__":
+    test_fixed_behavior()

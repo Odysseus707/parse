@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+
+import sqlglot
+from sqlglot.dialects.snowflake import Snowflake
+
+# Create a custom parser to debug _parse_with_constraint
+class DebuggingSnowflakeParser(Snowflake.Parser):
+    def _parse_with_constraint(self):
+        print(f"\n=== _parse_with_constraint called ===")
+        print(f"Previous token: {self._prev}")
+        print(f"Current token: {self._curr}")
+        print(f"Previous token type: {self._prev.token_type}")
+        
+        if self._prev.token_type != sqlglot.tokens.TokenType.WITH:
+            print("Previous token is NOT WITH, retreating...")
+            old_index = self._index
+            self._retreat(self._index - 1)
+            print(f"Retreated from index {old_index} to {self._index}")
+            print(f"New current token: {self._curr}")
+        
+        print(f"About to match_text_seq('MASKING', 'POLICY')")
+        print(f"Current token: {self._curr}")
+        if self._curr:
+            print(f"Next few tokens would be:")
+            for i in range(min(5, len(self._tokens) - self._index)):
+                if self._tokens[self._index + i] is not None:
+                    print(f"  [{i}] {self._tokens[self._index + i]}")
+        
+        if self._match_text_seq("MASKING", "POLICY"):
+            print("Successfully matched MASKING POLICY")
+            this = self._parse_id_var()
+            print(f"Parsed policy name: {this}")
+            expressions = self._match(sqlglot.tokens.TokenType.USING) and self._parse_wrapped_csv(self._parse_id_var)
+            print(f"Parsed USING expressions: {expressions}")
+            
+            result = self.expression(
+                sqlglot.exp.MaskingPolicyColumnConstraint,
+                this=this,
+                expressions=expressions,
+            )
+            print(f"Created MaskingPolicyColumnConstraint: {result}")
+            return result
+        else:
+            print("Failed to match MASKING POLICY sequence")
+            
+        return None
+
+# Test with our debugging parser
+dialect = Snowflake()
+dialect.parser = lambda **kwargs: DebuggingSnowflakeParser(**kwargs)
+
+query = """
+create or replace view DB.SCHEMA.USERS_VW(
+ ID,
+ FIRST_NAME MASKING POLICY DB.SCHEMA.PII
+) as
+select 1 as id
+"""
+
+print("Debugging _parse_with_constraint...")
+try:
+    result = dialect.parse(query)
+    print('SUCCESS: Parse successful')
+except Exception as e:
+    print('FAILED: Parse failed')
+    print('Error:', type(e).__name__, ':', str(e))

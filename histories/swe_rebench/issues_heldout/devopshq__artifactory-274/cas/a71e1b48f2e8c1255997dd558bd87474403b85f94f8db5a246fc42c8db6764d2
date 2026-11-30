@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""
+Specific test for the fix of deploy with both parameters and explode_archive
+"""
+
+import sys
+import io
+from unittest.mock import patch, MagicMock
+
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+import artifactory
+
+
+def test_deploy_with_both_parameters_and_explode_archive():
+    """Test the new logic for handling both parameters and explode_archive"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.tar")
+    pathobj.drive = "http://server/artifactory"
+    
+    # Track calls
+    rest_put_stream_calls = []
+    set_properties_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+        
+    def mock_set_properties(pathobj_param, props, recursive):
+        set_properties_calls.append({
+            'pathobj': pathobj_param,
+            'props': props,
+            'recursive': recursive,
+        })
+        return "OK"
+    
+    # Apply patches
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        with patch.object(accessor, 'set_properties', side_effect=mock_set_properties):
+            
+            # Create file object
+            fobj = io.BytesIO(b"test content")
+            
+            # Test the case that should trigger our new logic
+            accessor.deploy(
+                pathobj=pathobj,
+                fobj=fobj,
+                parameters={"deb.architecture": "amd64"},
+                explode_archive=True
+            )
+            
+            # Verify exactly 1 rest_put_stream call (upload) and 1 set_properties call
+            assert len(rest_put_stream_calls) == 1
+            assert len(set_properties_calls) == 1
+            
+            # Verify upload call
+            upload_call = rest_put_stream_calls[0]
+            assert upload_call['url'] == "http://server/artifactory/repo/test.tar"
+            assert ';deb.architecture=amd64' not in upload_call['url']  # Parameters should NOT be in URL
+            assert upload_call['headers']['X-Explode-Archive'] == 'true'  # Explode header should be present
+            
+            # Verify properties call
+            props_call = set_properties_calls[0]
+            assert props_call['props'] == {"deb.architecture": "amd64"}
+            assert props_call['recursive'] == False
+            
+            print("✅ Test passed: Both parameters and explode_archive handled correctly")
+
+
+def test_deploy_with_parameters_only():
+    """Test that parameters-only case still works as before"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.txt")
+    
+    # Track calls
+    rest_put_stream_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+    
+    # Apply patch
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        
+        # Create file object
+        fobj = io.BytesIO(b"test content")
+        
+        # Test parameters without explode
+        accessor.deploy(
+            pathobj=pathobj,
+            fobj=fobj,
+            parameters={"key": "value"},
+            explode_archive=False
+        )
+        
+        # Verify exactly 1 call
+        assert len(rest_put_stream_calls) == 1
+        
+        # Verify parameters are in URL
+        upload_call = rest_put_stream_calls[0]
+        assert ';key=value' in upload_call['url']  # Parameters should be in URL
+        assert 'X-Explode-Archive' not in upload_call['headers']  # No explode header
+        
+        print("✅ Test passed: Parameters-only case works as before")
+
+
+def test_deploy_with_explode_archive_only():
+    """Test that explode_archive-only case still works as before"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.tar")
+    
+    # Track calls
+    rest_put_stream_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+    
+    # Apply patch
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        
+        # Create file object
+        fobj = io.BytesIO(b"test content")
+        
+        # Test explode without parameters
+        accessor.deploy(
+            pathobj=pathobj,
+            fobj=fobj,
+            parameters=None,
+            explode_archive=True
+        )
+        
+        # Verify exactly 1 call
+        assert len(rest_put_stream_calls) == 1
+        
+        # Verify explode header but no parameters in URL
+        upload_call = rest_put_stream_calls[0]
+        assert upload_call['url'] == "http://server/artifactory/repo/test.tar"  # Clean URL
+        assert upload_call['headers']['X-Explode-Archive'] == 'true'  # Explode header should be present
+        
+        print("✅ Test passed: Explode-archive-only case works as before")
+
+
+def test_deploy_with_neither_parameters_nor_explode():
+    """Test that neither parameters nor explode case still works as before"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.txt")
+    
+    # Track calls
+    rest_put_stream_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+    
+    # Apply patch
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        
+        # Create file object
+        fobj = io.BytesIO(b"test content")
+        
+        # Test neither parameters nor explode
+        accessor.deploy(
+            pathobj=pathobj,
+            fobj=fobj,
+            parameters=None,
+            explode_archive=False
+        )
+        
+        # Verify exactly 1 call
+        assert len(rest_put_stream_calls) == 1
+        
+        # Verify clean URL and no special headers
+        upload_call = rest_put_stream_calls[0]
+        assert upload_call['url'] == "http://server/artifactory/repo/test.txt"  # Clean URL
+        assert 'X-Explode-Archive' not in upload_call['headers']  # No explode header
+        assert 'X-Explode-Archive-Atomic' not in upload_call['headers']  # No atomic header
+        
+        print("✅ Test passed: Neither parameters nor explode case works as before")
+
+
+if __name__ == "__main__":
+    print("Running tests for deploy with parameters and explode_archive fix...")
+    
+    try:
+        test_deploy_with_both_parameters_and_explode_archive()
+        test_deploy_with_parameters_only()
+        test_deploy_with_explode_archive_only()
+        test_deploy_with_neither_parameters_nor_explode()
+        
+        print("\n🎉 ALL TESTS PASSED!")
+        sys.exit(0)
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

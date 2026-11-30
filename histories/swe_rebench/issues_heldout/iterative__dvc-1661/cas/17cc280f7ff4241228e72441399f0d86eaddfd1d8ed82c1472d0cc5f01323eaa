@@ -1,0 +1,156 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the directory MD5 recomputation issue by simulating conditions that might trigger it.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import time
+from dvc.main import main
+
+def test_directory_md5_timestamp_issue():
+    """Test that demonstrates the MD5 recomputation issue under timestamp changes."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Initialize git repo first (required for DVC)
+        os.chdir(test_dir)
+        subprocess.run(['git', 'init'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], check=True, capture_output=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], check=True, capture_output=True)
+        
+        # Initialize a DVC repo
+        print("Initializing DVC repo...")
+        main(['init', '--no-scm'])
+        
+        # Create a directory with many files to trigger the "large directory" logic
+        data_dir = os.path.join(test_dir, "data", "images")
+        os.makedirs(data_dir)
+        
+        # Create 150 small files (more than LARGE_DIR_SIZE=100)
+        print("Creating test files...")
+        for i in range(150):
+            file_path = os.path.join(data_dir, f"image_{i:03d}.txt")
+            with open(file_path, 'w') as f:
+                f.write(f"This is test image file number {i}\n" * 10)
+        
+        print(f"Created {len(os.listdir(data_dir))} files in {data_dir}")
+        
+        # Add the directory to DVC
+        print("Adding directory to DVC...")
+        main(['add', data_dir])
+        
+        # Run status once to make sure everything is cached
+        print("\n=== First dvc status (establishing baseline) ===")
+        import sys
+        from io import StringIO
+        
+        # Redirect stdout to capture the message
+        old_stdout = sys.stdout
+        sys.stdout = captured_output = StringIO()
+        
+        try:
+            main(['status'])
+        except SystemExit:
+            pass
+        finally:
+            sys.stdout = old_stdout
+            
+        output = captured_output.getvalue()
+        print("First status output:", output)
+        first_computed = "Computing md5 for a large directory" in output
+        print(f"First status triggered MD5 computation: {first_computed}")
+        
+        # Now let's simulate what might happen on a reboot or system change
+        # Let's touch one file to change directory mtime
+        print("\n=== Simulating file change (like reboot timestamp changes) ===")
+        test_file = os.path.join(data_dir, "image_050.txt")
+        current_time = time.time()
+        os.utime(test_file, (current_time, current_time))  # Update access and modify time
+        print(f"Touched file: {test_file}")
+        
+        # Also let's wait a bit and touch the directory itself
+        time.sleep(1)
+        os.utime(data_dir, (current_time + 1, current_time + 1))
+        print(f"Touched directory: {data_dir}")
+        
+        # Run status again to see if it recomputes due to timestamp changes
+        print("\n=== Second dvc status (after simulated changes) ===")
+        sys.stdout = captured_output = StringIO()
+        
+        try:
+            main(['status'])
+        except SystemExit:
+            pass
+        finally:
+            sys.stdout = old_stdout
+            
+        output = captured_output.getvalue()
+        print("Second status output:", output)
+        second_computed = "Computing md5 for a large directory" in output
+        print(f"Second status triggered MD5 computation: {second_computed}")
+        
+        if second_computed:
+            print("✓ REPRODUCED THE ISSUE: MD5 recomputation happened after 'reboot-like' changes")
+        else:
+            print("✗ Issue not reproduced with this approach")
+            
+        # Let's also try touching a deeply nested file
+        print("\n=== Testing with deeper nested changes ===")
+        deep_file = os.path.join(data_dir, "image_100.txt")
+        os.utime(deep_file, (current_time + 2, current_time + 2))
+        print(f"Touched deep file: {deep_file}")
+        
+        # Run status again
+        print("\n=== Third dvc status (after deep changes) ===")
+        sys.stdout = captured_output = StringIO()
+        
+        try:
+            main(['status'])
+        except SystemExit:
+            pass
+        finally:
+            sys.stdout = old_stdout
+            
+        output = captured_output.getvalue()
+        print("Third status output:", output)
+        third_computed = "Computing md5 for a large directory" in output
+        print(f"Third status triggered MD5 computation: {third_computed}")
+        
+        if third_computed:
+            print("✓ CONFIRMED: Deep file changes trigger MD5 recomputation")
+            
+        # Let's also examine what get_mtime_and_size returns
+        print("\n=== Examining directory metadata ===")
+        from dvc.utils.fs import get_mtime_and_size, get_inode
+        
+        orig_mtime, orig_size = get_mtime_and_size(data_dir)
+        print(f"Original directory mtime: {orig_mtime}, size: {orig_size}")
+        print(f"Original directory inode: {get_inode(data_dir)}")
+        
+        # Touch another file
+        another_file = os.path.join(data_dir, "image_120.txt") 
+        os.utime(another_file, (current_time + 3, current_time + 3))
+        
+        new_mtime, new_size = get_mtime_and_size(data_dir)
+        print(f"After touch - mtime: {new_mtime}, size: {new_size}")
+        print(f"Mtime changed: {orig_mtime != new_mtime}")
+        print(f"Size changed: {orig_size != new_size}")
+        
+        if orig_mtime != new_mtime:
+            print("✓ CONFIRMED: Directory mtime changes when files are touched")
+            print("This explains why MD5 gets recomputed - the metadata check fails")
+        
+    finally:
+        # Clean up
+        os.chdir("/")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    test_directory_md5_timestamp_issue()

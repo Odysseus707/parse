@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+from unittest.mock import patch, MagicMock
+import io
+
+def test_deploy_with_explode_and_parameters():
+    """Test that deploy handles explode_archive with parameters correctly"""
+    
+    print("Testing deploy with explode_archive=True and parameters...")
+    
+    # Mock the accessor methods
+    with patch('artifactory.ArtifactoryIoPath._accessor') as mock_accessor:
+        # Mock the deploy method to avoid actual HTTP calls
+        mock_accessor.rest_put_stream.return_value = ('{"status": "success"}', 201)
+        mock_accessor.set_properties.return_value = None
+        
+        # Create a path object
+        path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        
+        # Create a mock file object
+        fobj = io.BytesIO(b"test content")
+        
+        # Test the case that was failing: explode_archive=True with parameters
+        parameters = {"deb.architecture": "amd64"}
+        explode_archive = True
+        
+        try:
+            # This should now work with our fix
+            path.deploy(
+                fobj,
+                parameters=parameters,
+                explode_archive=explode_archive
+            )
+            
+            print("✓ Deploy succeeded!")
+            
+            # Verify the calls made:
+            # 1. First call should be rest_put_stream without parameters in URL
+            first_call = mock_accessor.rest_put_stream.call_args_list[0]
+            url_called = first_call[0][0]
+            print(f"  First call URL: {url_called}")
+            
+            # Should NOT have parameters in the URL
+            if ";deb.architecture=amd64" in url_called:
+                print("  ✗ ERROR: Parameters still in URL!")
+                return False
+            else:
+                print("  ✓ Parameters correctly omitted from URL")
+            
+            # Should have explode archive header
+            headers = first_call[1]['headers']
+            if headers.get("X-Explode-Archive") == "true":
+                print("  ✓ Explode archive header present")
+            else:
+                print("  ✗ ERROR: Explode archive header missing!")
+                return False
+            
+            # 2. Second call should be set_properties
+            mock_accessor.set_properties.assert_called_once_with(
+                path, parameters, recursive=False
+            )
+            print("  ✓ Properties set correctly")
+            
+            return True
+            
+        except Exception as e:
+            print(f"✗ Deploy failed with error: {e}")
+            return False
+
+def test_deploy_without_explode_and_with_parameters():
+    """Test that normal deploy with parameters still works"""
+    
+    print("\nTesting deploy with parameters but no explode_archive...")
+    
+    with patch('artifactory.ArtifactoryIoPath._accessor') as mock_accessor:
+        mock_accessor.rest_put_stream.return_value = ('{"status": "success"}', 201)
+        
+        path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        fobj = io.BytesIO(b"test content")
+        
+        parameters = {"deb.architecture": "amd64"}
+        explode_archive = False
+        
+        try:
+            path.deploy(
+                fobj,
+                parameters=parameters,
+                explode_archive=explode_archive
+            )
+            
+            print("✓ Deploy succeeded!")
+            
+            # Should have parameters in URL for normal case
+            call_args = mock_accessor.rest_put_stream.call_args
+            url_called = call_args[0][0]
+            print(f"  Called URL: {url_called}")
+            
+            if ";deb.architecture=amd64" in url_called:
+                print("  ✓ Parameters correctly included in URL")
+                return True
+            else:
+                print("  ✗ ERROR: Parameters missing from URL!")
+                return False
+                
+        except Exception as e:
+            print(f"✗ Deploy failed with error: {e}")
+            return False
+
+def test_deploy_without_parameters():
+    """Test that deploy without parameters works normally"""
+    
+    print("\nTesting deploy without parameters...")
+    
+    with patch('artifactory.ArtifactoryIoPath._accessor') as mock_accessor:
+        mock_accessor.rest_put_stream.return_value = ('{"status": "success"}', 201)
+        
+        path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        fobj = io.BytesIO(b"test content")
+        
+        try:
+            path.deploy(fobj)
+            
+            print("✓ Deploy succeeded!")
+            
+            # Should have simple URL
+            call_args = mock_accessor.rest_put_stream.call_args
+            url_called = call_args[0][0]
+            print(f"  Called URL: {url_called}")
+            
+            if ";=" not in url_called:  # No parameters
+                print("  ✓ No parameters in URL")
+                return True
+            else:
+                print("  ✗ ERROR: Unexpected parameters in URL!")
+                return False
+                
+        except Exception as e:
+            print(f"✗ Deploy failed with error: {e}")
+            return False
+
+if __name__ == "__main__":
+    success = True
+    
+    success &= test_deploy_with_explode_and_parameters()
+    success &= test_deploy_without_explode_and_with_parameters()
+    success &= test_deploy_without_parameters()
+    
+    if success:
+        print("\n🎉 All tests passed!")
+    else:
+        print("\n❌ Some tests failed!")
+        sys.exit(1)

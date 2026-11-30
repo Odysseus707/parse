@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for 3D vs 4D template alignment issue.
+"""
+
+import numpy as np
+import nibabel as nib
+from nilearn.image import concat_imgs, index_img
+from nilearn.maskers import NiftiMasker
+from fmralign.template_alignment import TemplateAlignment
+
+def test_fix():
+    """Test that the fix resolves the 3D/4D inconsistency."""
+    
+    print("=== Testing the fix ===")
+    
+    # Create test data: 5 different 3D images (contrasts)
+    imgs_3d = []
+    for i in range(5):
+        data = np.random.rand(6, 6, 8).astype(np.float32) * (i + 1)  # 3rd dim = 8
+        img = nib.Nifti1Image(data, np.eye(4))
+        imgs_3d.append(img)
+    
+    # Create 4D version
+    img_4d = concat_imgs(imgs_3d)
+    
+    # Create mask
+    mask_data = np.ones((6, 6, 8))
+    mask_img = nib.Nifti1Image(mask_data, np.eye(4))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Fit template with 4D images
+    print("Fitting template...")
+    algo = TemplateAlignment(alignment_method="identity", mask=masker)
+    algo.fit([img_4d, img_4d])
+    print(f"Template created with shape: {algo.template.shape}")
+    
+    # Test 1: Transform with proper 4D image input (should still work)
+    print("\n--- Test 1: Proper 4D image input ---")
+    try:
+        # Extract 3 time points for training
+        train_4d = index_img(img_4d, [0, 1, 2])  # 4D image with 3 time points
+        train_index = [0, 1, 2]  # Match the time points
+        test_index = [3, 4]
+        
+        print(f"Train image shape: {train_4d.shape}")  # Should be (6, 6, 8, 3)
+        print(f"Train index length: {len(train_index)}")
+        
+        predicted = algo.transform([train_4d], train_index=train_index, test_index=test_index)
+        print("✓ 4D input test passed")
+    except Exception as e:
+        print(f"✗ 4D input test failed: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    # Test 2: Transform with single 3D image (the previously problematic case)
+    print("\n--- Test 2: Single 3D image input (previously problematic) ---")
+    try:
+        # Use a single 3D image - the third spatial dimension is 8
+        single_3d = imgs_3d[0]  # Shape (6, 6, 8)
+        # With our fix, this check should be skipped since it's 3D
+        # So any train_index length should work (as long as indices are valid)
+        train_index = [0, 1, 2]  # Length 3, != 8 (the 3rd spatial dim)
+        test_index = [3, 4]
+        
+        print(f"Single 3D image shape: {single_3d.shape}")
+        print(f"Third spatial dimension: {single_3d.shape[-1]}")
+        print(f"Train index length: {len(train_index)}")
+        print("With the fix, 3D images skip the shape check, so this should work...")
+        
+        predicted = algo.transform([single_3d], train_index=train_index, test_index=test_index)
+        print("✓ Single 3D input test passed - bug is fixed!")
+    except Exception as e:
+        print(f"✗ Single 3D input test failed: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    # Test 3: Edge case - make sure 4D validation still works when it should fail
+    print("\n--- Test 3: 4D validation still works correctly ---")
+    try:
+        # 4D image with 3 time points, but train_index has 5 elements (mismatch)
+        train_4d = index_img(img_4d, [0, 1, 2])  # 4D image with 3 time points
+        train_index = [0, 1, 2, 3, 4]  # Length 5 - should cause validation error
+        test_index = [3, 4]
+        
+        print(f"Train image shape: {train_4d.shape}")  # (6, 6, 8, 3)
+        print(f"Train index length: {len(train_index)}")  # 5 - mismatch!
+        
+        predicted = algo.transform([train_4d], train_index=train_index, test_index=test_index)
+        print("✗ 4D validation failed - should have raised an error!")
+    except ValueError as e:
+        if "same length" in str(e):
+            print("✓ 4D validation correctly caught the mismatch")
+        else:
+            print(f"✗ Wrong error type: {e}")
+    except Exception as e:
+        print(f"✗ Unexpected error: {e}")
+    
+    print("\n=== Fix verification complete ===")
+
+if __name__ == "__main__":
+    test_fix()

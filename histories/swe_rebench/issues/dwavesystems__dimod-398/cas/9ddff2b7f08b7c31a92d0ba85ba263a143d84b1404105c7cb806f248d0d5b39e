@@ -1,0 +1,130 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the specific integer-label ordering issue from the GitHub issue.
+The issue is: when using index labels [0,n), the samples should be column-ordered by index.
+"""
+
+import numpy as np
+import dimod
+
+def demonstrate_current_behavior():
+    """Show the current behavior that the issue wants to improve."""
+    
+    print("=== Demonstrating Current Behavior ===")
+    
+    # The issue mentions that when using "index labels", we want column ordering
+    # Let's create a situation where we have integer labels [0,1,2,3] but they might
+    # not be in column order in the sample array
+    
+    # Create samples manually to simulate the potential problem
+    # Let's say we get samples where variables appear in order [2, 0, 3, 1]
+    # but we want them stored internally as columns [0, 1, 2, 3]
+    
+    samples_dict_list = [
+        {2: 1, 0: 0, 3: 1, 1: 0},
+        {2: 0, 0: 1, 3: 0, 1: 1},
+        {2: 1, 0: 1, 3: 1, 1: 0}
+    ]
+    
+    sampleset = dimod.SampleSet.from_samples(samples_dict_list, dimod.BINARY, energy=[1, 2, 3])
+    
+    print("Created samples with variables in order [2, 0, 3, 1] from first sample")
+    print("Variables in sampleset:", list(sampleset.variables))
+    print("Sample array shape:", sampleset.record.sample.shape)
+    print("Sample array:")
+    print(sampleset.record.sample)
+    
+    print("\nColumn mapping:")
+    for i, var in enumerate(sampleset.variables):
+        print(f"  Column {i} corresponds to variable {var}")
+        
+    # The "problem" is that to access variable 0, you need to know it's in column 1
+    # The desired behavior would be that variable 0 is in column 0, etc.
+    print(f"\nTo access variable 0: sampleset.record.sample[:, {sampleset.variables.index[0]}]")
+    print(f"To access variable 1: sampleset.record.sample[:, {sampleset.variables.index[1]}]")
+    print(f"To access variable 2: sampleset.record.sample[:, {sampleset.variables.index[2]}]")
+    print(f"To access variable 3: sampleset.record.sample[:, {sampleset.variables.index[3]}]")
+    
+    # What would be better:
+    print("\nDesired behavior: direct indexing by variable value")
+    print("sampleset.record.sample[:, 0] should give values for variable 0")
+    print("sampleset.record.sample[:, 1] should give values for variable 1")
+    print("etc.")
+
+def test_with_label_to_idx_usage():
+    """Show the label_to_idx usage pattern mentioned in the issue."""
+    
+    print("\n\n=== Demonstrating label_to_idx Pattern ===")
+    
+    # This simulates the pattern mentioned in the issue:
+    # "This would save needing to do things like response.record.sample[label_to_idx[0]]"
+    
+    samples_dict_list = [
+        {2: 1, 0: 0, 3: 1, 1: 0},
+        {2: 0, 0: 1, 3: 0, 1: 1}, 
+        {2: 1, 0: 1, 3: 1, 1: 0}
+    ]
+    
+    sampleset = dimod.SampleSet.from_samples(samples_dict_list, dimod.BINARY, energy=[1, 2, 3])
+    
+    # Current approach (what the issue wants to avoid):
+    print("Current approach requiring label_to_idx lookup:")
+    label_to_idx = sampleset.variables.index  # This is equivalent to response.label_to_idx
+    var_0_column = label_to_idx[0]
+    print(f"label_to_idx[0] = {var_0_column}")  
+    print(f"sampleset.record.sample[:, {var_0_column}] gives variable 0's values")
+    
+    # Show that this works but requires the lookup
+    var_0_values = sampleset.record.sample[:, var_0_column]
+    print(f"Variable 0 values: {var_0_values}")
+    
+    # The desired improvement would allow:
+    print(f"\nDesired: sampleset.record.sample[:, 0] directly gives variable 0's values")
+    
+    # Check if variables happen to be in the right order already
+    if list(sampleset.variables) == [0, 1, 2, 3]:
+        print("✓ Variables already in correct order") 
+    else:
+        print("✗ Variables NOT in correct order")
+        print(f"  Got: {list(sampleset.variables)}")
+        print(f"  Want: [0, 1, 2, 3]")
+
+def test_exact_case_where_sorting_would_help():
+    """Test a case where automatic sorting would be beneficial."""
+    
+    print("\n\n=== Testing Case Where Sorting Would Help ===")
+    
+    # Create a BQM where variables are NOT initially [0,1,2,3] but get mapped
+    # The bqm_index_labels decorator should map them, and ideally sort the result
+    
+    bqm = dimod.BinaryQuadraticModel({'d': -1, 'a': 1, 'c': 0.5, 'b': -0.5},
+                                     {('a', 'b'): -1, ('b', 'c'): 1, ('c', 'd'): -0.5},
+                                     0.0,
+                                     dimod.BINARY)
+                                     
+    print("Original BQM variables:", list(bqm.variables)) # Should be ['d', 'a', 'c', 'b']
+    
+    response = dimod.ExactSolver().sample(bqm)
+    
+    print("Response variables:", list(response.variables))
+    
+    # These should be [0, 1, 2, 3] after the bqm_index_labels mapping
+    expected = [0, 1, 2, 3]
+    actual = list(response.variables)
+    
+    if actual == expected:
+        print("✓ Variables correctly mapped to [0, 1, 2, 3]")
+        # Now check if the column order is also [0, 1, 2, 3]
+        print("This means direct indexing works:")
+        print("  response.record.sample[:, 0] gives variable 0")
+        print("  response.record.sample[:, 1] gives variable 1")
+        print("  etc.")
+    else:
+        print("✗ Variables not mapped as expected")
+        print(f"  Got: {actual}")
+        print(f"  Expected: {expected}")
+
+if __name__ == "__main__":
+    demonstrate_current_behavior()
+    test_with_label_to_idx_usage() 
+    test_exact_case_where_sorting_would_help()

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+Simple test script to demonstrate the ParserError HTTP status code issue.
+"""
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.exceptions import BadRequest
+from optimade.server.exception_handlers import general_exception_handler, OPTIMADE_EXCEPTIONS
+
+app = FastAPI()
+
+# Add the same exception handlers as the real server
+for exception, handler in OPTIMADE_EXCEPTIONS:
+    app.add_exception_handler(exception, handler)
+
+@app.get("/structures")
+def structures_endpoint(filter: str = None):
+    """Endpoint that parses filters like the real OPTIMADE server"""
+    if filter:
+        parser = LarkParser(version=(1, 0, 0))
+        # This is where ParserError gets raised
+        tree = parser.parse(filter)
+        return {"status": "success", "message": "Filter parsed successfully"}
+    return {"status": "success", "message": "No filter provided"}
+
+client = TestClient(app)
+
+def test_parser_error_returns_500():
+    """Demonstrate that ParserError currently returns 500"""
+    print("Testing ParserError HTTP status code...")
+    
+    # Send a malformed filter that will trigger ParserError
+    response = client.get("/structures", params={"filter": "bad syntax here"})
+    
+    print(f"Status Code: {response.status_code}")
+    print(f"Response Body: {response.json()}")
+    
+    if response.status_code == 500:
+        print("✗ CONFIRMED BUG: ParserError returns 500 (should be 400)")
+        return True
+    elif response.status_code == 400:
+        print("✓ FIXED: ParserError now returns 400 as expected")
+        return False
+    else:
+        print(f"? UNEXPECTED: ParserError returns {response.status_code}")
+        return False
+
+def test_bad_request_returns_400():
+    """Show that explicit BadRequest returns 400 for comparison"""
+    print("\nTesting explicit BadRequest for comparison...")
+    
+    @app.get("/bad-request-test")
+    def bad_request_test():
+        raise BadRequest(detail="This is a test bad request")
+    
+    response = client.get("/bad-request-test")
+    print(f"Status Code: {response.status_code}")
+    print(f"Response Body: {response.json()}")
+    
+    if response.status_code == 400:
+        print("✓ CONFIRMED: BadRequest correctly returns 400")
+    else:
+        print(f"? UNEXPECTED: BadRequest returns {response.status_code}")
+
+if __name__ == "__main__":
+    bug_exists = test_parser_error_returns_500()
+    test_bad_request_returns_400()
+    
+    if bug_exists:
+        print("\n" + "="*60)
+        print("ISSUE CONFIRMED:")
+        print("ParserError currently returns HTTP 500 instead of 400")
+        print("This needs to be fixed by making ParserError return 400")
+        print("="*60)
+    else:
+        print("\n" + "="*60)
+        print("ISSUE RESOLVED:")
+        print("ParserError now correctly returns HTTP 400")
+        print("="*60)

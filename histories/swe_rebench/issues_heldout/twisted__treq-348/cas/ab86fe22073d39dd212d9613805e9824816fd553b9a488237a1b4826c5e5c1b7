@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the transport closure fix.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+
+# Import the treq content module
+from treq.content import _BodyCollector
+
+
+def test_no_transport_attribute():
+    """Test that the fix works even when transport attribute doesn't exist."""
+    
+    print("Testing BodyCollector without transport attribute...")
+    
+    # Create a finished deferred
+    finished = Deferred()
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector failed!")
+        
+    # Create the BodyCollector WITHOUT attaching transport
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Verify transport attribute doesn't exist
+    assert not hasattr(collector, 'transport')
+    print("Confirmed: No transport attribute")
+    
+    # Simulate receiving data - this should not crash
+    try:
+        collector.dataReceived(b'some data')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        print("SUCCESS: No crash when transport attribute missing")
+        return True
+
+
+def test_none_transport():
+    """Test that the fix works when transport is None."""
+    
+    print("\nTesting BodyCollector with None transport...")
+    
+    # Create a finished deferred
+    finished = Deferred()
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector failed!")
+        
+    # Create the BodyCollector and set transport to None
+    collector = _BodyCollector(finished, failing_collector)
+    collector.transport = None
+    
+    # Simulate receiving data - this should not crash
+    try:
+        collector.dataReceived(b'some data')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        print("SUCCESS: No crash when transport is None")
+        return True
+
+
+def test_different_exception_types():
+    """Test that the fix works with different exception types."""
+    
+    print("\nTesting different exception types...")
+    
+    exception_types = [
+        (ValueError, "Value error"),
+        (TypeError, "Type error"), 
+        (RuntimeError, "Runtime error"),
+        (Exception, "Generic exception")
+    ]
+    
+    for exc_type, exc_msg in exception_types:
+        # Create a finished deferred
+        finished = Deferred()
+        
+        # Create a collector that throws this exception type
+        def make_failing_collector(exc_type, exc_msg):
+            def failing_collector(data):
+                raise exc_type(exc_msg)
+            return failing_collector
+            
+        failing_collector = make_failing_collector(exc_type, exc_msg)
+        
+        # Create the BodyCollector
+        collector = _BodyCollector(finished, failing_collector)
+        
+        # Attach mock transport
+        mock_transport = mock.Mock()
+        collector.transport = mock_transport
+        
+        # Simulate receiving data
+        try:
+            collector.dataReceived(b'some data')
+            print(f"ERROR: Expected {exc_type.__name__} was not raised!")
+            return False
+        except Exception as e:
+            if isinstance(e, exc_type) and exc_msg in str(e):
+                # Check if transport was closed
+                if mock_transport.loseConnection.called:
+                    print(f"SUCCESS: {exc_type.__name__} closes transport")
+                else:
+                    print(f"FAILURE: {exc_type.__name__} does not close transport")
+                    return False
+            else:
+                print(f"FAILURE: Wrong exception type or message: {e}")
+                return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for transport closure fix\n")
+    
+    test1 = test_no_transport_attribute()
+    test2 = test_none_transport() 
+    test3 = test_different_exception_types()
+    
+    print(f"\nEdge case results:")
+    print(f"No transport attribute: {'PASS' if test1 else 'FAIL'}")
+    print(f"None transport: {'PASS' if test2 else 'FAIL'}")
+    print(f"Different exceptions: {'PASS' if test3 else 'FAIL'}")
+    
+    if all([test1, test2, test3]):
+        print("\nAll edge case tests PASSED!")
+        sys.exit(0)
+    else:
+        print("\nSome edge case tests FAILED!")
+        sys.exit(1)

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""
+Test to verify that non-build commands are not affected by the pyproject.toml modification.
+"""
+
+import os
+import tempfile
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def create_test_project():
+    """Create a test project."""
+    
+    # Create temporary directory for our test
+    test_dir = Path(tempfile.mkdtemp(prefix="mono_repo_other_commands_"))
+    print(f"Creating test project in: {test_dir}")
+    
+    # Create lib-a (dependency)
+    lib_a_dir = test_dir / "lib-a"
+    lib_a_dir.mkdir()
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "1.0.0"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+    lib_a_pkg = lib_a_dir / "lib_a"
+    lib_a_pkg.mkdir()
+    (lib_a_pkg / "__init__.py").write_text('__version__ = "1.0.0"\n')
+    
+    # Create main project
+    main_dir = test_dir / "main-project"
+    main_dir.mkdir()
+    
+    # main project pyproject.toml 
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-project"
+version = "1.0.0"
+description = "Main project"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = { path = "../lib-a", develop = true }
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "check"]  # Enable for both build and check
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+    
+    # main package
+    main_pkg = main_dir / "main_project"
+    main_pkg.mkdir()
+    (main_pkg / "__init__.py").write_text('__version__ = "1.0.0"\n')
+    
+    return test_dir, main_dir, lib_a_dir
+
+
+def test_check_command(main_dir):
+    """Test running poetry check command."""
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(main_dir)
+        
+        # Run poetry check - this should NOT modify pyproject.toml
+        print("Running poetry check...")
+        result = subprocess.run([
+            sys.executable, "-m", "poetry", "check"
+        ], capture_output=True, text=True)
+        
+        print("Check Return code:", result.returncode)
+        if result.stdout:
+            print("Check STDOUT:", result.stdout)
+        if result.stderr:
+            print("Check STDERR:", result.stderr)
+        
+        # Check that pyproject.toml is unchanged
+        pyproject_content = (main_dir / "pyproject.toml").read_text()
+        if 'path = "../lib-a"' not in pyproject_content:
+            print("ERROR: pyproject.toml was incorrectly modified by check command!")
+            return False
+            
+        print("pyproject.toml correctly unchanged by check command")
+        return result.returncode == 0
+    finally:
+        os.chdir(old_cwd)
+
+
+def main():
+    """Main function to test other commands."""
+    print("=== Testing that non-build commands are unaffected ===")
+    
+    # Create test project
+    test_dir, main_dir, lib_a_dir = create_test_project()
+    
+    try:
+        # Test the check command
+        success = test_check_command(main_dir)
+        if not success:
+            print("Check command test failed!")
+            return 1
+        
+        print("\n✅ Non-build commands correctly unaffected!")
+        return 0
+            
+    finally:
+        # Cleanup
+        print(f"\nCleaning up {test_dir}")
+        shutil.rmtree(test_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+
+def debug_w_construction():
+    """Debug how W matrix is constructed"""
+    print("Debugging W matrix construction...")
+    
+    frequencies = np.array([382, 1822], dtype=float)  # 2 frequencies
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # 2 locations
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0, 40.0])
+
+    model_mapping = maps.IdentityMap(nP=3)
+    model = np.array([0.1, 1.0, 0.1])
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        sigmaMap=model_mapping,
+    )
+    
+    simulation.model = model
+    
+    # Manually trace through _compute_hankel_coefficients to see W construction
+    survey = simulation.survey
+    C0s = []
+    C1s = []
+    lambs = []
+    Is = []
+    n_w_past = 0
+    i_count = 0
+    
+    print(f"Survey has {len(survey.source_list)} sources")
+    
+    for i_src, src in enumerate(survey.source_list):
+        print(f"\nSource {i_src}: frequency = {src.frequency}")
+        class_name = type(src).__name__
+        is_circular_loop = class_name == "CircularLoop"
+        is_mag_dipole = class_name == "MagDipole"
+        is_wire_loop = class_name == "LineCurrent"
+        
+        print(f"  Source type: {class_name}")
+        
+        if simulation.hMap is not None:
+            h = 0
+        else:
+            h = src.location[2] - simulation.topo[-1]
+            
+        if is_circular_loop or is_mag_dipole:
+            src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+            
+        print(f"  Source has {len(src.receiver_list)} receivers")
+        
+        for i_rx, rx in enumerate(src.receiver_list):
+            print(f"  Receiver {i_rx}: locations shape = {rx.locations.shape}")
+            print(f"  Receiver nD = {rx.nD}")
+            
+            # Compute receiver height
+            if rx.use_source_receiver_offset:
+                dxyz = rx.locations
+            else:
+                dxyz = rx.locations - src.location
+                
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"  Offsets shape: {offsets.shape}, values: {offsets}")
+            
+            # Simplified coefficient computation for debugging
+            dummy_base = np.ones(101)  # Filter base size
+            lambd = dummy_base / offsets[:, None]
+            print(f"  Lambda shape: {lambd.shape}")
+            
+            # Dummy C0, C1 for shape analysis
+            C0 = np.zeros_like(lambd)
+            C1 = np.zeros_like(lambd)
+            
+            C0s.append(np.exp(-lambd * (0)[:, None]) * C0 / offsets[:, None])
+            C1s.append(np.exp(-lambd * (0)[:, None]) * C1 / offsets[:, None])
+            lambs.append(lambd)
+            
+            n_w = 1  # Simplification
+            n_w_past += n_w
+            Is.append(np.ones(n_w, dtype=int) * i_count)
+            print(f"  Appending Is with {np.ones(n_w, dtype=int) * i_count}")
+            i_count += 1
+            
+    print(f"\nAfter processing:")
+    print(f"C0s length: {len(C0s)}, shapes: {[c.shape for c in C0s]}")
+    print(f"C1s length: {len(C1s)}, shapes: {[c.shape for c in C1s]}")  
+    print(f"lambs length: {len(lambs)}, shapes: {[l.shape for l in lambs]}")
+    print(f"Is: {Is}")
+    
+    # Store these on the simulation for faster future executions
+    _lambs = np.vstack(lambs)
+    print(f"_lambs shape: {_lambs.shape}")
+    
+    _unique_lambs, inv_lambs = np.unique(_lambs, return_inverse=True)
+    _inv_lambs = inv_lambs.reshape(_lambs.shape)
+    print(f"_unique_lambs shape: {_unique_lambs.shape}")
+    print(f"_inv_lambs shape: {_inv_lambs.shape}")
+    
+    _C0s = np.vstack(C0s)
+    _C1s = np.vstack(C1s)
+    print(f"_C0s shape: {_C0s.shape}")
+    print(f"_C1s shape: {_C1s.shape}")
+    
+    Is_flat = np.hstack(Is)
+    print(f"Is_flat: {Is_flat}")
+    n_row = Is_flat.size
+    n_col = Is_flat.max() + 1 if Is_flat.size > 0 else 0
+    print(f"n_row: {n_row}, n_col: {n_col}")
+    
+    Js = np.arange(n_row)
+    data = np.ones(n_row, dtype=int)
+    print(f"Js: {Js}")
+    print(f"data: {data}")
+    
+    # This is the problematic construction
+    import scipy.sparse as sp
+    _W = sp.coo_matrix((data, (Is_flat, Js)), shape=(n_col, n_row))
+    _W = _W.tocsr()
+    print(f"_W shape: {_W.shape}")
+
+if __name__ == "__main__":
+    debug_w_construction()

@@ -1,0 +1,122 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test that specifically reproduces and verifies the fix for the exact issue 
+described in the GitHub issue.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_exact_stack_trace_scenario():
+    """
+    Test the exact scenario from the stack trace:
+    _accept_call -> _handle_call -> session.connect() -> self.send('connect')
+    where send() fails because socket is closed.
+    """
+    
+    # Create a mock socket that simulates a closed socket
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = OSError("Socket is closed")  # This matches the stack trace
+    
+    # Create OutboundSession exactly as would happen in real usage
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    session.sock_file = mock.MagicMock()
+    session.connected = True
+    session._outbound_connected = False  # Not yet connected via connect()
+    
+    print("=== Testing Exact Stack Trace Scenario ===")
+    print(f"Initial state:")
+    print(f"  _commands_sent length: {len(session._commands_sent)}")
+    print(f"  _outbound_connected: {session._outbound_connected}")
+    print(f"  connected: {session.connected}")
+    
+    # This is the exact call chain from the stack trace:
+    # _accept_call -> _handle_call -> session.connect()
+    try:
+        session.connect()  # This calls self.send('connect')
+        print("ERROR: connect() should have failed!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("✓ Got expected OutboundSessionHasGoneAway exception")
+    except Exception as e:
+        print(f"✗ Unexpected exception: {type(e).__name__}: {e}")
+        return False
+    
+    print(f"State after failure:")
+    print(f"  _commands_sent length: {len(session._commands_sent)}")
+    print(f"  _outbound_connected: {session._outbound_connected}")
+    
+    # Verify the fix: no resource leak
+    if len(session._commands_sent) == 0:
+        print("✓ SUCCESS: No resource leak - async response properly cleaned up")
+        return True
+    else:
+        print(f"✗ FAILURE: Resource leak detected - {len(session._commands_sent)} async responses still pending")
+        return False
+
+
+def test_file_descriptor_cleanup_simulation():
+    """
+    Test that simulates the CLOSE_WAIT issue by checking socket cleanup.
+    """
+    
+    # Create a real socket and immediately close it to simulate the condition
+    real_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    real_sock_fd = real_sock.fileno()
+    real_sock.close()
+    
+    # Create session with closed socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, real_sock)
+    session.sock_file = mock.MagicMock()
+    session.connected = True
+    session._outbound_connected = False
+    
+    print("\n=== Testing File Descriptor Cleanup Simulation ===")
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    # Try to connect with closed socket
+    try:
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except (esl.OutboundSessionHasGoneAway, OSError):
+        print("✓ Got expected exception (OSError or OutboundSessionHasGoneAway)")
+    except Exception as e:
+        print(f"✗ Unexpected exception: {type(e).__name__}: {e}")
+        return False
+    
+    print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+    
+    # Verify cleanup
+    if len(session._commands_sent) == 0:
+        print("✓ SUCCESS: Async response cleaned up, preventing CLOSE_WAIT leak")
+        return True
+    else:
+        print(f"✗ FAILURE: {len(session._commands_sent)} async responses leaked")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing fix for ESLProtocol.connect socket cleanup issue")
+    print("=" * 60)
+    
+    test1_result = test_exact_stack_trace_scenario()
+    test2_result = test_file_descriptor_cleanup_simulation()
+    
+    print("\n" + "=" * 60)
+    print("FINAL RESULTS:")
+    print(f"  Stack trace scenario test: {'PASS' if test1_result else 'FAIL'}")
+    print(f"  File descriptor cleanup test: {'PASS' if test2_result else 'FAIL'}")
+    
+    if test1_result and test2_result:
+        print("\n✓ ALL TESTS PASSED - Issue is FIXED!")
+        exit(0)
+    else:
+        print("\n✗ SOME TESTS FAILED - Issue still exists!")
+        exit(1)

@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+
+"""
+Trace the save process to understand when corruption occurs.
+"""
+
+from PIL import Image
+from itertools import cycle
+import numpy as np
+
+# Monkey patch the _save function to add tracing
+import PIL.PngImagePlugin as png_plugin
+
+original_save = png_plugin._save
+
+def traced_save(im, fp, filename, chunk=png_plugin.putchunk, save_all=False):
+    print("=== ENTERING PNG _save FUNCTION ===")
+    print(f"Image mode: {im.mode}")
+    if im.mode == "P":
+        print(f"Before getpalette call - im.getpalette()[:12]: {im.getpalette()[:12]}")
+        print(f"Before getpalette call - im.im.getpalette('RGB')[:12]: {list(im.im.getpalette('RGB'))[:12]}")
+    
+    result = original_save(im, fp, filename, chunk, save_all)
+    
+    print("=== EXITING PNG _save FUNCTION ===")
+    if im.mode == "P":
+        print(f"After _save - im.getpalette()[:12]: {im.getpalette()[:12]}")
+        print(f"After _save - im.im.getpalette('RGB')[:12]: {list(im.im.getpalette('RGB'))[:12]}")
+    
+    return result
+
+png_plugin._save = traced_save
+
+def trace_issue():
+    """Trace when the corruption occurs."""
+    
+    print("=== SETUP ===")
+    palette = [0, 0, 0, 209, 254, 76, 217, 3, 3, 10, 66, 192]
+    color_iter = cycle(palette)
+    expanded_palette_format = []
+    while True:
+        expanded_palette_format.append(next(color_iter))
+        if len(expanded_palette_format) == 768:
+            break
+
+    palette_image = Image.new('P', (16, 16))
+    palette_image.putpalette(expanded_palette_format)
+    
+    im_to_palette = np.array([[[0, 0, 0],[209, 254, 76]]], np.uint8)
+    rgb_image = Image.fromarray(im_to_palette)
+    quantized_im = rgb_image.quantize(palette=palette_image, dither=0)
+    
+    print(f"After quantization - getpalette()[:12]: {quantized_im.getpalette()[:12]}")
+    print(f"After quantization - im.getpalette('RGB')[:12]: {list(quantized_im.im.getpalette('RGB'))[:12]}")
+    
+    print("\n=== SAVING PNG ===")
+    quantized_im.save("trace_test.png")
+    
+    print(f"\nAfter save - getpalette()[:12]: {quantized_im.getpalette()[:12]}")
+    print(f"After save - im.getpalette('RGB')[:12]: {list(quantized_im.im.getpalette('RGB'))[:12]}")
+    
+    # Load and check
+    saved_im = Image.open("trace_test.png")
+    print(f"\nLoaded saved PNG - getpalette()[:12]: {saved_im.getpalette()[:12]}")
+    print(f"Loaded saved PNG - im.getpalette('RGB')[:12]: {list(saved_im.im.getpalette('RGB'))[:12]}")
+    
+    # Cleanup
+    import os
+    try:
+        os.remove("trace_test.png")
+    except:
+        pass
+
+if __name__ == "__main__":
+    trace_issue()

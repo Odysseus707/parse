@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+
+"""
+Validate that the current implementation correctly fixes the bug.
+"""
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    """Create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def test_current_implementation():
+    """Test that the current implementation handles the bug case correctly."""
+    
+    print("=== Testing Current Implementation Against Known Bug Case ===")
+    
+    # This is the exact scenario that would break with OLD logic:
+    # 1. Required parameter WITH client default (would generate param=default_value)
+    # 2. Required parameter WITHOUT client default (would generate param)
+    # OLD logic would put them in order [1, 2], producing invalid syntax
+    
+    required_with_default = get_parameter("required_with_default", True, "default_value")
+    required_no_default = get_parameter("required_no_default", True, None)
+    
+    # Test various input orders to make sure output is always correct
+    test_cases = [
+        ([required_with_default, required_no_default], "WITH_DEFAULT first"),
+        ([required_no_default, required_with_default], "NO_DEFAULT first"),
+    ]
+    
+    for input_params, description in test_cases:
+        print(f"\nTest case: {description}")
+        print(f"Input order: {[p.serialized_name for p in input_params]}")
+        
+        # Use current ParameterList implementation
+        param_list = ParameterList(input_params)
+        ordered_params = param_list.method
+        output_order = [p.serialized_name for p in ordered_params]
+        
+        print(f"Output order: {output_order}")
+        
+        # Validate that NO DEFAULT parameters come before DEFAULT parameters
+        signatures = [p.sync_method_signature.split(',')[0] for p in ordered_params]
+        func_sig = f"def test_func({', '.join(signatures)}):"
+        print(f"Generated signature: {func_sig}")
+        
+        # Check that it's valid Python syntax
+        try:
+            compile(func_sig + "\n    pass", '<string>', 'exec')
+            print("✓ Valid Python syntax")
+        except SyntaxError as e:
+            print(f"✗ INVALID syntax: {e}")
+            return False
+            
+        # Verify the logic is correct:
+        # required_no_default should come first (no default in signature)
+        # required_with_default should come second (has default in signature)
+        expected_order = ["required_no_default", "required_with_default"]
+        if output_order == expected_order:
+            print("✓ Correct parameter ordering")
+        else:
+            print(f"✗ Incorrect ordering. Expected {expected_order}")
+            return False
+    
+    print("\n=== Testing More Complex Cases ===")
+    
+    # Test with mixed required/optional parameters
+    complex_params = [
+        get_parameter("req_no_default", True, None),      # No default
+        get_parameter("req_with_default", True, "val"),   # Has default  
+        get_parameter("opt_no_explicit", False, None),    # Has default (=None)
+        get_parameter("opt_with_default", False, "opt"),  # Has default
+    ]
+    
+    param_list = ParameterList(complex_params)
+    ordered = param_list.method
+    output_order = [p.serialized_name for p in ordered]
+    print(f"Complex case input: {[p.serialized_name for p in complex_params]}")
+    print(f"Complex case output: {output_order}")
+    
+    # Should be ordered: no defaults first, then defaults
+    # Only req_no_default has no default
+    # All others have defaults
+    expected_complex = ["req_no_default", "req_with_default", "opt_no_explicit", "opt_with_default"]
+    if output_order == expected_complex:
+        print("✓ Complex case ordering correct")
+    else:
+        print(f"✗ Complex case ordering wrong. Expected {expected_complex}")
+        return False
+    
+    signatures = [p.sync_method_signature.split(',')[0] for p in ordered]
+    # Fix string literals for valid Python
+    fixed_signatures = []
+    for sig in signatures:
+        if '=' in sig and '"' not in sig and "'" not in sig:
+            parts = sig.split('=')
+            if len(parts) == 2:
+                param_name, default_val = parts
+                if default_val.strip().replace('_', '').isalnum() and default_val != 'None':
+                    sig = f"{param_name}='{default_val}'"
+        fixed_signatures.append(sig)
+    
+    complex_func_sig = f"def test_func({', '.join(fixed_signatures)}):"
+    print(f"Complex signature: {complex_func_sig}")
+    
+    try:
+        compile(complex_func_sig + "\n    pass", '<string>', 'exec')
+        print("✓ Complex case valid syntax")
+        return True
+    except SyntaxError as e:
+        print(f"✗ Complex case invalid syntax: {e}")
+        return False
+
+if __name__ == "__main__":
+    success = test_current_implementation()
+    if success:
+        print("\n🎉 CURRENT IMPLEMENTATION IS CORRECT!")
+        print("The bug described in the issue has already been fixed.")
+        exit(0)
+    else:
+        print("\n❌ Current implementation still has issues!")
+        exit(1)

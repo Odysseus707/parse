@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where pyproject.toml is not updated during build.
+"""
+
+import os
+import tempfile
+import shutil
+import tarfile
+from pathlib import Path
+
+def create_test_project():
+    """Create a test project with path dependencies to reproduce the issue."""
+    
+    # Create temporary directory structure
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    # Create lib-a (dependency)
+    lib_a_dir = temp_dir / "lib-a"
+    lib_a_dir.mkdir()
+    
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+name = "lib-a"
+version = "1.2.0"
+description = "Test library"
+authors = ["Test Author <test@example.com>"]
+license = "MIT"
+
+[tool.poetry.dependencies]
+python = "^3.9"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.0.0"
+""")
+    
+    # Create lib-a package directory
+    lib_a_pkg = lib_a_dir / "lib_a"
+    lib_a_pkg.mkdir()
+    (lib_a_pkg / "__init__.py").write_text('__version__ = "1.2.0"')
+    
+    # Create main project (media-muncher style)
+    main_dir = temp_dir / "main-project"
+    main_dir.mkdir()
+    
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+packages = [{ include = "media_muncher" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+lib-a = { path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+""")
+    
+    # Create README
+    (main_dir / "README.md").write_text("# Media Muncher\n\nTest project.")
+    
+    # Create main package directory
+    main_pkg = main_dir / "media_muncher"
+    main_pkg.mkdir()
+    (main_pkg / "__init__.py").write_text('__version__ = "1.2.0"')
+    
+    return temp_dir, main_dir, lib_a_dir
+
+def build_and_check_distribution(main_dir):
+    """Build the project and check if pyproject.toml contains path dependencies."""
+    
+    # Change to main project directory
+    original_cwd = os.getcwd()
+    os.chdir(main_dir)
+    
+    try:
+        # Run poetry build
+        print("Running poetry build...")
+        result = os.system("poetry build")
+        if result != 0:
+            print("Build failed!")
+            return False
+            
+        # Find the built sdist
+        dist_dir = main_dir / "dist"
+        if not dist_dir.exists():
+            print("No dist directory found!")
+            return False
+            
+        sdist_files = list(dist_dir.glob("*.tar.gz"))
+        if not sdist_files:
+            print("No sdist file found!")
+            return False
+            
+        sdist_file = sdist_files[0]
+        print(f"Found sdist: {sdist_file}")
+        
+        # Extract and check contents
+        with tarfile.open(sdist_file, "r:gz") as tar:
+            members = tar.getnames()
+            
+            # Check if pyproject.toml is in the distribution
+            pyproject_in_dist = [member for member in members if "pyproject.toml" in member]
+            if not pyproject_in_dist:
+                print("No pyproject.toml found in distribution!")
+                return False
+                
+            print(f"Found pyproject.toml in distribution: {pyproject_in_dist[0]}")
+            
+            # Extract pyproject.toml content
+            pyproject_content = tar.extractfile(pyproject_in_dist[0]).read().decode('utf-8')
+            print("\n=== pyproject.toml content in distribution ===")
+            print(pyproject_content)
+            print("=== End pyproject.toml ===\n")
+            
+            # Check if it still contains path dependencies
+            if 'path = "../lib-a"' in pyproject_content:
+                print("❌ ISSUE CONFIRMED: pyproject.toml still contains path dependencies!")
+                return True  # Issue reproduced
+            else:
+                print("✅ pyproject.toml has been updated (path dependencies removed)")
+                
+            # Also check PKG-INFO
+            pkg_info_files = [member for member in members if "PKG-INFO" in member]
+            if pkg_info_files:
+                pkg_info_content = tar.extractfile(pkg_info_files[0]).read().decode('utf-8')
+                print("=== PKG-INFO content ===")
+                print(pkg_info_content)
+                print("=== End PKG-INFO ===\n")
+                
+                # Check if PKG-INFO has the updated dependencies
+                if "Requires-Dist: lib-a" in pkg_info_content and "@" not in pkg_info_content.split("Requires-Dist: lib-a")[1].split('\n')[0]:
+                    print("✅ PKG-INFO has updated dependencies (no path references)")
+                else:
+                    print("❌ PKG-INFO still has path dependencies")
+                    
+    finally:
+        os.chdir(original_cwd)
+        
+    return False  # Issue not reproduced if we got here
+
+def cleanup(temp_dir):
+    """Clean up temporary directory."""
+    shutil.rmtree(temp_dir)
+    print(f"Cleaned up {temp_dir}")
+
+def main():
+    """Main function to reproduce the issue."""
+    print("Reproducing the pyproject.toml issue...")
+    
+    temp_dir, main_dir, lib_a_dir = create_test_project()
+    
+    try:
+        issue_reproduced = build_and_check_distribution(main_dir)
+        
+        if issue_reproduced:
+            print("\n🐛 ISSUE REPRODUCED: pyproject.toml in distribution still contains path dependencies")
+            print("This would cause 'poetry publish' to fail with direct dependency errors")
+        else:
+            print("\n✅ Issue not reproduced - pyproject.toml seems to be correctly updated")
+            
+    finally:
+        cleanup(temp_dir)
+
+if __name__ == "__main__":
+    main()

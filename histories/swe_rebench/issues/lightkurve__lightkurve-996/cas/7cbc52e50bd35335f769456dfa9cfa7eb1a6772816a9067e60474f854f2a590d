@@ -1,0 +1,155 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the ValueError: unmergeable object classes ['Quantity', 'QColumn'] issue.
+"""
+
+import warnings
+import traceback
+from astropy.table import Table, Column
+from astropy.units import Quantity
+import numpy as np
+
+# Suppress warnings for cleaner output
+warnings.filterwarnings('ignore')
+
+def create_test_light_curves():
+    """Create test light curves that demonstrate the issue."""
+    
+    print("Creating test light curves...")
+    
+    # Light curve 1: Simulating a light curve loaded from FITS (columns as regular Columns initially)
+    lc1_data = Table()
+    lc1_data['time'] = Column([1, 2, 3])  # Regular Column
+    lc1_data['flux'] = Column([1.0, 2.0, 3.0])  # Regular Column
+    lc1_data['flux_err'] = Column([0.1, 0.1, 0.1])  # Regular Column
+    
+    # Light curve 2: Simulating another light curve that gets processed differently
+    lc2_data = Table()  
+    lc2_data['time'] = Column([4, 5, 6])  # Regular Column
+    lc2_data['flux'] = Column([4.0, 5.0, 6.0])  # Regular Column
+    lc2_data['flux_err'] = Column([0.2, 0.2, 0.2])  # Regular Column
+    
+    # Now simulate what happens in LightCurve.__init__ - convert flux columns to Quantity
+    lc1_data['flux'] = Quantity(lc1_data['flux'], 'electron/s')
+    lc1_data['flux_err'] = Quantity(lc1_data['flux_err'], 'electron/s')
+    
+    lc2_data['flux'] = Quantity(lc2_data['flux'], 'electron/s') 
+    lc2_data['flux_err'] = Quantity(lc2_data['flux_err'], 'electron/s')
+    
+    # But other columns remain as regular Columns
+    print("LC1 column types:")
+    for colname in lc1_data.colnames:
+        print(f"  {colname}: {type(lc1_data[colname]).__name__}")
+        
+    print("LC2 column types:")  
+    for colname in lc2_data.colnames:
+        print(f"  {colname}: {type(lc2_data[colname]).__name__}")
+        
+    return lc1_data, lc2_data
+
+def test_stitching_issue():
+    """Test the stitching issue that causes the error."""
+    
+    print("\n=== Testing Stitch Issue ===")
+    
+    lc1, lc2 = create_test_light_curves()
+    
+    # Now let's simulate what happens when QTimeSeries processes columns
+    # This is where regular Columns get converted to QColumns
+    from lightkurve.lightcurve import QColumn
+    
+    # Convert some columns to QColumn to simulate the issue
+    lc1_qcolumn = lc1.copy()
+    lc1_qcolumn['time'] = QColumn(lc1['time'])
+    
+    lc2_quantity = lc2.copy() 
+    # lc2 keeps its columns as they are (some Quantity, some Column)
+    
+    print("\nAfter conversion to create mixed types:")
+    print("LC1 (with QColumn time):")
+    for colname in lc1_qcolumn.colnames:
+        print(f"  {colname}: {type(lc1_qcolumn[colname]).__name__}")
+        
+    print("LC2 (mixed types):")
+    for colname in lc2_quantity.colnames:
+        print(f"  {colname}: {type(lc2_quantity[colname]).__name__}")
+    
+    # Try to stack them - this should trigger the error
+    try:
+        from astropy.table import vstack
+        print("\nAttempting to stack light curves...")
+        result = vstack([lc1_qcolumn, lc2_quantity], join_type="inner", metadata_conflicts="silent")
+        print("SUCCESS: Stacking worked!")
+        return True
+    except Exception as e:
+        print(f"ERROR: {e}")
+        traceback.print_exc()
+        return False
+
+def test_actual_scenario():
+    """Try to reproduce the exact user scenario."""
+    print("\n=== Testing Actual User Scenario ===")
+    
+    try:
+        import lightkurve as lk
+        
+        # Since we can't access real TESS data without internet,
+        # let's create mock light curves that simulate the issue
+        
+        from lightkurve.lightcurve import TessLightCurve
+        from astropy.time import Time
+        from astropy.units import Quantity
+        import numpy as np
+        
+        # Create two mock TESS light curves with mixed column types
+        time1 = Time([1, 2, 3], format='btjd')
+        lc1 = TessLightCurve(
+            time=time1,
+            flux=Quantity([1.0, 1.1, 1.2], 'electron/s'),
+            flux_err=Quantity([0.01, 0.01, 0.01], 'electron/s')
+        )
+        
+        time2 = Time([4, 5, 6], format='btjd') 
+        lc2 = TessLightCurve(
+            time=time2,
+            flux=Quantity([1.3, 1.4, 1.5], 'electron/s'),
+            flux_err=Quantity([0.02, 0.02, 0.02], 'electron/s')
+        )
+        
+        print("Created mock light curves")
+        print(f"LC1 type: {type(lc1)}")
+        print(f"LC2 type: {type(lc2)}")
+        
+        # Check column types
+        print("LC1 column types:")
+        for colname in lc1.colnames:
+            print(f"  {colname}: {type(lc1[colname]).__name__}")
+            
+        print("LC2 column types:")
+        for colname in lc2.colnames:
+            print(f"  {colname}: {type(lc2[colname]).__name__}")
+        
+        # Create a collection and try to stitch
+        from lightkurve.collections import LightCurveCollection
+        collection = LightCurveCollection([lc1, lc2])
+        
+        print("\nAttempting to stitch light curves...")
+        stitched = collection.stitch()
+        print("SUCCESS: Stitching worked!")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in actual scenario: {e}")
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    print("Reproducing the unmergeable object classes issue...")
+    
+    success1 = test_stitching_issue()
+    success2 = test_actual_scenario()
+    
+    if not success1 and not success2:
+        print("\nIssue reproduced successfully!")
+    else:
+        print("\nIssue not reproduced - may need different approach.")

@@ -1,0 +1,147 @@
+#!/usr/bin/env python
+"""
+Final verification that the fix resolves the browsable API include validation issue.
+"""
+
+import os
+import sys
+import django
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+def main():
+    print("=== Final Verification of Browsable API Include Validation Fix ===\n")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.generics import GenericAPIView
+    from rest_framework.response import Response
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer
+    from rest_framework.exceptions import ParseError
+    
+    # Test Case 1: Serializer without included_serializers + invalid include
+    print("1. Testing serializer WITHOUT included_serializers + invalid include parameter")
+    
+    class NoIncludeSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+        # No included_serializers - should trigger validation error
+    
+    class TestView(GenericAPIView):
+        serializer_class = NoIncludeSerializer
+        def get_queryset(self): return BasicModel.objects.none()
+    
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'invalid_field'})
+    request = Request(django_request)
+    view = TestView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Test direct serializer validation (should still raise ParseError)
+    try:
+        serializer = view.get_serializer()
+        print("   ✗ ERROR: Validation should have failed!")
+        return False
+    except ParseError as e:
+        print(f"   ✓ Direct validation correctly raises ParseError: {e}")
+    
+    # Test browsable API rendering (should NOT raise unhandled ParseError)
+    try:
+        renderer = BrowsableAPIRenderer()
+        renderer_context = {
+            'view': view, 'request': request, 'response': Response({}),
+            'args': (), 'kwargs': {}
+        }
+        rendered = renderer.render({'data': []}, 'text/html', renderer_context)
+        print("   ✓ Browsable API rendering succeeded without unhandled exceptions")
+    except ParseError as e:
+        print(f"   ✗ Browsable API still throws unhandled ParseError: {e}")
+        return False
+    except Exception as e:
+        print(f"   ✗ Browsable API failed with unexpected error: {type(e).__name__}: {e}")
+        return False
+    
+    # Test Case 2: Serializer with included_serializers + invalid include path
+    print("\n2. Testing serializer WITH included_serializers + invalid include path")
+    
+    class WithIncludeSerializer(serializers.ModelSerializer):
+        included_serializers = {'valid_field': 'self'}
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    class TestView2(GenericAPIView):
+        serializer_class = WithIncludeSerializer
+        def get_queryset(self): return BasicModel.objects.none()
+    
+    view2 = TestView2()
+    view2.request = request
+    view2.format_kwarg = None
+    view2.kwargs = {}
+    
+    # Test direct validation (should raise ParseError for invalid path)
+    try:
+        serializer = view2.get_serializer()
+        print("   ✗ ERROR: Validation should have failed for invalid path!")
+        return False
+    except ParseError as e:
+        print(f"   ✓ Direct validation correctly raises ParseError for invalid path: {e}")
+    
+    # Test browsable API rendering (should handle gracefully)
+    try:
+        renderer = BrowsableAPIRenderer()
+        renderer_context = {
+            'view': view2, 'request': request, 'response': Response({}),
+            'args': (), 'kwargs': {}
+        }
+        rendered = renderer.render({'data': []}, 'text/html', renderer_context)
+        print("   ✓ Browsable API rendering succeeded for invalid path case")
+    except ParseError as e:
+        print(f"   ✗ Browsable API throws unhandled ParseError: {e}")
+        return False
+    except Exception as e:
+        print(f"   ✗ Browsable API failed: {type(e).__name__}: {e}")
+        return False
+    
+    # Test Case 3: Normal operation should still work
+    print("\n3. Testing normal operation (no include parameter)")
+    
+    django_request_normal = factory.get('/')
+    request_normal = Request(django_request_normal)
+    view.request = request_normal  # Reuse first view
+    
+    try:
+        renderer = BrowsableAPIRenderer()
+        renderer_context = {
+            'view': view, 'request': request_normal, 'response': Response({}),
+            'args': (), 'kwargs': {}
+        }
+        rendered = renderer.render({'data': []}, 'text/html', renderer_context)
+        print("   ✓ Normal operation works correctly")
+    except Exception as e:
+        print(f"   ✗ Normal operation broken: {type(e).__name__}: {e}")
+        return False
+    
+    print("\n=== VERIFICATION COMPLETE ===")
+    print("✅ Fix successfully resolves the browsable API include validation issue!")
+    print("✅ Direct API validation behavior unchanged")
+    print("✅ Browsable API no longer throws unhandled ParseError exceptions")
+    print("✅ Normal operation unaffected")
+    
+    return True
+
+if __name__ == '__main__':
+    success = main()
+    exit(0 if success else 1)

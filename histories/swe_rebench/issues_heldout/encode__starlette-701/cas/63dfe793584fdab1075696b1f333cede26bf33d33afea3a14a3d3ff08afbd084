@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+
+"""
+Better debug script to understand what's happening in url_path_for.
+"""
+
+import tempfile
+import os
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.staticfiles import StaticFiles
+from starlette.responses import PlainTextResponse
+
+
+# Store original method
+original_url_path_for = Mount.url_path_for
+
+def debug_mount_url_path_for(self, name: str, **path_params):
+    """Debug version of Mount.url_path_for"""
+    print(f"\nDEBUG Mount.url_path_for called:")
+    print(f"  name='{name}'")
+    print(f"  path_params={path_params}")
+    print(f"  self.name = {repr(self.name)}")
+    print(f"  self.path = {repr(self.path)}")
+    print(f"  self.path_format = {repr(self.path_format)}")
+    
+    # Call original method but catch and print what happens
+    try:
+        result = original_url_path_for(self, name, **path_params)
+        print(f"  SUCCESS: returned {result}")
+        return result
+    except Exception as e:
+        print(f"  FAILED: {type(e).__name__}: {e}")
+        raise
+
+
+def test_debug():
+    """Debug the issue."""
+    
+    # Monkey patch for debugging
+    Mount.url_path_for = debug_mount_url_path_for
+    
+    # Create a temporary directory with a static file
+    tmpdir = tempfile.mkdtemp()
+    css_dir = os.path.join(tmpdir, "css")
+    os.makedirs(css_dir)
+    css_file = os.path.join(css_dir, "bootstrap.min.css")
+    with open(css_file, "w") as f:
+        f.write("/* Bootstrap CSS */\n")
+    
+    print(f"Created temp directory: {tmpdir}")
+    
+    # Create the app structure as described in the issue
+    app = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=StaticFiles(directory=tmpdir), name='static'),
+        ])),
+    ])
+    
+    print("\n=== Debugging url_path_for call ===")
+    
+    # Print route structure
+    print(f"App routes: {len(app.routes)}")
+    print(f"First route type: {type(app.routes[0])}")
+    print(f"First route name: {getattr(app.routes[0], 'name', 'NO NAME')}")
+    print(f"First route path: {getattr(app.routes[0], 'path', 'NO PATH')}")
+    
+    if hasattr(app.routes[0], 'routes') and app.routes[0].routes:
+        print(f"Child routes: {len(app.routes[0].routes)}")
+        for i, route in enumerate(app.routes[0].routes):
+            print(f"  Child {i}: type={type(route)}, name={getattr(route, 'name', 'NO NAME')}, path={getattr(route, 'path', 'NO PATH')}")
+    
+    # This should work but currently fails
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"\nFINAL SUCCESS: result = {result}")
+    except Exception as e:
+        print(f"\nFINAL FAILED: {type(e).__name__}: {e}")
+    
+    # Restore original method
+    Mount.url_path_for = original_url_path_for
+
+    # Clean up
+    os.unlink(css_file)
+    os.rmdir(css_dir)
+    os.rmdir(tmpdir)
+
+
+if __name__ == "__main__":
+    test_debug()

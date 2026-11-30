@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+
+"""
+Reproduction script for CmaEsSampler boundary violation issue.
+Based on the issue description, this script should reproduce the problem 
+where CmaEsSampler generates values slightly outside bounds, causing
+frequent warnings about independent sampling.
+"""
+
+import optuna
+import warnings
+
+
+class SimpleObjective:
+    def __call__(self, trial):
+        # Based on the issue example - simple integer division objective
+        num = trial.suggest_int("num", 0, 15, step=1)
+        denom = trial.suggest_int("denom", 1, 2, step=1)
+        x = num / denom
+        return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+
+def test_boundary_violations():
+    """Test that reproduces the boundary violation warnings."""
+    print("Testing CmaEsSampler boundary violations...")
+    
+    # Capture warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        
+        objective = SimpleObjective()
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        
+        # Test with multiple seeds to increase chance of reproduction
+        for seed in range(10):
+            print(f"Running with seed {seed}")
+            study = optuna.create_study(
+                sampler=optuna.samplers.CmaEsSampler(seed=seed)
+            )
+            study.optimize(objective, n_trials=100)
+            
+            # Check if we got any warnings about independent sampling
+            independent_warnings = [warning for warning in w 
+                                  if "sampled independently" in str(warning.message)]
+            if independent_warnings:
+                print(f"Found {len(independent_warnings)} independent sampling warnings:")
+                for warning in independent_warnings[-3:]:  # Show last 3
+                    print(f"  {warning.message}")
+                return True
+    
+    print("No boundary violation warnings found.")
+    return False
+
+
+def test_integer_boundaries():
+    """Test specific integer boundary violations mentioned in the issue."""
+    print("\nTesting specific integer boundary case...")
+    
+    # Create a simple search space similar to the issue
+    search_space = {
+        'base_filter_size_ln2': optuna.distributions.IntUniformDistribution(high=6, low=3, step=1),
+    }
+    
+    # Simulate what happens in _SearchSpaceTransform.untransform
+    from optuna._transform import _SearchSpaceTransform
+    from optuna.distributions import IntUniformDistribution
+    import numpy as np
+    
+    trans = _SearchSpaceTransform(search_space)
+    
+    # Test values that might cause boundary violations
+    test_values = [6.6, 6.51, 6.5, 6.49, 6.4]  # Values that round to 7
+    
+    for val in test_values:
+        params_array = np.array([val])
+        external_values = trans.untransform(params_array)
+        param_value = external_values['base_filter_size_ln2']
+        
+        # Check if the value violates bounds
+        dist = search_space['base_filter_size_ln2']
+        internal_repr = dist.to_internal_repr(param_value)
+        is_contained = dist._contains(internal_repr)
+        
+        print(f"Input: {val:.2f} -> Output: {param_value} (contained: {is_contained})")
+        
+        if not is_contained:
+            print(f"  WARNING: Value {param_value} violates bounds [{dist.low}, {dist.high}]")
+            return True
+            
+    return False
+
+
+if __name__ == "__main__":
+    print("Reproducing CmaEsSampler boundary violation issue...")
+    
+    # Test 1: Try to reproduce the original issue
+    boundary_warnings_found = test_boundary_violations()
+    
+    # Test 2: Test specific boundary cases
+    integer_violations_found = test_integer_boundaries()
+    
+    if boundary_warnings_found or integer_violations_found:
+        print("\n✓ Successfully reproduced the issue!")
+    else:
+        print("\n✗ Could not reproduce the issue.")

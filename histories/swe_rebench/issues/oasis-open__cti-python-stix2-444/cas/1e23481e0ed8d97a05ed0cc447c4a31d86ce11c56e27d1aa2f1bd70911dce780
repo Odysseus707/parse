@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce and verify the fix for the issue where datastores 
+and helpers assume created and modified fields exist in objects.
+"""
+
+import pytest
+import stix2.datastore
+import stix2.datastore.memory
+import stix2.v21
+from stix2.utils import deduplicate
+
+
+def test_composite_data_source_with_software_objects():
+    """Test the original reported issue with Software objects in CompositeDataSource"""
+    print("Testing CompositeDataSource with Software objects...")
+    
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    o = stix2.v21.Software(name="foo")
+    m1.add(o)
+    m2.add(o)
+
+    # This should not raise a KeyError
+    try:
+        result = c.get(o.id)
+        print(f"SUCCESS: Retrieved object: {result}")
+        assert result.id == o.id
+        assert result.name == "foo"
+    except KeyError as e:
+        print(f"FAILED: KeyError raised: {e}")
+        raise
+
+
+def test_deduplicate_with_software_objects():
+    """Test deduplicate function with Software objects"""
+    print("Testing deduplicate with Software objects...")
+    
+    o1 = stix2.v21.Software(name="foo")
+    o2 = stix2.v21.Software(name="foo")  # Same content, different object
+    
+    # This should not raise a KeyError  
+    try:
+        result = deduplicate([o1, o2])
+        print(f"SUCCESS: Deduplicated result: {len(result)} objects")
+        assert len(result) >= 1  # Should have at least one object
+    except KeyError as e:
+        print(f"FAILED: KeyError raised in deduplicate: {e}")
+        raise
+
+
+def test_composite_data_source_with_mixed_objects():
+    """Test CompositeDataSource with mix of versioned and non-versioned objects"""
+    print("Testing CompositeDataSource with mixed object types...")
+    
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    # Versioned object (has created/modified)
+    indicator = stix2.v21.Indicator(
+        pattern="[file:hashes.MD5 = 'd41d8cd98f00b204e9800998ecf8427e']",
+        pattern_type="stix"
+    )
+    
+    # Non-versioned object (no created/modified) 
+    software = stix2.v21.Software(name="test-software")
+    
+    m1.add(indicator)
+    m1.add(software)
+    m2.add(indicator)
+    m2.add(software)
+
+    # Both should work
+    try:
+        indicator_result = c.get(indicator.id)
+        software_result = c.get(software.id)
+        print(f"SUCCESS: Retrieved indicator: {indicator_result.id}")
+        print(f"SUCCESS: Retrieved software: {software_result.id}")
+        assert indicator_result.id == indicator.id
+        assert software_result.id == software.id
+    except Exception as e:
+        print(f"FAILED: Exception raised: {e}")
+        raise
+
+
+def test_multiple_software_objects_same_id():
+    """Test handling of multiple Software objects with same ID"""
+    print("Testing multiple Software objects with same ID...")
+    
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    # Create identical software objects (same ID due to deterministic generation)
+    software1 = stix2.v21.Software(name="test")
+    software2 = stix2.v21.Software(name="test") 
+    
+    # Force same ID for testing deduplication
+    if software1.id != software2.id:
+        # Create a copy with forced ID to simulate the scenario
+        software2 = stix2.v21.Software(id=software1.id, name="test")
+        
+    m1.add(software1)
+    m2.add(software2)
+
+    # This should not raise KeyError and should handle deduplication gracefully
+    try:
+        result = c.get(software1.id)
+        print(f"SUCCESS: Retrieved object: {result.id}")
+        assert result.id == software1.id
+    except Exception as e:
+        print(f"FAILED: Exception raised: {e}")
+        raise
+
+
+def test_other_sco_objects():
+    """Test with other SCO types that don't have created/modified"""
+    print("Testing with other SCO object types...")
+    
+    m1 = stix2.datastore.memory.MemoryStore()
+    m2 = stix2.datastore.memory.MemoryStore()
+    c = stix2.datastore.CompositeDataSource()
+    c.add_data_sources((m1.source, m2.source))
+
+    # Test various SCO types
+    file_obj = stix2.v21.File(name="test.txt")
+    ip_obj = stix2.v21.IPv4Address(value="192.168.1.1")
+    
+    m1.add(file_obj)
+    m1.add(ip_obj)
+    m2.add(file_obj)
+    m2.add(ip_obj)
+
+    try:
+        file_result = c.get(file_obj.id)
+        ip_result = c.get(ip_obj.id)
+        print(f"SUCCESS: Retrieved file: {file_result.id}")
+        print(f"SUCCESS: Retrieved IP: {ip_result.id}")
+        assert file_result.id == file_obj.id
+        assert ip_result.id == ip_obj.id
+    except Exception as e:
+        print(f"FAILED: Exception raised: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    print("Running reproduction tests...")
+    
+    try:
+        test_deduplicate_with_software_objects()
+        print("✓ deduplicate test passed\n")
+    except Exception as e:
+        print(f"✗ deduplicate test failed: {e}\n")
+    
+    try:
+        test_composite_data_source_with_software_objects()
+        print("✓ CompositeDataSource Software test passed\n")
+    except Exception as e:
+        print(f"✗ CompositeDataSource Software test failed: {e}\n")
+    
+    try:
+        test_composite_data_source_with_mixed_objects()
+        print("✓ CompositeDataSource mixed objects test passed\n")
+    except Exception as e:
+        print(f"✗ CompositeDataSource mixed objects test failed: {e}\n")
+        
+    try:
+        test_multiple_software_objects_same_id()
+        print("✓ Multiple Software objects test passed\n")
+    except Exception as e:
+        print(f"✗ Multiple Software objects test failed: {e}\n")
+        
+    try:
+        test_other_sco_objects()
+        print("✓ Other SCO objects test passed\n")
+    except Exception as e:
+        print(f"✗ Other SCO objects test failed: {e}\n")
+    
+    print("All tests completed.")

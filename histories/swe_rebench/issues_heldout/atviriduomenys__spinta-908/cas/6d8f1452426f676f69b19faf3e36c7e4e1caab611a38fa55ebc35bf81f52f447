@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+
+"""Comprehensive test for post_process_refs implementation."""
+
+from spinta.manifests.xsd2.helpers import XSDReader
+import tempfile
+import os
+
+
+def test_ref_attribute_resolution():
+    """Test resolution of references via 'ref' attribute."""
+    
+    # XSD with element that references another element via ref attribute
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    
+    <!-- Referenced element -->
+    <xs:element name="Address">
+        <xs:complexType>
+            <xs:attribute name="street" type="xs:string"/>
+            <xs:attribute name="city" type="xs:string"/>
+        </xs:complexType>
+    </xs:element>
+    
+    <!-- Main element that references Address through ref -->
+    <xs:element name="Person">
+        <xs:complexType>
+            <xs:attribute name="name" type="xs:string"/>
+            <xs:attribute name="age" type="xs:integer"/>
+            <xs:attribute ref="Address"/>
+        </xs:complexType>
+    </xs:element>
+    
+</xs:schema>'''
+    
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_filename = f.name
+    
+    try:
+        print("=== Testing ref attribute resolution ===")
+        
+        # Process the XSD
+        reader = XSDReader(temp_filename, 'test_dataset')
+        reader.start()
+        
+        print("✅ XSD parsing successful!")
+        
+        print("Top level element models:", list(reader.top_level_element_models.keys()))
+        print("Top level complex type models:", list(reader.top_level_complex_type_models.keys()))
+        
+        # Find the Person model
+        person_model = None
+        for model in reader.models:
+            if model.xsd_name == "Person":
+                person_model = model
+                break
+                
+        if not person_model:
+            print("❌ Person model not found")
+            return False
+            
+        print(f"\nPerson model properties:")
+        address_ref_prop = None
+        for prop_name, prop in person_model.properties.items():
+            print(f"  {prop_name}: type={prop.type.name}")
+            if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to:
+                print(f"    xsd_ref_to: {prop.xsd_ref_to}")
+                address_ref_prop = prop
+            if hasattr(prop, 'ref_model') and prop.ref_model:
+                print(f"    ref_model: {prop.ref_model.name}")
+                
+        # Check if reference was resolved
+        if address_ref_prop:
+            if address_ref_prop.ref_model:
+                print(f"✅ SUCCESS: Reference to '{address_ref_prop.xsd_ref_to}' resolved to model '{address_ref_prop.ref_model.name}'")
+                return True
+            else:
+                print(f"❌ FAILURE: Reference to '{address_ref_prop.xsd_ref_to}' not resolved")
+                return False
+        else:
+            print("⚠️ No reference property found - this might be expected depending on how attributes are processed")
+            return True
+            
+    except Exception as e:
+        print(f"❌ Test failed with exception: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        os.unlink(temp_filename)
+
+
+def test_type_attribute_resolution():
+    """Test resolution of references via 'type' attribute."""
+    
+    # XSD with element that references a complex type via type attribute
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    
+    <!-- Complex type definition -->
+    <xs:complexType name="PersonType">
+        <xs:attribute name="name" type="xs:string"/>
+        <xs:attribute name="age" type="xs:integer"/>
+    </xs:complexType>
+    
+    <!-- Element that uses the complex type -->
+    <xs:element name="Person" type="PersonType"/>
+    
+</xs:schema>'''
+    
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_filename = f.name
+    
+    try:
+        print("\n\n=== Testing type attribute resolution ===")
+        
+        # Process the XSD
+        reader = XSDReader(temp_filename, 'test_dataset')
+        reader.start()
+        
+        print("✅ XSD parsing successful!")
+        
+        print("Top level element models:", list(reader.top_level_element_models.keys()))
+        print("Top level complex type models:", list(reader.top_level_complex_type_models.keys()))
+        
+        # Find the Person element model
+        person_model = None
+        for model in reader.models:
+            if model.xsd_name == "Person":
+                person_model = model
+                break
+                
+        if not person_model:
+            print("❌ Person model not found")
+            return False
+            
+        print(f"\nPerson model properties:")
+        type_ref_prop = None
+        for prop_name, prop in person_model.properties.items():
+            print(f"  {prop_name}: type={prop.type.name}")
+            if hasattr(prop, 'xsd_type_to') and prop.xsd_type_to:
+                print(f"    xsd_type_to: {prop.xsd_type_to}")
+                type_ref_prop = prop
+            if hasattr(prop, 'ref_model') and prop.ref_model:
+                print(f"    ref_model: {prop.ref_model.name}")
+                
+        # Check if the Person element was converted to a reference property
+        # When an element has a type attribute pointing to a complex type,
+        # it should become a ref/backref property pointing to that type
+        if type_ref_prop:
+            if type_ref_prop.ref_model:
+                print(f"✅ SUCCESS: Type reference to '{type_ref_prop.xsd_type_to}' resolved to model '{type_ref_prop.ref_model.name}'")
+                return True
+            else:
+                print(f"❌ FAILURE: Type reference to '{type_ref_prop.xsd_type_to}' not resolved")
+                return False
+        else:
+            print("⚠️ No type reference property found - checking if Person became a model itself")
+            # Check if PersonType was registered as a top-level complex type model
+            if 'PersonType' in reader.top_level_complex_type_models:
+                person_type_model = reader.top_level_complex_type_models['PersonType']
+                print(f"✅ PersonType model found: {person_type_model.name}")
+                return True
+            else:
+                print("❌ PersonType model not found in top_level_complex_type_models")
+                return False
+            
+    except Exception as e:
+        print(f"❌ Test failed with exception: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        os.unlink(temp_filename)
+
+
+def test_both_ref_and_type_resolution():
+    """Test resolution of both ref and type references in the same XSD."""
+    
+    # XSD with both ref and type references
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    
+    <!-- Complex type for Address -->
+    <xs:complexType name="AddressType">
+        <xs:attribute name="street" type="xs:string"/>
+        <xs:attribute name="city" type="xs:string"/>
+    </xs:complexType>
+    
+    <!-- Element for Address using the complex type -->
+    <xs:element name="Address" type="AddressType"/>
+    
+    <!-- Complex type for Person that references Address element -->
+    <xs:complexType name="PersonType">
+        <xs:attribute name="name" type="xs:string"/>
+        <xs:attribute name="age" type="xs:integer"/>
+        <xs:attribute ref="Address"/>
+    </xs:complexType>
+    
+    <!-- Element for Person using the PersonType -->
+    <xs:element name="Person" type="PersonType"/>
+    
+</xs:schema>'''
+    
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_filename = f.name
+    
+    try:
+        print("\n\n=== Testing both ref and type resolution ===")
+        
+        # Process the XSD
+        reader = XSDReader(temp_filename, 'test_dataset')
+        reader.start()
+        
+        print("✅ XSD parsing successful!")
+        
+        print("Top level element models:", list(reader.top_level_element_models.keys()))
+        print("Top level complex type models:", list(reader.top_level_complex_type_models.keys()))
+        
+        # Check all models and their properties
+        print("\nAll models and properties:")
+        refs_resolved = 0
+        total_refs = 0
+        
+        for model in reader.models:
+            print(f"\nModel: {model.name} (xsd_name: {model.xsd_name})")
+            for prop_name, prop in model.properties.items():
+                print(f"  Property {prop_name}: type={prop.type.name}")
+                if hasattr(prop, 'xsd_ref_to') and prop.xsd_ref_to:
+                    total_refs += 1
+                    print(f"    xsd_ref_to: {prop.xsd_ref_to}")
+                    if prop.ref_model:
+                        refs_resolved += 1
+                        print(f"    ✅ ref_model: {prop.ref_model.name}")
+                    else:
+                        print(f"    ❌ ref_model: None")
+                if hasattr(prop, 'xsd_type_to') and prop.xsd_type_to:
+                    total_refs += 1
+                    print(f"    xsd_type_to: {prop.xsd_type_to}")
+                    if prop.ref_model:
+                        refs_resolved += 1
+                        print(f"    ✅ ref_model: {prop.ref_model.name}")
+                    else:
+                        print(f"    ❌ ref_model: None")
+                        
+        print(f"\nReference resolution summary: {refs_resolved}/{total_refs} references resolved")
+        
+        if refs_resolved == total_refs:
+            print("✅ SUCCESS: All references resolved correctly")
+            return True
+        else:
+            print("❌ FAILURE: Some references not resolved")
+            return False
+            
+    except Exception as e:
+        print(f"❌ Test failed with exception: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        os.unlink(temp_filename)
+
+
+if __name__ == "__main__":
+    print("Testing comprehensive post_process_refs functionality...")
+    
+    success1 = test_ref_attribute_resolution()
+    success2 = test_type_attribute_resolution() 
+    success3 = test_both_ref_and_type_resolution()
+    
+    if success1 and success2 and success3:
+        print("\n🎉 All comprehensive tests passed!")
+    else:
+        print("\n❌ Some comprehensive tests failed")

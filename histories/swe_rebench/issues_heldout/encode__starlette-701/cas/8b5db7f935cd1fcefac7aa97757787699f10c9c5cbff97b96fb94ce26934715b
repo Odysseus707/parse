@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Router
+
+# Monkey patch to add debug prints
+original_url_path_for = Mount.url_path_for
+
+def debug_url_path_for(self, name: str, **path_params: str):
+    print(f"\n=== Mount({self.path}).url_path_for(name='{name}', path_params={path_params}) ===")
+    print(f"  self.name = {self.name}")
+    
+    if self.name is not None and name == self.name and "path" in path_params:
+        print("  Taking branch 1: Direct mount match")
+        # 'name' matches "<mount_name>".
+        path_params["path"] = path_params["path"].lstrip("/")
+        from starlette.routing import replace_params
+        path, remaining_params = replace_params(
+            self.path_format, self.param_convertors, path_params
+        )
+        print(f"  After replace_params: path='{path}', remaining_params={remaining_params}")
+        if not remaining_params:
+            from starlette.routing import URLPath
+            result = URLPath(path=path)
+            print(f"  Returning: {result}")
+            return result
+    elif self.name is None or name.startswith(self.name + ":"):
+        print("  Taking branch 2: Delegation to children")
+        if self.name is None:
+            # No mount name.
+            remaining_name = name
+            print(f"  No name - remaining_name = '{remaining_name}'")
+        else:
+            # 'name' matches "<mount_name>:<child_name>".
+            remaining_name = name[len(self.name) + 1 :]
+            print(f"  Hierarchical - remaining_name = '{remaining_name}'")
+        
+        print(f"  About to set path_params['path'] = '' (ORIGINAL path_params = {path_params})")
+        path_params["path"] = ""
+        from starlette.routing import replace_params
+        path, remaining_params = replace_params(
+            self.path_format, self.param_convertors, path_params
+        )
+        print(f"  After replace_params: path='{path}', remaining_params={remaining_params}")
+        
+        for i, route in enumerate(self.routes or []):
+            print(f"  Trying child route {i}: {route}")
+            try:
+                url = route.url_path_for(remaining_name, **remaining_params)
+                from starlette.routing import URLPath
+                result = URLPath(
+                    path=path.rstrip("/") + str(url), protocol=url.protocol
+                )
+                print(f"  Child succeeded - returning: {result}")
+                return result
+            except Exception as e:
+                print(f"  Child failed: {type(e).__name__}: {e}")
+                pass
+    print("  No match found")
+    from starlette.routing import NoMatchFound
+    raise NoMatchFound()
+
+Mount.url_path_for = debug_url_path_for
+
+ok = PlainTextResponse("OK")
+inner_mount = Mount('/users', ok, name='users')
+outer_mount = Mount('/stuff', app=Router(routes=[inner_mount]))
+
+print("=== Testing outer mount url_path_for ===")
+try:
+    result = outer_mount.url_path_for('users', path='/a')
+    print(f"FINAL RESULT: {result}")
+except Exception as e:
+    print(f"FINAL FAILURE: {type(e).__name__}: {e}")

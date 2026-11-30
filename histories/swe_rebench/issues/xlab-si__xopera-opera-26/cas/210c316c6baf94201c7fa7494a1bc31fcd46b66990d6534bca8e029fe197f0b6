@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+
+# Add the source to the path
+sys.path.insert(0, '/workspace/xlab-si__xopera-opera__0.5/src')
+
+def debug_missing_file():
+    """Debug the case where referenced file doesn't exist"""
+    
+    # Create a temporary directory structure
+    test_dir = Path(tempfile.mkdtemp(prefix="missing_file_"))
+    print(f"Testing in directory: {test_dir}")
+    
+    try:
+        # Create subdirectory structure
+        subdir = test_dir / "modules"
+        subdir.mkdir()
+        
+        # NOTE: We're NOT creating the scripts directory or script file
+        # This should cause the error
+        
+        # Create TOSCA file in subdirectory that references a non-existent script
+        (subdir / "module.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  Module.Node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: scripts/script.sh
+""")
+
+        # Create main TOSCA file that imports the module
+        (test_dir / "main.yaml").write_text("""tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - modules/module.yaml
+
+topology_template:
+  node_templates:
+    my_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+""")
+
+        print("Created test structure (note: scripts/script.sh does NOT exist):")
+        print(f"  {test_dir}/main.yaml")
+        print(f"  {test_dir}/modules/module.yaml")
+        print(f"  {test_dir}/modules/scripts/script.sh <-- MISSING!")
+        
+        from opera.parser import tosca
+        from opera.error import ParseError
+        
+        print("\nTesting parsing...")
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        try:
+            # Parse the service
+            ast = tosca.load(Path('.'), PurePath('main.yaml'))
+            print("✓ Parsing successful")
+            
+            # Trace path resolution
+            from opera.parser.tosca.path import Path as TOSCAPath
+            
+            original_resolve_path = TOSCAPath.resolve_path
+            
+            resolved_paths = []
+            def traced_resolve_path(self, base_path):
+                print(f"Resolving path: '{self.data}' against base: '{base_path}'")
+                resolved_paths.append((str(self.data), str(base_path)))
+                try:
+                    abs_path = base_path / self.data
+                    print(f"  Full path would be: {abs_path} (exists: {abs_path.exists()})")
+                    result = original_resolve_path(self, base_path)
+                    print(f"  → Resolved to: {self.data}")
+                    return result
+                except Exception as e:
+                    print(f"  → ERROR: {e}")
+                    raise
+            
+            TOSCAPath.resolve_path = traced_resolve_path
+            
+            try:
+                # Force path resolution - this should fail
+                print("\nPerforming path resolution...")
+                ast.visit("resolve_path", Path('.'))
+                print(f"\nAll resolved paths: {resolved_paths}")
+                print("UNEXPECTED: Resolution succeeded even though file doesn't exist!")
+                return False  # Issue not reproduced
+                
+            finally:
+                # Restore original method
+                TOSCAPath.resolve_path = original_resolve_path
+                
+        except ParseError as e:
+            if "does not exist" in str(e):
+                print(f"✓ REPRODUCED THE ISSUE: {e}")
+                return True  # Issue reproduced
+            else:
+                print(f"✗ Different ParseError: {e}")
+                return False
+        except Exception as e:
+            print(f"✗ Unexpected error: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        # Clean up
+        shutil.rmtree(test_dir)
+
+if __name__ == "__main__":
+    reproduced = debug_missing_file()
+    sys.exit(0 if reproduced else 1)

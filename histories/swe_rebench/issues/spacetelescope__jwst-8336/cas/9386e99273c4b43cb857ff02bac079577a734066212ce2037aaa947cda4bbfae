@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the CHARGELOSS propagation issue.
+
+According to JP-3560: When CHARGELOSS flag is set in an integration ramp, 
+all subsequent groups in the ramp should be flagged as CHARGELOSS as well.
+
+Current behavior: Only groups that exceed the threshold are flagged
+Expected behavior: Once any group is flagged, all subsequent groups should be flagged
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+# Define constants
+GOOD = dqflags.pixel["GOOD"]
+DNU = dqflags.pixel["DO_NOT_USE"] 
+CHLO = dqflags.pixel["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def create_test_ramp():
+    """Create a test ramp to demonstrate the issue"""
+    ngroups, nints, nrows, ncols = 8, 1, 1, 1
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model
+
+def test_charge_loss_propagation_issue():
+    """Test case that demonstrates the current incorrect behavior"""
+    print("Testing CHARGELOSS propagation issue...")
+    
+    ramp_model = create_test_ramp()
+    signal_threshold = 30000.0
+    
+    # Set up data where:
+    # Group 0: 10000 (below threshold) -> GOOD
+    # Group 1: 20000 (below threshold) -> GOOD  
+    # Group 2: 25000 (below threshold) -> GOOD
+    # Group 3: 35000 (above threshold) -> Should get CHARGELOSS
+    # Group 4: 15000 (below threshold) -> Should also get CHARGELOSS (but won't currently)
+    # Group 5: 10000 (below threshold) -> Should also get CHARGELOSS (but won't currently)
+    # Group 6: 20000 (below threshold) -> Should also get CHARGELOSS (but won't currently)
+    # Group 7: 18000 (below threshold) -> Should also get CHARGELOSS (but won't currently)
+    
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    ramp_model.data[0, 1, 0, 0] = 20000.0
+    ramp_model.data[0, 2, 0, 0] = 25000.0
+    ramp_model.data[0, 3, 0, 0] = 35000.0  # Exceeds threshold
+    ramp_model.data[0, 4, 0, 0] = 15000.0  # Below threshold but should be flagged
+    ramp_model.data[0, 5, 0, 0] = 10000.0  # Below threshold but should be flagged
+    ramp_model.data[0, 6, 0, 0] = 20000.0  # Below threshold but should be flagged
+    ramp_model.data[0, 7, 0, 0] = 18000.0  # Below threshold but should be flagged
+    
+    print("Input data:", ramp_model.data[0, :, 0, 0])
+    print("Signal threshold:", signal_threshold)
+    
+    # Run charge migration
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    print("\nResults:")
+    print("Output GROUPDQ:", out_model.groupdq[0, :, 0, 0])
+    
+    # Check which groups got flagged
+    output_flags = out_model.groupdq[0, :, 0, 0]
+    
+    print("\nGroup flags analysis:")
+    for i in range(len(output_flags)):
+        flags = output_flags[i]
+        has_chargeloss = bool(flags & CHLO)
+        has_dnu = bool(flags & DNU)
+        print(f"Group {i}: data={ramp_model.data[0,i,0,0]:.0f}, flags={flags}, CHARGELOSS={has_chargeloss}, DNU={has_dnu}")
+        
+    # According to the issue, groups 3, 4, 5, 6, 7 should ALL be flagged as CHARGELOSS
+    # But currently only group 3 will be flagged
+    expected_chargeloss_groups = [3, 4, 5, 6, 7]
+    actual_chargeloss_groups = []
+    
+    for i in range(len(output_flags)):
+        if output_flags[i] & CHLO:
+            actual_chargeloss_groups.append(i)
+            
+    print(f"\nExpected CHARGELOSS groups: {expected_chargeloss_groups}")
+    print(f"Actual CHARGELOSS groups: {actual_chargeloss_groups}")
+    
+    if actual_chargeloss_groups != expected_chargeloss_groups:
+        print("❌ ISSUE CONFIRMED: CHARGELOSS is not being propagated to subsequent groups!")
+        print(f"   Missing groups: {[g for g in expected_chargeloss_groups if g not in actual_chargeloss_groups]}")
+        return False
+    else:
+        print("✅ CHARGELOSS propagation is working correctly!")
+        return True
+
+if __name__ == "__main__":
+    test_charge_loss_propagation_issue()

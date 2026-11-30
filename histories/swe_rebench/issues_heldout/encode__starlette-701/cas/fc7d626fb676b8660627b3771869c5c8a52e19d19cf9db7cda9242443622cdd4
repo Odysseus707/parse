@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test to verify the fix for unnamed Mounts stripping path arguments.
+Tests various scenarios to ensure we haven't broken anything.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+
+def dummy_endpoint(request):
+    return PlainTextResponse("ok")
+
+def file_handler(request):
+    return PlainTextResponse("file content")
+
+# Simulate StaticFiles behavior with a Router that handles path parameters
+static_files_sim = Router(routes=[
+    Route("/{path:path}", file_handler, name="static_file")
+])
+
+print("=== Test Setup ===")
+# Test case from the original issue
+app = Starlette()
+app.mount('/stuff', app=Router(routes=[
+    Mount('/static', app=static_files_sim, name='static'),
+]))
+
+print("Created app with structure:")
+print("  / (root app)")
+print("  └── /stuff (unnamed Mount)")  
+print("      └── Router")
+print("          └── /static (named Mount 'static')")
+print("              └── Router with {path:path} route")
+
+print("\n=== Test 1: Original Issue Case ===")
+# This was failing before the fix
+try:
+    result = app.url_path_for('static', path='css/bootstrap.min.css')
+    print(f"✓ SUCCESS: {result}")
+    assert str(result) == "/stuff/static/css/bootstrap.min.css"
+    print("  Path correctly constructed from all mount levels")
+except Exception as e:
+    print(f"✗ FAILED: {type(e).__name__}: {e}")
+
+print("\n=== Test 2: Different file paths ===")
+test_paths = [
+    'js/script.js',
+    'images/logo.png', 
+    'deep/nested/file.css',
+    'single_file.txt'
+]
+
+for test_path in test_paths:
+    try:
+        result = app.url_path_for('static', path=test_path)
+        expected = f"/stuff/static/{test_path}"
+        assert str(result) == expected
+        print(f"✓ {test_path} -> {result}")
+    except Exception as e:
+        print(f"✗ {test_path} -> FAILED: {e}")
+
+print("\n=== Test 3: Edge cases ===")
+# Empty path
+try:
+    result = app.url_path_for('static', path='')
+    print(f"✓ Empty path: {result}")
+except Exception as e:
+    print(f"✗ Empty path failed: {e}")
+
+# Root-like path
+try:
+    result = app.url_path_for('static', path='/')
+    print(f"✓ Root path: {result}")
+except Exception as e:
+    print(f"✗ Root path failed: {e}")
+
+print("\n=== Test 4: Ensure named mounts still work ===")
+# Create app with named outer mount
+app_named = Starlette()
+app_named.mount('/stuff', app=Router(routes=[
+    Mount('/static', app=static_files_sim, name='static'),
+]), name='outer')
+
+try:
+    result = app_named.url_path_for('outer:static', path='css/style.css')
+    print(f"✓ Named mount with colon: {result}")
+    assert str(result) == "/stuff/static/css/style.css"
+except Exception as e:
+    print(f"✗ Named mount failed: {e}")
+
+# Direct child access should still work
+try:
+    result = app_named.routes[0].routes[0].url_path_for('static', path='css/style.css')
+    print(f"✓ Direct child access: {result}")
+    assert str(result) == "/static/css/style.css"
+except Exception as e:
+    print(f"✗ Direct child access failed: {e}")
+
+print("\n=== Test 5: Multiple nesting levels ===")
+# Deeper nesting
+deep_app = Starlette()
+deep_app.mount('/api', app=Router(routes=[
+    Mount('/v1', app=Router(routes=[
+        Mount('/files', app=static_files_sim, name='files'),
+    ])),
+]))
+
+try:
+    result = deep_app.url_path_for('files', path='data.json')
+    print(f"✓ Deep nesting: {result}")
+    assert str(result) == "/api/v1/files/data.json"
+except Exception as e:
+    print(f"✗ Deep nesting failed: {e}")
+
+print("\n=== Test 6: Backward compatibility - mounts targeting themselves ===")
+# Mount that can be targeted directly (has a name)
+direct_mount = Router(routes=[
+    Route("/", dummy_endpoint, name="index")
+])
+
+app_direct = Starlette()
+app_direct.mount('/downloads', app=direct_mount, name='downloads')
+
+try:
+    # This should work - targeting the mount itself
+    result = app_direct.url_path_for('downloads', path='file.zip')
+    print(f"✓ Mount targeting itself: {result}")
+    assert str(result) == "/downloads/file.zip"
+except Exception as e:
+    print(f"✗ Mount self-targeting failed: {e}")
+
+print("\n=== All tests completed ===")

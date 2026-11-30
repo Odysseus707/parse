@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the CHARGELOSS flag propagation issue.
+
+According to JP-3560, when CHARGELOSS flag is set in an integration ramp, 
+all subsequent groups in the ramp should be flagged as CHARGELOSS as well.
+
+Current behavior: Only groups exceeding the threshold are flagged
+Expected behavior: Once any group is flagged, all subsequent groups should be flagged
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_test_ramp():
+    """Create a test ramp to demonstrate the issue."""
+    # Create a simple ramp: 1 integration, 6 groups, 1 row, 1 column
+    ngroups, nints, nrows, ncols = 6, 1, 1, 1
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=np.zeros_like(data), 
+                          pixeldq=np.zeros(shape=(nrows, ncols), dtype=np.uint32),
+                          groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    return ramp_model
+
+def test_current_behavior():
+    """Test the current behavior to show the issue."""
+    print("=== Testing Current CHARGELOSS Propagation Behavior ===")
+    
+    # Create test ramp
+    ramp_model = create_test_ramp()
+    
+    # Set up data where only early groups exceed threshold
+    signal_threshold = 20000.0
+    
+    # Group 0: low signal
+    ramp_model.data[0, 0, 0, 0] = 10000.0
+    
+    # Group 1: exceeds threshold -> should be flagged
+    ramp_model.data[0, 1, 0, 0] = 25000.0
+    
+    # Group 2: low signal -> should NOT be flagged individually
+    ramp_model.data[0, 2, 0, 0] = 15000.0
+    
+    # Group 3: low signal -> should NOT be flagged individually
+    ramp_model.data[0, 3, 0, 0] = 12000.0
+    
+    # Group 4: low signal -> should NOT be flagged individually  
+    ramp_model.data[0, 4, 0, 0] = 8000.0
+    
+    # Group 5: low signal -> should NOT be flagged individually
+    ramp_model.data[0, 5, 0, 0] = 5000.0
+    
+    print("Input data:")
+    for i in range(6):
+        exceeds = "EXCEEDS" if ramp_model.data[0, i, 0, 0] > signal_threshold else ""
+        print(f"  Group {i}: {ramp_model.data[0, i, 0, 0]:.1f} {exceeds}")
+    
+    # Apply charge migration
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    # Check results
+    CHLO = dqflags.group["CHARGELOSS"]
+    DNU = dqflags.group["DO_NOT_USE"]
+    CHLO_DNU = CHLO + DNU
+    
+    print("\nOutput GROUPDQ flags:")
+    for i in range(6):
+        flags = result.groupdq[0, i, 0, 0]
+        chlo_flagged = bool(flags & CHLO)
+        dnu_flagged = bool(flags & DNU)
+        print(f"  Group {i}: flags={flags}, CHARGELOSS={chlo_flagged}, DO_NOT_USE={dnu_flagged}")
+        
+    print("\n=== Analysis ===")
+    print("Current behavior: Only group 1 is flagged as CHARGELOSS (because it exceeds threshold)")
+    print("Expected behavior: Groups 1, 2, 3, 4, 5 should ALL be flagged as CHARGELOSS")
+    print("(Because once group 1 is flagged, all subsequent groups should be flagged too)")
+    
+    # Count how many groups are actually flagged
+    chlo_count = 0
+    for i in range(6):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            chlo_count += 1
+            
+    print(f"\nActual CHARGELOSS flags: {chlo_count}/5 subsequent groups flagged")
+    print(f"Expected CHARGELOSS flags: 5/5 subsequent groups flagged")
+    
+    return chlo_count == 5
+
+if __name__ == "__main__":
+    success = test_current_behavior()
+    if not success:
+        print("\n❌ ISSUE CONFIRMED: CHARGELOSS is not propagating to subsequent groups")
+    else:
+        print("\n✅ ISSUE FIXED: CHARGELOSS is properly propagating to subsequent groups")

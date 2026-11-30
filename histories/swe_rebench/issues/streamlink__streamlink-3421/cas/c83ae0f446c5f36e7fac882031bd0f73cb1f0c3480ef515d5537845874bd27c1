@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Debug why the Bloomberg pattern isn't matching
+"""
+
+import re
+
+# Bloomberg pattern
+pattern = r'(\w+):(["\']|\d?\.?\d+,|true|false|\[|{)'
+
+test_string = '{"existing":"value","default":true,"another":"value"}'
+
+print(f"Test string: {test_string}")
+print(f"Pattern: {pattern}")
+
+# Find all matches
+matches = list(re.finditer(pattern, test_string))
+
+if matches:
+    print(f"Found {len(matches)} matches:")
+    for match in matches:
+        print(f"  Match '{match.group()}' at positions {match.start()}-{match.end()}")
+        print(f"    Group 1 (key): '{match.group(1)}'")
+        print(f"    Group 2 (value start): '{match.group(2)}'")
+else:
+    print("No matches found")
+
+# Let's manually check what should match
+# Looking for "default":true
+# - "default" (word chars)  
+# - : (colon)
+# - true (should match the "true|false" part of the alternation)
+
+pos_default = test_string.find("default")
+print(f"\n'default' found at position {pos_default}")
+
+if pos_default >= 0:
+    substring = test_string[pos_default:]
+    print(f"Substring from 'default': {repr(substring)}")
+    
+    # Check if "default":true matches the pattern
+    # (\w+):(["\']|\d?\.?\d+,|true|false|\[|{)
+    # default:true
+    # \w+ matches "default"  
+    # : matches ":"
+    # true should match "true|false|\[|{"
+    
+    manual_check = re.match(r'(\w+):(["\']|\d?\.?\d+,|true|false|\[|{)', 'default":true,')
+    if manual_check:
+        print(f"Manual check SUCCESS: {manual_check.groups()}")
+    else:
+        print("Manual check FAILED")
+
+# The issue might be that we need to escape the pattern correctly
+# Let me test the exact pattern from Bloomberg
+bloomberg_pattern_raw = r'(\w+):(["\']|\d?\.?\d+,|true|false|\[|{)'
+print(f"\nRaw pattern: {bloomberg_pattern_raw}")
+
+# Let's test piece by piece
+test_cases = [
+    'default":true',
+    'default":true,',
+    '"default":true,',
+    'default:true',
+]
+
+for test_case in test_cases:
+    match_result = re.match(bloomberg_pattern_raw, test_case)
+    print(f"'{test_case}' -> {'MATCH' if match_result else 'NO MATCH'}")
+    if match_result:
+        print(f"  Groups: {match_result.groups()}")
+
+# Ah! I see the issue. In '"default":true,', the pattern 
+# (\w+):(["\']|\d?\.?\d+,|true|false|\[|{)
+# looks for:
+# - \w+ (word chars) -> "default" 
+# - : (colon) -> ":"
+# - ["\']|\d?\.?\d+,|true|false|\[|{ -> needs to match one of these
+
+# But after "default": comes a quote ", not true directly
+# So it should match the ["\'] part
+
+# Wait, let me re-read the Bloomberg pattern more carefully
+# The pattern is matching the START of the value, not the whole value
+
+correct_understanding = '''
+Bloomberg pattern: (\w+):(["\']|\d?\.?\d+,|true|false|\[|{)
+
+This matches:
+- Group 1: a word (the key)  
+- :
+- Group 2: the START of a value - either quote, digit, true, false, [, or {
+
+So for "default":true, it matches:
+- Group 1: "default" 
+- Group 2: "t" (start of true)
+
+Then the replacement "\1":\2 gives us "default":"t" 
+
+That's NOT what we want!
+'''
+
+print(correct_understanding)
+
+# Let me check the actual Bloomberg code to see how it's used
+# The replacement is r'"\1":\2' which puts quotes around the key and keeps the value start
+
+# But this means "default":true becomes "default":"t" which is wrong!
+
+# Let me look at the actual test to see what's supposed to happen
+# Maybe the pattern is designed to work with a different kind of input
+
+different_input = 'default:true,'  # No quotes around values
+print(f"Different input: {different_input}")
+match_diff = re.match(bloomberg_pattern_raw, different_input)
+if match_diff:
+    print(f"Match: {match_diff.groups()}")
+    replaced = re.sub(bloomberg_pattern_raw, r'"\1":\2', different_input)
+    print(f"Replaced: {replaced}")
+else:
+    print("No match")
+
+# So the Bloomberg pattern is designed for JavaScript where values might not be quoted
+# But Schoolism outputs JSON-style strings with quoted values
+
+# I need a different approach for Schoolism

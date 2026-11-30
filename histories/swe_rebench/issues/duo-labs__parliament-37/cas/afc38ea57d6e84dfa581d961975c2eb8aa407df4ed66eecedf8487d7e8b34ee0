@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+
+import sys
+sys.path.insert(0, '/workspace/duo-labs__parliament__0.3')
+
+def extract_resource_identifier_parts(arn_parts):
+    """Extract the meaningful resource identifier parts for comparison"""
+    if len(arn_parts) <= 5:
+        return None
+        
+    # Standard case: resource identifier is in position 5
+    if len(arn_parts) == 6:
+        return arn_parts[5]
+    
+    # Extended case: resource identifier spans positions 5+
+    # But we need to be smart about it
+    # If position 5 looks like a prefix and position 6 looks like the variable part,
+    # we might want to just use position 6
+    if len(arn_parts) >= 7:
+        # Check if position 5 is a simple identifier and position 6 is the variable part
+        pos5 = arn_parts[5]
+        pos6 = arn_parts[6]
+        
+        # Heuristic: if pos5 doesn't contain wildcards but pos6 does, 
+        # or if pos5 is short/simple and pos6 contains the pattern,
+        # then we probably want to focus on pos6
+        if ('*' not in pos5 and '*' in pos6) or (len(pos5) < 20 and '/' in pos6):
+            return pos6
+            
+        # Otherwise fall back to joining (but do it properly)
+        return ":".join(arn_parts[5:])
+        
+    return ":".join(arn_parts[5:])
+
+# Test with our cases
+test_cases = [
+    ("arn:*:s3:::*/*", "arn:aws:s3:::bucket/object"),
+    ("arn:*:redshift:*:*:dbuser:*/*", "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"),
+    ("arn:*:s3:::mybucket", "arn:*:s3:::mybucket")
+]
+
+for format_arn, resource_arn in test_cases:
+    format_parts = format_arn.split(":")
+    resource_parts = resource_arn.split(":")
+    
+    format_id = extract_resource_identifier_parts(format_parts)
+    resource_id = extract_resource_identifier_parts(resource_parts)
+    
+    print(f"Format: {format_arn}")
+    print(f"  → ID: '{format_id}'")
+    print(f"Resource: {resource_arn}")
+    print(f"  → ID: '{resource_id}'")
+    print()
+
+# But this approach is getting complex. Let me think of a simpler fix.
+
+# Actually, let me look at what the RIGHT fix should be.
+# The issue reported says that fnmatch works:
+
+import fnmatch
+pattern = "arn:*:redshift:*:*:dbuser:*/*"
+actual = "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+print(f"Direct fnmatch test:")
+print(f"  fnmatch('{pattern}', '{actual}'): {fnmatch.fnmatch(pattern, actual)}")
+
+# But that doesn't work according to the issue. Let me test the specific case they mentioned:
+pattern2 = "arn:*:redshift:*:*:dbuser:*/*"
+actual2 = "arn:aws:redshift:us-west-2:528741615426:dbuser:the_cluster/the_user"  # Different account
+print(f"  fnmatch('{pattern2}', '{actual2}'): {fnmatch.fnmatch(pattern2, actual2)}")
+
+# Hmm, let me check what they said worked:
+# They said regex translation works
+import re
+regex_pattern = fnmatch.translate("arn:*:redshift:*:*:dbuser:*/*")
+print(f"Regex pattern: {regex_pattern}")
+match_result = re.match(regex_pattern, "arn:aws:redshift:us-west-2:528741615426:dbuser:the_cluster/the_user")
+print(f"Regex match: {match_result}")
+
+# But the issue is that the current approach doesn't do this kind of matching.
+# It tries to do structural matching instead.
+
+# Let me think about the simplest fix that would work for this specific case.
+# The problem is in the joining logic. But maybe the real fix is earlier in the process?
+
+# Wait, let me re-read the issue more carefully.
+
+# The user says:
+# "All the logic in is_arn_match confuses me. I feel like there could be a simple glob check at the top to circumvent all that custom logic for special things like s3 buckets."
+
+# AND they say:
+# "However, interestingly, that doesn't work either???
+# >>> fnmatch.fnmatch('arn:*:redshift:*:*:dbuser:*/*', 'arn:aws:redshift:us-west-2:528741615426:dbuser:the_cluster/the_user')
+# False"
+
+# BUT:
+# "Which is weird, because translating to regex, then using that does work..."
+
+# So fnmatch doesn't work, but regex translation does.
+
+# This suggests that the issue might be deeper than just the joining logic.
+
+# But let me stay focused on the immediate problem. 
+# The current function tries to do structural matching.
+# For the Redshift case, it should compare '*/*' with 'the_cluster/the_user'.
+# Instead it compares 'dbuser:*/*' with 'dbuser:the_cluster/the_user'.
+
+# So the fix might be to detect when we have this pattern and extract appropriately.
+
+# Simple heuristic: if both ARNs have the same structure and position 5 matches,
+# then compare position 6 with position 6.
+
+def better_extract_resource_id(arn_parts, resource_type):
+    """Better extraction of resource identifier for matching"""
+    if len(arn_parts) <= 5:
+        return ""
+        
+    # If we have exactly 6 parts, use position 5 (standard case)
+    if len(arn_parts) == 6:
+        return arn_parts[5]
+        
+    # If we have 7+ parts, check if position 5 is a simple identifier
+    # and subsequent parts contain the actual resource specification
+    if len(arn_parts) >= 7:
+        pos5 = arn_parts[5]
+        # If pos5 looks like a resource type identifier (short, no wildcards in standard case)
+        # and pos6 contains the pattern/actual resource...
+        if len(pos5) <= 20 and ('/' in arn_parts[6] or '*' in arn_parts[6]):
+            return arn_parts[6]  # Return just the variable part
+            
+    # Fall back to joining all resource parts
+    return ":".join(arn_parts[5:])
+
+# Test this approach
+print("=== Better extraction approach ===")
+for format_arn, resource_arn in test_cases:
+    format_parts = format_arn.split(":")
+    resource_parts = resource_arn.split(":")
+    
+    format_id = better_extract_resource_id(format_parts, "")
+    resource_id = better_extract_resource_id(resource_parts, "")
+    
+    print(f"Format: {format_arn}")
+    print(f"  → ID: '{format_id}'")
+    print(f"Resource: {resource_arn}")
+    print(f"  → ID: '{resource_id}'")
+    
+    # Test if pattern matching would work now
+    if '*' in format_id or '*' in resource_id:
+        # Try the pattern matching approach that worked in the issue
+        try:
+            regex_pattern = fnmatch.translate(format_id)
+            match_result = re.match(regex_pattern, resource_id)
+            print(f"  Regex match: {match_result is not None}")
+        except:
+            print(f"  Regex match: Error")
+    else:
+        print(f"  Exact match: {format_id == resource_id}")
+    print()

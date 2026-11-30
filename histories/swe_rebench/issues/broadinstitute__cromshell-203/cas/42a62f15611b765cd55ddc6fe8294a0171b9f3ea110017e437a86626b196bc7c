@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+
+"""
+Additional edge case tests for update-server command
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+def test_update_server_preserves_other_config_values():
+    """Test that update-server preserves other config values"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        env = os.environ.copy()
+        env['CROMSHELL_CONFIG'] = temp_dir
+        
+        config_path = Path(temp_dir) / '.cromshell' / 'cromshell_config.json'
+        
+        # Initialize config
+        subprocess.run(['python', '-m', 'cromshell', 'version'], 
+                      capture_output=True, cwd='/workspace/broadinstitute__cromshell__2.0', env=env)
+        
+        # Manually add another config value to test preservation
+        with open(config_path, 'r') as f:
+            config_data = json.load(f)
+        
+        config_data['custom_field'] = 'custom_value'
+        config_data['nested'] = {'key': 'value'}
+        
+        with open(config_path, 'w') as f:
+            json.dump(config_data, f, indent=2)
+        
+        # Update server
+        result = subprocess.run(
+            ['python', '-m', 'cromshell', 'update-server', 'https://preservation-test.com'],
+            capture_output=True,
+            text=True,
+            cwd='/workspace/broadinstitute__cromshell__2.0',
+            env=env
+        )
+        
+        # Check that other values are preserved
+        with open(config_path, 'r') as f:
+            updated_config = json.load(f)
+        
+        success = (
+            updated_config.get('cromwell_server') == 'https://preservation-test.com' and
+            updated_config.get('custom_field') == 'custom_value' and
+            updated_config.get('nested', {}).get('key') == 'value' and
+            updated_config.get('requests_timeout') == 5
+        )
+        
+        if success:
+            print("✓ Config preservation test passed")
+            return True
+        else:
+            print("✗ Config preservation test failed")
+            print(f"Updated config: {updated_config}")
+            return False
+
+def test_update_server_without_scheme_fails():
+    """Test that URLs without http/https scheme are rejected"""
+    test_cases = [
+        'localhost:8000',
+        'ftp://example.com',
+        'example.com',
+        'www.google.com',
+        ''
+    ]
+    
+    success_count = 0
+    
+    for test_url in test_cases:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env = os.environ.copy()
+            env['CROMSHELL_CONFIG'] = temp_dir
+            
+            # Initialize config
+            subprocess.run(['python', '-m', 'cromshell', 'version'], 
+                          capture_output=True, cwd='/workspace/broadinstitute__cromshell__2.0', env=env)
+            
+            result = subprocess.run(
+                ['python', '-m', 'cromshell', 'update-server', test_url],
+                capture_output=True,
+                text=True,
+                cwd='/workspace/broadinstitute__cromshell__2.0',
+                env=env
+            )
+            
+            if result.returncode != 0:
+                success_count += 1
+                print(f"✓ Correctly rejected: {test_url}")
+            else:
+                print(f"✗ Should have rejected: {test_url}")
+    
+    if success_count == len(test_cases):
+        print("✓ All invalid URL tests passed")
+        return True
+    else:
+        print(f"✗ Some invalid URLs were not rejected ({success_count}/{len(test_cases)})")
+        return False
+
+if __name__ == '__main__':
+    print("Testing edge cases for update-server command...")
+    
+    test1 = test_update_server_preserves_other_config_values()
+    test2 = test_update_server_without_scheme_fails()
+    
+    print(f"\nResults:")
+    print(f"Config preservation: {'✓' if test1 else '✗'}")
+    print(f"URL validation: {'✓' if test2 else '✗'}")
+    
+    if test1 and test2:
+        print("\n✓ All edge case tests passed!")
+    else:
+        print("\n✗ Some edge case tests failed")

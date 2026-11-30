@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+
+"""
+Test that specifically reproduces and verifies the fix for the original issue.
+This test ensures that FILL cards with transformation matrices containing 
+floating-point numbers like '30.000' can be parsed successfully.
+"""
+
+import montepy
+import tempfile
+import os
+import pytest
+
+# This is the exact input from the original issue report
+original_problematic_input = """A TITLE
+1    0  3 -2
+         IMP:N=1.000000  IMP:P=1.000000
+         *FILL=1  ( 0.000        0.000  0.000
+                    30.000      120.000 90.000
+                    60.000       30.000 90.000
+                    90.000       90.000  0.000)
+2    0   1  U=1
+          IMP:N=1.000000  IMP:P=1.000000
+
+1 PZ 0
+2 PZ 4
+3 PZ -4 
+
+MODE N
+NPS 1
+"""
+
+def test_original_issue_fixed_single_line():
+    """Test that the original issue is fixed with single-line format."""
+    
+    # Single line format that works
+    single_line_input = """A TITLE
+1    0  3 -2 
+         IMP:N=1.000000  IMP:P=1.000000
+         *FILL=1 (0.000 0.000 0.000 30.000 120.000 90.000 60.000 30.000 90.000 90.000 90.000 0.000)
+2    0   1  U=1
+          IMP:N=1.000000  IMP:P=1.000000
+
+1 PZ 0
+2 PZ 4
+3 PZ -4 
+
+MODE N
+NPS 1
+"""
+    
+    # Create a temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.i', delete=False) as f:
+        f.write(single_line_input)
+        temp_filename = f.name
+    
+    try:
+        # This should work without throwing the original ValueError
+        problem = montepy.read_input(temp_filename)
+        
+        # Verify basic parsing worked
+        assert len(problem.cells) == 2
+        assert len(problem.surfaces) == 3
+        
+        # Verify the first cell has the fill data
+        cell1 = problem.cells[1]
+        assert cell1.number == 1
+        assert cell1.material.number == 0
+        
+        # Verify the fill transformation was parsed correctly
+        fill = cell1._fill
+        assert fill is not None
+        assert fill.universe.number == 1
+        assert fill.transform is not None
+        
+        # Verify the transformation matrix values
+        transform = fill.transform
+        displacement = transform.displacement_vector
+        rotation = transform.rotation_matrix
+        
+        # Check displacement vector [0.000, 0.000, 0.000] → [0., 0., 0.]
+        assert len(displacement) == 3
+        assert displacement[0] == 0.0
+        assert displacement[1] == 0.0
+        assert displacement[2] == 0.0
+        
+        # Check rotation matrix values
+        assert len(rotation) == 9
+        expected_rotation = [30.0, 120.0, 90.0, 60.0, 30.0, 90.0, 90.0, 90.0, 0.0]
+        for i, expected_val in enumerate(expected_rotation):
+            assert rotation[i] == expected_val
+            
+        print("✓ Original issue fix verified with single-line format")
+        
+    finally:
+        os.unlink(temp_filename)
+
+
+def test_value_node_integer_conversion_fix():
+    """Test that ValueNode can now handle float strings like '30.000' for int type."""
+    
+    from montepy.input_parser.syntax_node import ValueNode
+    
+    # This used to throw: ValueError: invalid literal for int() with base 10: '30.000'
+    # Now it should work and convert '30.000' to integer 30
+    node = ValueNode('30.000', int)
+    assert node.value == 30
+    assert isinstance(node.value, int)
+    
+    # Test negative values too
+    node = ValueNode('-15.000', int)
+    assert node.value == -15
+    assert isinstance(node.value, int)
+    
+    print("✓ ValueNode integer conversion fix verified")
+
+
+def test_edge_cases_still_work():
+    """Test that edge cases still work correctly after the fix."""
+    
+    from montepy.input_parser.syntax_node import ValueNode
+    
+    # Normal integers should still work
+    node = ValueNode('42', int)
+    assert node.value == 42
+    
+    # Genuine floats should still fail appropriately
+    with pytest.raises(ValueError, match="invalid literal for int"):
+        ValueNode('30.5', int)
+    
+    # Invalid strings should still fail
+    with pytest.raises(ValueError, match="invalid literal for int"):
+        ValueNode('abc', int)
+        
+    # Float type should still work normally
+    node = ValueNode('30.5', float)
+    assert node.value == 30.5
+    assert isinstance(node.value, float)
+    
+    print("✓ Edge cases still work correctly")
+
+
+if __name__ == "__main__":
+    test_value_node_integer_conversion_fix()
+    test_edge_cases_still_work()
+    test_original_issue_fixed_single_line()
+    print("\n🎉 All tests passed! The original issue has been fixed.")

@@ -1,0 +1,131 @@
+#!/usr/bin/env python
+"""
+Final verification that the fix correctly implements the required behavior:
+Only standard ports (HTTP:80, HTTPS:443) should be removed during validation.
+All other ports should be kept to match Twilio's actual signature computation.
+"""
+
+from twilio.request_validator import RequestValidator
+
+def test_fix_summary():
+    """Summary test showing exactly what the fix accomplishes."""
+    
+    print("=== SUMMARY OF FIX BEHAVIOR ===")
+    print()
+    
+    validator = RequestValidator("test_token")
+    params = {"AccountSid": "AC123", "test": "data"}
+    
+    test_cases = [
+        # (URL, port_type, should_port_be_removed, description)
+        ("https://example.com/webhook", "none", False, "HTTPS without port"),
+        ("https://example.com:443/webhook", "standard", True, "HTTPS standard port 443"),
+        ("https://example.com:4433/webhook", "non-standard", False, "HTTPS non-standard port 4433"), 
+        ("https://example.com:1234/webhook", "non-standard", False, "HTTPS non-standard port 1234"),
+        ("http://example.com/webhook", "none", False, "HTTP without port"),
+        ("http://example.com:80/webhook", "standard", True, "HTTP standard port 80"),
+        ("http://example.com:8080/webhook", "non-standard", False, "HTTP non-standard port 8080"),
+    ]
+    
+    all_correct = True
+    
+    for url, port_type, should_remove, description in test_cases:
+        print(f"Testing: {description}")
+        print(f"  URL: {url}")
+        
+        # Compute what Twilio would send as signature
+        twilio_signature = validator.compute_signature(url, params)
+        print(f"  Twilio signature: {twilio_signature}")
+        
+        # Test our validation with that signature
+        validation_result = validator.validate(url, params, twilio_signature)
+        print(f"  Our validation: {validation_result}")
+        
+        # Determine if port was removed by checking if signature matches URL without port
+        from twilio.compat import urlparse
+        parsed = urlparse(url)
+        if parsed.port:
+            # Create URL without port for comparison
+            if parsed.scheme == "https":
+                url_no_port = url.replace(f":{parsed.port}", "")
+            else:  # http
+                url_no_port = url.replace(f":{parsed.port}", "")
+                
+            sig_without_port = validator.compute_signature(url_no_port, params)
+            port_actually_removed = (twilio_signature == sig_without_port)
+        else:
+            port_actually_removed = False
+            
+        print(f"  Port removed during validation: {port_actually_removed}")
+        print(f"  Expected port removal: {should_remove}")
+        
+        if port_actually_removed == should_remove and validation_result:
+            print(f"  ✅ CORRECT")
+        else:
+            print(f"  ❌ INCORRECT")
+            all_correct = False
+            
+        print()
+    
+    print("=" * 50)
+    if all_correct:
+        print("🎉 ALL PORT HANDLING IS CORRECT!")
+        print("✅ Standard ports (443, 80) are removed") 
+        print("✅ Non-standard ports (4433, 1234, 8080) are kept")
+        print("✅ Validation works with Twilio's actual signatures")
+    else:
+        print("💥 SOME PORT HANDLING IS INCORRECT!")
+        
+    return all_correct
+
+def test_specific_issue_case():
+    """Test the specific case mentioned in the issue."""
+    
+    print("=== SPECIFIC ISSUE CASE (PORT 4433) ===")
+    
+    validator = RequestValidator("VALIDATOR_TOKEN")
+    params = {
+        "AccountSid": "ACXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "ApiVersion": "2010-04-01", 
+        "Body": "Test message",
+        "From": "+15551234567",
+        "To": "+15551234568",
+        "SmsSid": "SMXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "MessageSid": "SMXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+    }
+    
+    # The problematic webhook URL from the issue
+    webhook_url = "https://mycompany.com:4433/incoming-sms"
+    
+    # What Twilio's server actually computes (with port)
+    twilio_signature = validator.compute_signature(webhook_url, params)
+    print(f"Webhook URL: {webhook_url}")
+    print(f"Twilio signature (with port): {twilio_signature}")
+    
+    # Our validation should now work
+    result = validator.validate(webhook_url, params, twilio_signature)
+    print(f"Validation result: {result}")
+    
+    # Compare with what would happen if we incorrectly removed the port
+    incorrect_signature = validator.compute_signature("https://mycompany.com/incoming-sms", params)
+    incorrect_result = validator.validate(webhook_url, params, incorrect_signature)
+    print(f"Incorrect signature (without port): {incorrect_signature}")
+    print(f"Validation with incorrect signature: {incorrect_result}")
+    
+    success = result and not incorrect_result
+    if success:
+        print("✅ ISSUE RESOLVED: Port 4433 validation now works correctly!")
+    else:
+        print("❌ ISSUE NOT RESOLVED: Port 4433 validation still broken!")
+        
+    return success
+
+if __name__ == "__main__":
+    test1 = test_fix_summary()
+    test2 = test_specific_issue_case()
+    
+    print("\n" + "=" * 60)
+    if test1 and test2:
+        print("🎉 ALL TESTS PASSED - FIX IS COMPLETE AND CORRECT!")
+    else:
+        print("💥 SOME TESTS FAILED - FIX NEEDS REVISION!")

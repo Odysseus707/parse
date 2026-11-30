@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Upstage Embedding issue.
+This script demonstrates the problem where Upstage embedding models
+fail when trying to use tiktoken tokenization.
+"""
+
+import sys
+import traceback
+from unittest.mock import Mock
+
+# Mock the UpstageEmbedding to simulate the issue
+class MockUpstageEmbedding:
+    def __init__(self):
+        self.model_name = "solar-embedding-1-mini"  # Example Upstage model name
+    
+    def __class__(self):
+        # Simulate that this is an instance of OpenAIEmbedding
+        return MockOpenAIEmbedding
+
+class MockOpenAIEmbedding:
+    """Mock OpenAIEmbedding class"""
+    pass
+
+# Mock the tiktoken encoding_for_model to simulate the failure
+import tiktoken
+
+def mock_encoding_for_model_failure(model_name):
+    """Simulate tiktoken failure for Upstage models"""
+    if "solar" in model_name.lower() or "upstage" in model_name.lower():
+        raise KeyError(f"No tokenizer available for model '{model_name}'")
+    # For other models, return a mock encoder
+    return MockTokenizer()
+
+class MockTokenizer:
+    def encode(self, text):
+        # Simple mock encoding
+        return [1, 2, 3]  # Mock tokens
+    
+    def decode(self, tokens):
+        # Simple mock decoding
+        return "truncated text"
+
+# Save original function
+original_encoding_for_model = tiktoken.encoding_for_model
+
+def test_current_behavior():
+    """Test the current problematic behavior"""
+    print("=== Testing Current Behavior ===")
+    
+    # Monkey patch tiktoken to simulate the error
+    tiktoken.encoding_for_model = mock_encoding_for_model_failure
+    
+    try:
+        # Import the problematic function
+        from autorag.utils.util import openai_truncate_by_token
+        
+        # Test with a regular OpenAI model (should work)
+        print("Testing with regular OpenAI model...")
+        result = openai_truncate_by_token(["Hello world"], 100, "text-embedding-ada-002")
+        print(f"✓ Regular OpenAI model works: {result}")
+        
+        # Test with Upstage model (should fail)
+        print("Testing with Upstage model...")
+        try:
+            result = openai_truncate_by_token(["Hello world"], 100, "solar-embedding-1-mini")
+            print(f"✗ Unexpected success: {result}")
+        except Exception as e:
+            print(f"✓ Expected failure for Upstage model: {type(e).__name__}: {e}")
+            
+    except ImportError as e:
+        print(f"Import error: {e}")
+    finally:
+        # Restore original function
+        tiktoken.encoding_for_model = original_encoding_for_model
+
+def test_vectorstore_truncation():
+    """Test the vector store truncation issue"""
+    print("\n=== Testing VectorStore Truncation Issue ===")
+    
+    # Monkey patch tiktoken to simulate the error
+    tiktoken.encoding_for_model = mock_encoding_for_model_failure
+    
+    try:
+        from autorag.vectordb.base import BaseVectorStore
+        
+        # Create a mock vector store with Upstage embedding
+        class MockVectorStore(BaseVectorStore):
+            def __init__(self):
+                # Don't call super().__init__ to avoid real embedding initialization
+                self.embedding = MockUpstageEmbedding()
+                self.embedding_batch = 100
+            
+            async def add(self, ids, texts):
+                pass
+            
+            async def query(self, queries, top_k, **kwargs):
+                pass
+            
+            async def fetch(self, ids):
+                pass
+            
+            async def is_exist(self, ids):
+                pass
+            
+            async def delete(self, ids):
+                pass
+        
+        # Test the truncated_inputs method
+        mock_store = MockVectorStore()
+        test_inputs = ["This is a test input that should be truncated"]
+        
+        print("Testing truncated_inputs with Upstage embedding...")
+        try:
+            result = mock_store.truncated_inputs(test_inputs)
+            print(f"✗ Unexpected success: {result}")
+        except Exception as e:
+            print(f"✓ Expected failure for Upstage embedding: {type(e).__name__}: {e}")
+            traceback.print_exc()
+            
+    except Exception as e:
+        print(f"Error in test: {e}")
+        traceback.print_exc()
+    finally:
+        # Restore original function
+        tiktoken.encoding_for_model = original_encoding_for_model
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_vectorstore_truncation()
+    print("\n=== Reproduction Complete ===")

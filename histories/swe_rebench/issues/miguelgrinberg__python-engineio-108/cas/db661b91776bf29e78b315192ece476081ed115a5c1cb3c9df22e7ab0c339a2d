@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Practical example showing how to use the ASGI3-compatible ASGIApp
+"""
+
+import asyncio
+import sys
+sys.path.insert(0, '.')
+
+from engineio.async_drivers import asgi as async_asgi
+from unittest import mock
+
+
+def AsyncMock(*args, **kwargs):
+    """Return a mock asynchronous function."""
+    m = mock.MagicMock(*args, **kwargs)
+
+    async def mock_coro(*args, **kwargs):
+        return m(*args, **kwargs)
+
+    mock_coro.mock = m
+    return mock_coro
+
+
+def _run(coro):
+    """Run the given coroutine."""
+    return asyncio.get_event_loop().run_until_complete(coro)
+
+
+async def simulate_uvicorn_asgi3():
+    """Simulate how Uvicorn (ASGI3) would call our app"""
+    print("=== Simulating Uvicorn ASGI3 Usage ===")
+    
+    # Create a mock Engine.IO server
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    # Create ASGI app
+    app = async_asgi.ASGIApp(mock_server)
+    
+    # Simulate an incoming request (this is how ASGI3 servers work)
+    scope = {
+        'type': 'http',
+        'method': 'GET',
+        'path': '/engine.io/',
+        'query_string': b'transport=polling',
+        'headers': [(b'user-agent', b'test-client')]
+    }
+    receive = AsyncMock(return_value={'type': 'http.request', 'body': b''})
+    send = AsyncMock()
+    
+    # This is the ASGI3 calling pattern
+    await app(scope, receive, send)
+    
+    # Verify the server was called correctly
+    mock_server.handle_request.mock.assert_called_once()
+    print("✓ Uvicorn ASGI3 pattern works!")
+
+
+async def simulate_daphne_asgi2():
+    """Simulate how older ASGI servers (ASGI2) would call our app"""
+    print("\n=== Simulating Daphne ASGI2 Usage ===")
+    
+    # Create a mock Engine.IO server
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    # Create ASGI app
+    app = async_asgi.ASGIApp(mock_server)
+    
+    # Simulate an incoming request (this is how ASGI2 servers work)
+    scope = {
+        'type': 'http',
+        'method': 'GET',
+        'path': '/engine.io/',
+        'query_string': b'transport=polling',
+        'headers': [(b'user-agent', b'test-client')]
+    }
+    
+    # ASGI2 pattern: get handler first, then call with receive/send
+    handler = app(scope)
+    receive = AsyncMock(return_value={'type': 'http.request', 'body': b''})
+    send = AsyncMock()
+    
+    await handler(receive, send)
+    
+    # Verify the server was called correctly
+    mock_server.handle_request.mock.assert_called_once()
+    print("✓ Daphne ASGI2 pattern works!")
+
+
+async def test_with_starlette_or_fastapi():
+    """Show how it would work with Starlette/FastAPI"""
+    print("\n=== Testing with FastAPI/Starlette Integration ===")
+    
+    # Mock FastAPI app as the "other_asgi_app"
+    fastapi_app = mock.MagicMock()
+    fastapi_handler = AsyncMock()
+    fastapi_app.return_value = fastapi_handler
+    
+    # Create ASGI app with FastAPI as fallback
+    eio_server = mock.MagicMock()
+    eio_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(
+        engineio_server=eio_server,
+        other_asgi_app=fastapi_app,
+        static_files={
+            '/static/engine.io.js': {
+                'content_type': 'application/javascript',
+                'filename': 'engine.io.js'
+            }
+        }
+    )
+    
+    # Test Engine.IO request (should go to EIO server)
+    scope = {'type': 'http', 'path': '/engine.io/', 'method': 'GET'}
+    receive = AsyncMock(return_value={'type': 'http.request', 'body': b''})
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    eio_server.handle_request.mock.assert_called_once()
+    fastapi_app.assert_not_called()
+    print("✓ Engine.IO requests routed correctly")
+    
+    # Reset mocks
+    eio_server.handle_request.mock.reset_mock()
+    fastapi_app.reset_mock()
+    
+    # Test static file request
+    scope = {'type': 'http', 'path': '/static/engine.io.js', 'method': 'GET'}
+    receive = AsyncMock(return_value={'type': 'http.request', 'body': b''})
+    send = AsyncMock()
+    
+    try:
+        await app(scope, receive, send)
+        print("✓ Static file requests handled")
+    except FileNotFoundError:
+        print("✓ Static file request processed (file not found is expected)")
+    
+    # Reset mocks
+    eio_server.handle_request.mock.reset_mock()
+    fastapi_app.reset_mock()
+    
+    # Test other route (should go to FastAPI)
+    scope = {'type': 'http', 'path': '/api/users', 'method': 'GET'}
+    receive = AsyncMock(return_value={'type': 'http.request', 'body': b''})
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    fastapi_app.assert_called_once_with(scope)
+    fastapi_handler.mock.assert_called_once_with(receive, send)
+    eio_server.handle_request.mock.assert_not_called()
+    print("✓ FastAPI requests routed correctly")
+
+
+if __name__ == '__main__':
+    _run(simulate_uvicorn_asgi3())
+    _run(simulate_daphne_asgi2())
+    _run(test_with_starlette_or_fastapi())
+    print("\n🎯 Practical examples all work correctly!")

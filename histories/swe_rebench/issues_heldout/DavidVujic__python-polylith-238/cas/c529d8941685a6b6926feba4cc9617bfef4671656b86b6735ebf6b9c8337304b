@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""
+Full reproduction of the poly check --strict issue with JWT.
+"""
+
+import tempfile
+import os
+from pathlib import Path
+import sys
+
+# Add the components to the path so we can import polylith modules
+sys.path.insert(0, '/workspace/DavidVujic__python-polylith__stable-37')
+
+from polylith import check, distributions, libs, imports, workspace
+from polylith.commands import check as check_command
+from polylith.check import report as check_report
+
+
+def create_test_workspace():
+    """Create a minimal workspace with JWT import."""
+    temp_dir = Path(tempfile.mkdtemp(prefix="poly_test_"))
+    print(f"Created test workspace: {temp_dir}")
+    
+    # Create the basic structure
+    (temp_dir / "bases").mkdir(exist_ok=True)
+    (temp_dir / "components").mkdir(exist_ok=True)
+    (temp_dir / "projects").mkdir(exist_ok=True)
+    
+    # Create a component that imports jwt
+    auth_component_dir = temp_dir / "components" / "auth"
+    auth_component_dir.mkdir(parents=True)
+    
+    auth_file = auth_component_dir / "auth_service.py"
+    auth_file.write_text("""
+# This component imports JWT
+import jwt
+from jwt import encode, decode
+
+def create_token(payload, secret):
+    return encode(payload, secret, algorithm='HS256')
+""")
+    
+    # Create a workspace.toml
+    workspace_file = temp_dir / "workspace.toml"
+    workspace_file.write_text("""
+[tool.polylith]
+namespace = "test"
+
+[tool.polylith.workspace]
+projects = ["test-project"]
+
+[tool.polylith.components.auth]
+""")
+    
+    # Create a minimal project
+    project_dir = temp_dir / "projects" / "test-project"
+    project_dir.mkdir(parents=True)
+    
+    pyproject_file = project_dir / "pyproject.toml"
+    pyproject_file.write_text("""
+[tool.poetry]
+name = "test-project"
+version = "0.1.0"
+description = ""
+authors = []
+
+[tool.poetry.dependencies]
+python = "^3.9"
+pyjwt = "^2.10.0"
+
+[tool.poetry.group.dev.dependencies]
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.polylith]
+namespace = "test"
+
+[tool.polylith.base]
+name = "test-base"
+
+[tool.polylith.component]
+name = "auth"
+""")
+    
+    return temp_dir
+
+
+def simulate_poly_check(workspace_path):
+    """Simulate the poly check --strict command."""
+    print("=== Simulating poly check --strict ===")
+    
+    # Change to workspace directory
+    original_cwd = os.getcwd()
+    os.chdir(workspace_path)
+    
+    try:
+        # This mimics what the check command does
+        from polylith.workspace import parser
+        
+        # Parse workspace data
+        namespace = "test"
+        root = Path(".")
+        
+        # Get project data
+        project_data = {
+            "name": "test-project",
+            "type": "development", 
+            "deps": {
+                "items": {"pyjwt": "^2.10.0"},
+                "source": "pyproject.toml"
+            },
+            "components": ["auth"],
+            "bases": []
+        }
+        
+        # Collect imports from components
+        components_paths = workspace.paths.collect_components_paths(root, namespace, {"auth"})
+        all_imports_in_components = imports.fetch_all_imports(components_paths)
+        
+        print(f"All imports found: {all_imports_in_components}")
+        
+        # Extract third-party imports
+        third_party_imports = libs.extract_third_party_imports(all_imports_in_components, namespace)
+        print(f"Third-party imports: {third_party_imports}")
+        
+        # Collect known libraries
+        options = {"alias": [], "strict": True, "verbose": False, "quiet": False}
+        collected_libs = distributions.known_aliases_and_sub_dependencies(
+            project_data["deps"], options["alias"], options
+        )
+        
+        print(f"Known libraries: {sorted(collected_libs)}")
+        
+        # Calculate the difference (this is where the bug manifests)
+        brick_imports = {"components": third_party_imports, "bases": {}}
+        
+        from polylith.libs.report import calculate_diff
+        libs_diff = calculate_diff(brick_imports, collected_libs, is_strict=True)
+        
+        print(f"Libraries reported as missing: {libs_diff}")
+        
+        # This should be empty if the fix works
+        if libs_diff:
+            print("❌ BUG CONFIRMED: JWT library incorrectly reported as missing!")
+            print(f"   Import name 'jwt' not matched with distribution 'PyJWT'")
+        else:
+            print("✅ FIXED: JWT library correctly recognized!")
+            
+        return libs_diff
+        
+    finally:
+        os.chdir(original_cwd)
+
+
+def demonstrate_name_mismatch():
+    """Demonstrate the core naming mismatch issue."""
+    print("\n=== Demonstrating Core Naming Issue ===")
+    
+    # Get actual distribution data
+    dists = distributions.get_distributions()
+    dist_packages = distributions.distributions_packages(dists)
+    
+    # Find JWT distribution
+    jwt_dist_name = None
+    jwt_packages = []
+    for dist_name, packages in dist_packages.items():
+        if 'jwt' in dist_name.lower():
+            jwt_dist_name = dist_name
+            jwt_packages = packages
+            break
+    
+    if not jwt_dist_name:
+        print("❌ JWT distribution not found!")
+        return
+        
+    print(f"Actual distribution name: {jwt_dist_name}")  # PyJWT
+    print(f"Packages provided: {jwt_packages}")         # ['jwt']
+    
+    # The problem: these don't match
+    scenarios = [
+        ("Import name", "jwt"),           # What you write in code: import jwt
+        ("PyPI package name", "pyjwt"),   # What you install: pip install pyjwt  
+        ("Distribution name", jwt_dist_name),  # What's registered: PyJWT
+    ]
+    
+    print("\nName mismatch scenarios:")
+    for desc, name in scenarios:
+        in_dist_packages = name in dist_packages
+        print(f"  {desc:20}: {name:10} -> in dist_packages: {in_dist_packages}")
+    
+    print(f"\nNone of the common names match the distribution key '{jwt_dist_name}'!")
+
+
+if __name__ == "__main__":
+    demonstrate_name_mismatch()
+    
+    # Create test workspace
+    workspace_path = create_test_workspace()
+    
+    # Simulate the check
+    missing_libs = simulate_poly_check(workspace_path)
+    
+    print(f"\n=== Summary ===")
+    print(f"Workspace: {workspace_path}")
+    print(f"Missing libraries: {missing_libs}")
+    
+    # Cleanup
+    import shutil
+    # shutil.rmtree(workspace_path)  # Commented out for inspection

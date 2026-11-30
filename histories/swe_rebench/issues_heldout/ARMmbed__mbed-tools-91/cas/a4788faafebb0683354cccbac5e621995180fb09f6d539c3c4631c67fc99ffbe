@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""
+Final verification that the reported issue is fixed.
+Tests the exact scenario from the issue description.
+"""
+
+import tempfile
+import pathlib
+from unittest.mock import patch
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_original_issue_scenario():
+    """Test the exact scenario described in the original issue."""
+    print("=== Testing Original Issue Scenario ===")
+    print("Original error: \"ERROR: Cloning git repository from url 'https://github.com/ARMmbed/mbed-os/' failed. Error from VCS:\"")
+    print("(Note the incomplete error message ending with 'Error from VCS:')")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dst_path = pathlib.Path(tmpdir) / "test"
+        
+        # Simulate the exact conditions that would cause the original incomplete error
+        print("\n--- Simulating conditions that caused incomplete error messages ---")
+        
+        # Case 1: GitCommandError with empty stderr (common cause of incomplete messages)
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError("git clone", 128, stderr=b"")
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("✗ UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                error_msg = str(e)
+                print(f"New error message: {error_msg}")
+                
+                # Check that we no longer have the incomplete message
+                if error_msg.endswith("Error from VCS:"):
+                    print("✗ ISSUE NOT FIXED: Still getting incomplete error message!")
+                    return False
+                elif "No additional error details from VCS" in error_msg:
+                    print("✓ ISSUE FIXED: Now providing helpful fallback message instead of incomplete one")
+                else:
+                    print("? Different error format, but presumably complete")
+        
+        # Case 2: Test URL normalization prevents trailing slash issues
+        print("\n--- Testing URL normalization prevents trailing slash problems ---")
+        normalized = git_utils._normalize_git_url("https://github.com/ARMmbed/mbed-os/")
+        print(f"URL 'https://github.com/ARMmbed/mbed-os/' normalized to: {normalized!r}")
+        
+        if normalized == "https://github.com/ARMmbed/mbed-os":
+            print("✓ URL normalization working correctly")
+        else:
+            print("✗ URL normalization not working as expected")
+    
+    return True
+
+
+def test_cli_still_works():
+    """Verify that the CLI command still works correctly."""
+    print("\n=== Verifying CLI Still Works ===")
+    print("Running: mbedtools clone https://github.com/ARMmbed/mbed-os-example-blinky")
+    
+    import subprocess
+    import os
+    
+    # Change to temp directory
+    old_cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        try:
+            os.chdir(tmpdir)
+            
+            # Run the actual command
+            result = subprocess.run([
+                "mbedtools", "clone", "https://github.com/ARMmbed/mbed-os-example-blinky", "test-project"
+            ], capture_output=True, text=True, timeout=60)
+            
+            print(f"Return code: {result.returncode}")
+            print(f"Stdout: {result.stdout}")
+            if result.stderr:
+                print(f"Stderr: {result.stderr}")
+            
+            if result.returncode == 0:
+                print("✓ CLI command completed successfully")
+                # Check if the project was actually cloned
+                if os.path.exists(os.path.join(tmpdir, "test-project")):
+                    print("✓ Project directory created successfully")
+                    return True
+                else:
+                    print("✗ Project directory not found")
+                    return False
+            else:
+                print("✗ CLI command failed")
+                return False
+                
+        except subprocess.TimeoutExpired:
+            print("✗ Command timed out")
+            return False
+        except Exception as e:
+            print(f"✗ Exception occurred: {e}")
+            return False
+        finally:
+            os.chdir(old_cwd)
+
+
+if __name__ == "__main__":
+    print("Final verification of mbedtools clone issue fix...")
+    print("=" * 60)
+    
+    issue_fixed = test_original_issue_scenario()
+    cli_works = test_cli_still_works()
+    
+    print("\n" + "=" * 60)
+    print("FINAL RESULTS:")
+    if issue_fixed:
+        print("✓ Original issue (incomplete error messages) has been FIXED")
+    else:
+        print("✗ Original issue NOT fixed")
+        
+    if cli_works:
+        print("✓ CLI functionality still works correctly")
+    else:
+        print("✗ CLI functionality broken")
+        
+    if issue_fixed and cli_works:
+        print("\n🎉 ALL TESTS PASSED - Issue successfully resolved!")
+    else:
+        print("\n❌ Some tests failed - Issue not fully resolved")

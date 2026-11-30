@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Script to reproduce the 304 documentation issue"""
+
+from flask import Flask
+import json
+import http
+
+from flask_smorest import Api, Blueprint
+from flask_smorest.error_handler import ErrorSchema
+
+
+def test_current_behavior():
+    """Test current behavior of response documentation"""
+    
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Create a simple blueprint with ETag support to trigger 304 documentation
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    @blp.etag
+    @blp.response(200)
+    def get_items():
+        """Get items"""
+        return {'items': []}
+    
+    api.register_blueprint(blp)
+    
+    # Generate the spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check what responses are defined in components
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        print("=== Current Responses in Components ===")
+        for status_code, response_def in responses.items():
+            print(f"{status_code}: {response_def.get('description', '')}")
+            if 'content' in response_def:
+                print(f"  Has content/schema: {bool(response_def.get('content'))}")
+            else:
+                print(f"  No content section")
+        
+        # Check specifically for 304
+        if 'NOT_MODIFIED' in responses:
+            not_modified_resp = responses['NOT_MODIFIED']
+            print(f"\n=== 304 NOT_MODIFIED Response ===")
+            print(json.dumps(not_modified_resp, indent=2))
+            
+        # Check for other problematic status codes
+        problematic_codes = ['CONTINUE', 'SWITCHING_PROTOCOLS', 'PROCESSING', 'NO_CONTENT']
+        for code in problematic_codes:
+            if code in responses:
+                resp = responses[code]
+                print(f"\n=== {code} Response ===")
+                print(json.dumps(resp, indent=2))
+
+        # Check what HTTP status codes should NOT have response bodies
+        print("\n=== Status Codes That Should NOT Have Bodies ===")
+        no_body_codes = []
+        for status in sorted(http.HTTPStatus, key=lambda x: x.value):
+            # 1xx, 204, 304 should not have bodies
+            if status.value < 200 or status.value == 204 or status.value == 304:
+                no_body_codes.append(status)
+                print(f"{status.value}: {status.name} - {status.phrase}")
+                
+        print(f"\nTotal status codes that should NOT have bodies: {len(no_body_codes)}")
+        
+        # Check which of these are incorrectly documented with ErrorSchema
+        print("\n=== Incorrectly Documented Status Codes ===")
+        for status in no_body_codes:
+            response_key = status.name
+            if response_key in responses:
+                resp_def = responses[response_key]
+                has_schema = False
+                if 'content' in resp_def:
+                    content = resp_def['content']
+                    if content and isinstance(content, dict):
+                        for media_type in content.values():
+                            if 'schema' in media_type:
+                                has_schema = True
+                                break
+                
+                if has_schema:
+                    print(f"❌ {status.value} {status.name} incorrectly has schema/content")
+                else:
+                    print(f"✅ {status.value} {status.name} correctly has no schema/content")
+
+
+if __name__ == '__main__':
+    test_current_behavior()

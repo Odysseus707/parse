@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""
+Test script to demonstrate the SFTP-style mkdir issue and the proposed solution.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.backends.sftp import Sftp
+from borgstore.store import Store
+
+
+def simulate_sftp_mkdir_latency(backend, delay_seconds=0.1):
+    """Apply SFTP-style mkdir latency simulation to any backend"""
+    original__mkdir = getattr(backend, '_mkdir', None)
+    if original__mkdir:
+        def slow__mkdir(*args, **kwargs):
+            time.sleep(delay_seconds)  # Simulate network latency
+            return original__mkdir(*args, **kwargs)
+        backend._mkdir = slow__mkdir
+    else:
+        # For PosixFS, patch the pathlib mkdir
+        original_mkdir = backend.__class__.mkdir
+        def slow_mkdir(self, name):
+            time.sleep(delay_seconds)  # Simulate latency
+            return original_mkdir(self, name)
+        backend.__class__.mkdir = slow_mkdir
+
+
+def test_current_approach():
+    """Test current approach showing mkdir latency issue"""
+    print("=== Current Approach: Always mkdir before store ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store")
+        backend.precreate_dirs = False  # Don't pre-create (like SFTP scenario)
+        
+        # Simulate SFTP-like mkdir latency
+        simulate_sftp_mkdir_latency(backend, delay_seconds=0.05)
+        
+        store = Store(backend=backend, levels={"data/": [1]})
+        store.create()
+        
+        with store:
+            print("Storing first item to new directory...")
+            start = time.time()
+            store.store("data/newdir/item1", b"test data")
+            elapsed1 = time.time() - start
+            print(f"  Time taken: {elapsed1:.3f}s (includes mkdir latency)\n")
+            
+            print("Storing second item to same directory...")
+            start = time.time()
+            store.store("data/newdir/item2", b"more data")
+            elapsed2 = time.time() - start
+            print(f"  Time taken: {elapsed2:.3f}s (mkdir with exist_ok=True still has overhead)\n")
+
+
+def demonstrate_proposed_solution():
+    """Show conceptually how the try-first-fallback approach would work"""
+    print("=== Proposed Solution: Try-First-Fallback Approach ===\n")
+    print("Concept:")
+    print("1. Try to store directly (assume directory exists) - FAST PATH")
+    print("2. If it fails with FileNotFoundError, create directory then retry - FALLBACK")
+    print()
+    print("Benefits:")
+    print("- No mkdir calls in fast path when directories exist")
+    print("- Still handles missing directories gracefully")
+    print("- Store creation is fast (no upfront cost)")
+    print("- Individual operations are fast after initial directory creation")
+    print()
+
+
+def show_where_changes_are_needed():
+    """Show which files/methods need to be modified"""
+    print("=== Where Changes Are Needed ===\n")
+    print("1. BACKENDS need to implement try-first-fallback pattern:")
+    print("   - src/borgstore/backends/posixfs.py - store() method")
+    print("   - src/borgstore/backends/sftp.py - store() method")
+    print()
+    print("2. POTENTIALLY the Store class:")  
+    print("   - src/borgstore/store.py - store() method (if coordination needed)")
+    print()
+    print("3. KEY INSIGHT:")
+    print("   - Change from: mkdir() then store()")
+    print("   - Change to: try store(), if fails with missing directory, mkdir() then store()")
+    print()
+
+
+if __name__ == "__main__":
+    test_current_approach()
+    demonstrate_proposed_solution()
+    show_where_changes_are_needed()

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Test session cookie paths with manual cookie handling to properly test clear session.
+"""
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+import re
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+async def clear_session(request):
+    request.session.clear()
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    app.add_route("/clear_session", clear_session, methods=["POST"])
+    return app
+
+
+def extract_cookie_path(set_cookie_header):
+    """Extract the path from a Set-Cookie header."""
+    path_match = re.search(r"path=([^;]+)", set_cookie_header)
+    return path_match.group(1) if path_match else None
+
+
+def test_with_manual_cookies():
+    """Test with manual cookie passing to simulate real browser behavior."""
+    print("=== Testing with Manual Cookie Handling ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1")
+    
+    # 1. Set session
+    print("\n1. Setting session:")
+    response = client.post("/update_session", json={"user_id": 123})
+    print(f"   Status: {response.status_code}")
+    set_cookie_header = response.headers.get("set-cookie", "")
+    print(f"   Set-Cookie: {set_cookie_header}")
+    
+    cookie_path = extract_cookie_path(set_cookie_header)
+    print(f"   Cookie path: {cookie_path}")
+    assert cookie_path == "/api/v1", f"Expected /api/v1, got {cookie_path}"
+    print("   ✓ PASS: Set session cookie path correct")
+    
+    # Extract the actual cookie value to pass it along
+    # Parse the cookie: session=value; path=/api/v1; ...
+    cookie_parts = set_cookie_header.split(";")
+    session_part = cookie_parts[0]  # "session=value"
+    print(f"   Session cookie part: {session_part}")
+    
+    # 2. View session (pass the cookie)
+    print("\n2. Viewing session with cookie:")
+    response = client.get("/view_session", headers={"Cookie": session_part})
+    print(f"   Status: {response.status_code}")
+    print(f"   Response: {response.json()}")
+    assert response.json()["session"] == {"user_id": 123}
+    print("   ✓ PASS: Session retrieval works")
+    
+    # 3. Clear session (pass the cookie)
+    print("\n3. Clearing session with cookie:")
+    response = client.post("/clear_session", headers={"Cookie": session_part})
+    print(f"   Status: {response.status_code}")
+    clear_cookie_header = response.headers.get("set-cookie", "")
+    print(f"   Set-Cookie: {clear_cookie_header}")
+    
+    if clear_cookie_header:
+        clear_cookie_path = extract_cookie_path(clear_cookie_header)
+        print(f"   Clear cookie path: {clear_cookie_path}")
+        assert clear_cookie_path == "/api/v1", f"Expected /api/v1, got {clear_cookie_path}"
+        print("   ✓ PASS: Clear session cookie path correct")
+    else:
+        print("   No Set-Cookie header - session was already empty or expired")
+        # This might happen if the session was already considered empty
+        
+    # 4. View session after clear
+    print("\n4. Viewing session after clear:")
+    # For the clear to work properly, we need to send the null cookie or no cookie
+    response = client.get("/view_session")
+    print(f"   Status: {response.status_code}")
+    print(f"   Response: {response.json()}")
+    assert response.json()["session"] == {}
+    print("   ✓ PASS: Session cleared")
+
+
+def test_edge_cases():
+    """Test edge cases for cookie paths."""
+    print(f"\n=== Testing Edge Cases ===")
+    
+    test_cases = [
+        ("Empty root_path", "", "/"),
+        ("Root only", "/", "/"),
+        ("Nested path", "/app/api/v1", "/app/api/v1"),
+    ]
+    
+    for name, root_path, expected_path in test_cases:
+        print(f"\n{name}:")
+        app = create_app()
+        app.add_middleware(SessionMiddleware, secret_key="example")
+        client = TestClient(app, root_path=root_path)
+        
+        response = client.post("/update_session", json={"test": "data"})
+        set_cookie = response.headers.get("set-cookie", "")
+        cookie_path = extract_cookie_path(set_cookie)
+        
+        print(f"   root_path: '{root_path}' -> cookie path: '{cookie_path}'")
+        assert cookie_path == expected_path, f"Expected {expected_path}, got {cookie_path}"
+        print("   ✓ PASS")
+
+
+if __name__ == "__main__":
+    test_with_manual_cookies()
+    test_edge_cases()
+    print(f"\n🎉 All manual cookie tests passed!")

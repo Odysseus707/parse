@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with parameter ordering in operation signatures.
+The issue occurs when a parameter with a default value appears before 
+a parameter without a default value in the generated signature.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_parameter_ordering_issue():
+    """
+    Test case that reproduces the issue:
+    - A required parameter WITH a default value
+    - A required parameter WITHOUT a default value
+    
+    In Python, the parameter without default should come first.
+    """
+    print("Testing parameter ordering issue...")
+    
+    # Create parameters as described in the issue
+    # Required parameter WITH default value (this should come SECOND in signature)
+    required_with_default = get_parameter(
+        name="required_param_with_default",
+        required=True,
+        default_value="default_value"
+    )
+    
+    # Required parameter WITHOUT default value (this should come FIRST in signature) 
+    required_without_default = get_parameter(
+        name="required_param_without_default",
+        required=True
+    )
+    
+    # Put them in the wrong order initially
+    parameter_list = [required_with_default, required_without_default]
+    
+    print("\nParameters in input order:")
+    for i, param in enumerate(parameter_list):
+        default_val = "None" if param.client_default_value is None else f"'{param.client_default_value}'"
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={default_val})")
+    
+    # Get the sorted parameters from ParameterList
+    param_list_obj = ParameterList(parameter_list)
+    sorted_params = param_list_obj.method
+    
+    print("\nParameters in sorted order (should be correct):")
+    for i, param in enumerate(sorted_params):
+        default_val = "None" if param.client_default_value is None else f"'{param.client_default_value}'"
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={default_val})")
+        
+    # Check the method signatures
+    sync_signatures = param_list_obj.sync_method_signature
+    async_signatures = param_list_obj.async_method_signature
+    
+    print("\nSync method signatures:")
+    for sig in sync_signatures:
+        print(f"  {sig}")
+        
+    print("\nAsync method signatures:")
+    for sig in async_signatures:
+        print(f"  {sig}")
+    
+    # Validate the ordering - required parameters without defaults should come first
+    # In Python, parameters without defaults must come before those with defaults
+    first_param = sorted_params[0]
+    second_param = sorted_params[1]
+    
+    # Get the default values that would appear in the signature
+    first_default_value, _, _ = first_param._default_value()
+    second_default_value, _, _ = second_param._default_value()
+    
+    print(f"\nFirst parameter '{first_param.serialized_name}' default value in signature: {first_default_value}")
+    print(f"Second parameter '{second_param.serialized_name}' default value in signature: {second_default_value}")
+    
+    # The issue: if first parameter has a default but second doesn't, that's invalid Python
+    if first_default_value is not None and second_default_value is None:
+        print("\n❌ ISSUE DETECTED: Invalid parameter ordering!")
+        print("   First parameter has default value, second parameter doesn't.")
+        print("   This violates Python syntax rules!")
+        return False
+    elif first_default_value is None and second_default_value is not None:
+        print("\n✅ CORRECT: Valid parameter ordering!")
+        print("   First parameter has no default, second parameter has default.")
+        return True
+    else:
+        print(f"\n🤔 UNEXPECTED: Both parameters have similar default value status.")
+        print(f"   First: {first_default_value is not None}, Second: {second_default_value is not None}")
+        return True
+
+
+def test_more_complex_case():
+    """
+    Test a more complex case with mixed required/optional parameters.
+    """
+    print("\n\nTesting more complex parameter ordering...")
+    
+    # Mix of parameters
+    params = [
+        get_parameter("optional_param", required=False),  # Optional, no default
+        get_parameter("required_with_default", required=True, default_value="test"),  # Required with default
+        get_parameter("required_no_default", required=True),  # Required, no default
+        get_parameter("optional_with_default", required=False, default_value="opt"),  # Optional with default
+    ]
+    
+    print("Input parameters:")
+    for i, param in enumerate(params):
+        default_val = "None" if param.client_default_value is None else f"'{param.client_default_value}'"
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={default_val})")
+    
+    param_list_obj = ParameterList(params)
+    sorted_params = param_list_obj.method
+    
+    print("\nSorted parameters:")
+    for i, param in enumerate(sorted_params):
+        default_val = "None" if param.client_default_value is None else f"'{param.client_default_value}'"
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={default_val})")
+        
+    # Check what defaults will appear in signatures
+    print("\nSignature defaults:")
+    for param in sorted_params:
+        default_value, _, _ = param._default_value()
+        has_default_in_sig = (default_value is not None or not param.required)
+        print(f"  {param.serialized_name}: default={default_value}, required={param.required}, has_default_in_signature={has_default_in_sig}")
+
+
+if __name__ == "__main__":
+    success = test_parameter_ordering_issue()
+    test_more_complex_case()
+    
+    if not success:
+        print("\n💥 Issue reproduced successfully!")
+        sys.exit(1)
+    else:
+        print("\n✅ No issue detected.")
+        sys.exit(0)

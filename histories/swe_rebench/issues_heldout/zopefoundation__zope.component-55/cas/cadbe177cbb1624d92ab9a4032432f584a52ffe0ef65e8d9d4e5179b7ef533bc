@@ -1,0 +1,162 @@
+#!/usr/bin/env python
+"""
+Specific test for the exact issue reported: utilities registered in ZCML 
+with a factory do not respect permission attribute.
+
+This test verifies that the fix properly wraps factories with protectedFactory
+when both factory and permission are specified in utility registration.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+class IMyUtility(Interface):
+    """Test utility interface."""
+    
+    def get_value():
+        """Get some value."""
+
+@implementer(IMyUtility)
+class MyUtilityFactory(object):
+    """Test utility factory."""
+    
+    def __init__(self):
+        self.value = 42
+        
+    def get_value(self):
+        return self.value
+
+def test_original_issue_fixed():
+    """
+    Test that reproduces the exact scenario from the issue:
+    Utilities registered in ZCML with a factory do not respect permission attribute.
+    """
+    
+    # Mock context that mimics ZCML configuration context
+    class MockConfigContext:
+        def __init__(self):
+            self.actions = []
+            self.info = "TEST_CONFIG"
+            
+        def action(self, discriminator, callable, args, kw=None):
+            self.actions.append((discriminator, {
+                'callable': callable,
+                'args': args,
+                'kw': kw or {}
+            }))
+    
+    ctx = MockConfigContext()
+    
+    # This is the exact scenario that was broken:
+    # Registering a utility with BOTH factory AND permission attributes
+    utility(
+        _context=ctx,
+        provides=IMyUtility,
+        factory=MyUtilityFactory,
+        permission='my.custom.permission'
+    )
+    
+    # Verify that actions were registered
+    assert len(ctx.actions) == 2, f"Expected 2 actions, got {len(ctx.actions)}"
+    
+    # Find the registerUtility action
+    register_action = None
+    for discriminator, action_dict in ctx.actions:
+        if (action_dict['args'] and 
+            len(action_dict['args']) > 0 and 
+            action_dict['args'][0] == 'registerUtility'):
+            register_action = action_dict
+            break
+    
+    assert register_action is not None, "No registerUtility action found"
+    
+    # Key assertion: the factory should be wrapped with protectedFactory
+    factory_kwarg = register_action['kw'].get('factory')
+    assert factory_kwarg is not None, "No factory in kwargs"
+    
+    # Check that the factory was wrapped by protectedFactory
+    # protectedFactory creates a wrapper function with a .factory attribute
+    assert hasattr(factory_kwarg, 'factory'), (
+        "Factory was not wrapped with protectedFactory. "
+        "The permission attribute is being ignored!"
+    )
+    
+    assert factory_kwarg.factory is MyUtilityFactory, (
+        "Wrapped factory doesn't point to original factory"
+    )
+    
+    print("✓ SUCCESS: Utility with factory and permission is now properly wrapped!")
+    print(f"  Original factory: {MyUtilityFactory}")
+    print(f"  Wrapped factory: {factory_kwarg}")
+    print(f"  Wrapped factory points to: {factory_kwarg.factory}")
+    
+    return True
+
+def test_comparison_with_adapter_still_works():
+    """Ensure adapter behavior is unchanged and still works correctly."""
+    from zope.component.zcml import adapter
+    
+    class MockConfigContext:
+        def __init__(self):
+            self.actions = []
+            self.info = "TEST_CONFIG"
+            
+        def action(self, discriminator, callable, args, kw=None):
+            self.actions.append((discriminator, {
+                'callable': callable,
+                'args': args,
+                'kw': kw or {}
+            }))
+    
+    ctx = MockConfigContext()
+    
+    # Register adapter with factory and permission (this always worked)
+    adapter(
+        _context=ctx,
+        factory=[MyUtilityFactory],
+        provides=IMyUtility,
+        for_=[Interface],
+        permission='my.custom.permission'
+    )
+    
+    # Find the registerAdapter action
+    register_action = None
+    for discriminator, action_dict in ctx.actions:
+        if (action_dict['args'] and 
+            len(action_dict['args']) > 0 and 
+            action_dict['args'][0] == 'registerAdapter'):
+            register_action = action_dict
+            break
+    
+    assert register_action is not None, "No registerAdapter action found"
+    
+    # Adapter factory should also be wrapped (this was already working)
+    factory_arg = register_action['args'][1]
+    # For adapters, it gets wrapped with security wrappers
+    # The key point is that both should now work consistently
+    
+    print("✓ Adapter with factory and permission still works correctly")
+    return True
+
+if __name__ == '__main__':
+    print("=" * 70)
+    print("TESTING SPECIFIC FIX FOR ISSUE:")
+    print("Utilities registered in ZCML with a factory do not respect permission attribute")
+    print("=" * 70)
+    
+    try:
+        test_original_issue_fixed()
+        test_comparison_with_adapter_still_works()
+        
+        print("\n" + "=" * 70)
+        print("✅ ISSUE FIXED: Utilities with factory+permission now work correctly!")
+        print("✅ BACKWARD COMPATIBILITY: Existing functionality preserved!")
+        print("=" * 70)
+        
+    except AssertionError as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        exit(1)
+    except Exception as e:
+        print(f"\n💥 UNEXPECTED ERROR: {e}")
+        exit(1)

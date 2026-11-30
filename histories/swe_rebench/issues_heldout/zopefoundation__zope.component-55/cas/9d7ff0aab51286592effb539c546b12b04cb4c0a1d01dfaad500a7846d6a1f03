@@ -1,0 +1,131 @@
+#!/usr/bin/env python
+"""
+Test script to validate that the utility factory permission fix works correctly.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import PermissionProxy
+
+
+# Mock configuration context to capture actions
+class MockConfigContext:
+    def __init__(self):
+        self._actions = []
+        self.info = 'TESTING'
+        
+    def action(self, discriminator, callable, args, kw=None):
+        self._actions.append((discriminator, {
+            'callable': callable,
+            'args': args,
+            'kw': kw or {}
+        }))
+
+
+def test_utility_with_factory_and_permission_fixed():
+    """Test that utility with factory and permission now works correctly"""
+    print("Testing utility with factory and permission (should be FIXED)...")
+    
+    class ITestUtility(Interface):
+        def do_something(self):
+            "Do something"
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        def do_something(self):
+            return "did something"
+    
+    context = MockConfigContext()
+    utility(context, factory=TestFactory, provides=ITestUtility, permission='test.permission')
+    
+    # Check that the action was registered correctly
+    action = context._actions[0][1]
+    assert action['args'][0] == 'registerUtility'
+    assert action['args'][1] is None  # component should be None
+    assert action['args'][2] is ITestUtility  # provides should be set
+    assert action['args'][3] == ''  # name should be empty
+    
+    # Most importantly, check that the factory is now wrapped
+    factory_kwarg = action['kw']['factory']
+    
+    # The factory should now be wrapped with protectedFactory
+    if hasattr(factory_kwarg, 'factory') and factory_kwarg.factory is TestFactory:
+        print("✓ SUCCESS: Utility factory is now properly wrapped with protectedFactory!")
+        print(f"  Wrapped factory type: {type(factory_kwarg)}")
+        print(f"  Original factory: {factory_kwarg.factory}")
+        return True
+    else:
+        print("✗ FAILED: Utility factory is still not wrapped")
+        print(f"  Factory type: {type(factory_kwarg)}")
+        return False
+
+
+def test_utility_with_component_and_permission_still_works():
+    """Test that utility with component and permission still works (backward compatibility)"""
+    print("\nTesting utility with component and permission (should still work)...")
+    
+    class ITestUtility(Interface):
+        def do_something(self):
+            "Do something"
+    
+    @implementer(ITestUtility)
+    class TestComponent:
+        def do_something(self):
+            return "did something"
+    
+    component_instance = TestComponent()
+    context = MockConfigContext()
+    utility(context, component=component_instance, provides=ITestUtility, permission='test.permission')
+    
+    # Check that the component is still wrapped correctly
+    action = context._actions[0][1]
+    component_arg = action['args'][1]
+    
+    if isinstance(component_arg, PermissionProxy):
+        print("✓ SUCCESS: Utility component still properly wrapped with PermissionProxy!")
+        return True
+    else:
+        print("✗ FAILED: Utility component wrapping is broken")
+        return False
+
+
+def test_utility_with_factory_no_permission_unchanged():
+    """Test that utility with factory but no permission is unchanged"""
+    print("\nTesting utility with factory but no permission (should be unchanged)...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    utility(context, factory=TestFactory, provides=ITestUtility)
+    
+    action = context._actions[0][1]
+    factory_kwarg = action['kw']['factory']
+    
+    # Should be the original factory, not wrapped
+    if factory_kwarg is TestFactory:
+        print("✓ SUCCESS: Utility factory without permission remains unwrapped (correct)")
+        return True
+    else:
+        print("✗ FAILED: Utility factory without permission behavior changed")
+        return False
+
+
+if __name__ == '__main__':
+    print("Testing the utility factory permission fix...\n")
+    
+    results = []
+    results.append(test_utility_with_factory_and_permission_fixed())
+    results.append(test_utility_with_component_and_permission_still_works())
+    results.append(test_utility_with_factory_no_permission_unchanged())
+    
+    print(f"\nRESULTS: {sum(results)}/{len(results)} tests passed")
+    
+    if all(results):
+        print("🎉 ALL TESTS PASSED! The fix works correctly.")
+    else:
+        print("❌ Some tests failed. The fix needs more work.")

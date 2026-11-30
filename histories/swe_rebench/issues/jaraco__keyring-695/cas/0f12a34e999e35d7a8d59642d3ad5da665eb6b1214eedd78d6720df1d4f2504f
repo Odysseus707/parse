@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+
+"""
+Final comprehensive verification of the fix.
+"""
+
+import sys
+import json
+import keyring
+from keyring.backend import KeyringBackend
+from keyring.cli import CommandLineTool
+from keyring.credentials import SimpleCredential, AnonymousCredential
+
+
+class ComprehensiveTestBackend(KeyringBackend):
+    """Backend that can simulate both credential types."""
+    
+    priority = 100
+    
+    def __init__(self):
+        self.passwords = {}
+        self.credentials = {}
+        
+    def get_password(self, service, username):
+        key = (service, username)
+        return self.passwords.get(key)
+        
+    def set_password(self, service, username, password):
+        key = (service, username)
+        self.passwords[key] = password
+        
+    def delete_password(self, service, username):
+        key = (service, username)
+        if key in self.passwords:
+            del self.passwords[key]
+            
+    def get_credential(self, service, username):
+        key = (service, username)
+        return self.credentials.get(key)
+
+
+def test_scenario_1_anonymous_credential():
+    """Test the exact failing scenario from the bug report."""
+    print("1. Testing AnonymousCredential scenario (the bug):")
+    
+    backend = ComprehensiveTestBackend()
+    keyring.set_keyring(backend)
+    
+    # Simulate: keyring set aaaa bbbb
+    backend.set_password('aaaa', 'bbbb', 'secret123')
+    
+    # Simulate: keyring get aaaa bbbb (this was failing)
+    cli = CommandLineTool()
+    cli.service = 'aaaa'
+    cli.username = 'bbbb'
+    cli.output_format = 'plain'
+    
+    import io
+    from contextlib import redirect_stdout
+    
+    stdout_capture = io.StringIO()
+    with redirect_stdout(stdout_capture):
+        credential = cli._get_password()  # Creates AnonymousCredential
+        cli._emit_plain(credential)       # This was throwing ValueError
+    
+    output = stdout_capture.getvalue().strip()
+    
+    if output == 'secret123':
+        print("   ✓ PASS: Correct output 'secret123'")
+        return True
+    else:
+        print(f"   ✗ FAIL: Expected 'secret123', got {repr(output)}")
+        return False
+
+
+def test_scenario_2_regular_credential():
+    """Test that regular credentials still work."""
+    print("2. Testing regular SimpleCredential:")
+    
+    backend = ComprehensiveTestBackend()
+    keyring.set_keyring(backend)
+    
+    # Set up a credential that get_credential can return
+    cred = SimpleCredential('alice', 'wonderland')
+    backend.credentials[('service1', 'alice')] = cred
+    
+    cli = CommandLineTool()
+    cli.service = 'service1'
+    cli.username = 'alice'
+    cli.output_format = 'plain'
+    
+    import io
+    from contextlib import redirect_stdout
+    
+    stdout_capture = io.StringIO()
+    with redirect_stdout(stdout_capture):
+        credential = keyring.get_credential('service1', 'alice')
+        cli._emit_plain(credential)
+    
+    output = stdout_capture.getvalue().strip()
+    
+    if output == 'alice\nwonderland':
+        print("   ✓ PASS: Correct output 'alice\\nwonderland'")
+        return True
+    else:
+        print(f"   ✗ FAIL: Expected 'alice\\nwonderland', got {repr(output)}")
+        return False
+
+
+def test_scenario_3_json_anonymous():
+    """Test JSON output with AnonymousCredential."""
+    print("3. Testing JSON output with AnonymousCredential:")
+    
+    backend = ComprehensiveTestBackend()
+    keyring.set_keyring(backend)
+    
+    backend.set_password('json_service', 'json_user', 'json_secret')
+    
+    cli = CommandLineTool()
+    cli.service = 'json_service'
+    cli.username = 'json_user'
+    cli.output_format = 'json'
+    
+    import io
+    from contextlib import redirect_stdout
+    
+    stdout_capture = io.StringIO()
+    with redirect_stdout(stdout_capture):
+        credential = cli._get_password()  # Creates AnonymousCredential
+        cli._emit_json(credential)
+    
+    output = stdout_capture.getvalue().strip()
+    
+    try:
+        parsed = json.loads(output)
+        expected = {'username': None, 'password': 'json_secret'}
+        if parsed == expected:
+            print("   ✓ PASS: Correct JSON output")
+            return True
+        else:
+            print(f"   ✗ FAIL: JSON mismatch. Expected {expected}, got {parsed}")
+            return False
+    except Exception as e:
+        print(f"   ✗ FAIL: JSON parsing error: {e}")
+        return False
+
+
+def test_scenario_4_json_regular():
+    """Test JSON output with regular credential."""
+    print("4. Testing JSON output with SimpleCredential:")
+    
+    backend = ComprehensiveTestBackend()
+    keyring.set_keyring(backend)
+    
+    cred = SimpleCredential('bob', 'builder')
+    backend.credentials[('json_service2', 'bob')] = cred
+    
+    cli = CommandLineTool()
+    cli.service = 'json_service2'
+    cli.username = 'bob'
+    cli.output_format = 'json'
+    
+    import io
+    from contextlib import redirect_stdout
+    
+    stdout_capture = io.StringIO()
+    with redirect_stdout(stdout_capture):
+        credential = keyring.get_credential('json_service2', 'bob')
+        cli._emit_json(credential)
+    
+    output = stdout_capture.getvalue().strip()
+    
+    try:
+        parsed = json.loads(output)
+        expected = {'username': 'bob', 'password': 'builder'}
+        if parsed == expected:
+            print("   ✓ PASS: Correct JSON output")
+            return True
+        else:
+            print(f"   ✗ FAIL: JSON mismatch. Expected {expected}, got {parsed}")
+            return False
+    except Exception as e:
+        print(f"   ✗ FAIL: JSON parsing error: {e}")
+        return False
+
+
+def main():
+    """Run all verification tests."""
+    print("=== Final Verification of Keyring CLI Fix ===\n")
+    
+    tests = [
+        test_scenario_1_anonymous_credential,
+        test_scenario_2_regular_credential,
+        test_scenario_3_json_anonymous,
+        test_scenario_4_json_regular,
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = test()
+            results.append(result)
+        except Exception as e:
+            print(f"   ✗ FAIL: Exception in test: {e}")
+            results.append(False)
+        print()
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"=== Results: {passed}/{total} tests passed ===")
+    
+    if all(results):
+        print("🎉 ALL TESTS PASSED - Fix is working correctly!")
+        return 0
+    else:
+        print("❌ SOME TESTS FAILED - Fix needs more work")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

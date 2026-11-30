@@ -1,0 +1,246 @@
+edit r6/test_issue_reproduction.py
+- #!/usr/bin/env python3
+"""
+Script to reproduce the issue with DEAD variable validation in clinical files.
+Issue: if DEAD is False, then YEAR_DEATH and INT_DOD must be 'Not Applicable'
+"""
+
+import pandas as pd
+from genie_registry.clinical import Clinical
+from unittest.mock import Mock
+import synapseclient
+
+def test_current_behavior():
+    """Test current behavior to see if the issue exists"""
+    
+    # Create mock synapse client
+    syn = Mock(spec=synapseclient.Synapse)
+    
+    # Create clinical instance
+    clin_class = Clinical(syn, "SAGE")
+    
+    # Test case 1: DEAD=False but YEAR_DEATH is not 'Not Applicable' 
+    # This should trigger an error according to the issue description
+    test_df = pd.DataFrame({
+        'PATIENT_ID': ['PT1'],
+        'SAMPLE_ID': ['SA1'],
+        'AGE_AT_SEQ_REPORT': [10000],
+        'ONCOTREE_CODE': ['AMPCA'],
+        'SAMPLE_TYPE': [1],
+        'SEQ_ASSAY_ID': ['SAGE-1'],
+        'SEQ_DATE': ['Jan-2020'],
+        'BIRTH_YEAR': [1980],
+        'YEAR_CONTACT': [2010],
+        'INT_CONTACT': [1000],
+        'YEAR_DEATH': [2020],  # Should be 'Not Applicable' when DEAD=False
+        'INT_DOD': [2000],     # Should be 'Not Applicable' when DEAD=False  
+        'DEAD': [False],       # DEAD is False
+        'SEX': [1]
+    })
+    
+    print("=== Test Case 1: DEAD=False but YEAR_DEATH and INT_DOD have values ===")
+    print("DataFrame:")
+    print(test_df)
+    print()
+    
+    # Mock the oncotree mapping
+    mock_oncotree = {
+        'AMPCA': {
+            'CANCER_TYPE': "Ampullary Cancer",
+            'CANCER_TYPE_DETAILED': "Ampullary Carcinoma", 
+            'ONCOTREE_PRIMARY_NODE': "AMPULLA_OF_VATER",
+            'ONCOTREE_SECONDARY_NODE': "AMPCA"
+        }
+    }
+    
+    # Mock syn.tableQuery to return required mappings
+    def mock_table_query(query):
+        from unittest.mock import MagicMock
+        mock_table = MagicMock()
+        if "syn7434222" in query:  # SEX mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 99],
+                'CBIO_LABEL': ['Male', 'Female', 'Unknown'],
+                'DESCRIPTION': ['Male', 'Female', 'Not coded']
+            })
+        elif "syn7434236" in query:  # RACE mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn7434242" in query:  # ETHNICITY mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn7434273" in query:  # SAMPLE_TYPE mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn8545211" in query and "patient is True" in query:  # patient cols
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'fieldName': ['PATIENT_ID', 'SEX', 'BIRTH_YEAR', 'YEAR_CONTACT', 'INT_CONTACT', 'YEAR_DEATH', 'INT_DOD', 'DEAD']
+            })
+        elif "syn8545211" in query and "sample is True" in query:  # sample cols
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'fieldName': ['SAMPLE_ID', 'PATIENT_ID', 'AGE_AT_SEQ_REPORT', 'ONCOTREE_CODE', 'SAMPLE_TYPE', 'SEQ_ASSAY_ID', 'SEQ_DATE']
+            })
+        else:
+            mock_table.asDataFrame.return_value = pd.DataFrame()
+        return mock_table
+    
+    syn.tableQuery.side_effect = mock_table_query
+    
+    try:
+        # This should detect the inconsistency but currently doesn't
+        errors = clin_class._validate(test_df, mock_oncotree)
+        print(f"Validation errors:\n{errors}")
+        
+        # Check if our specific issue is detected
+        if "Not Applicable" in errors:
+            print("✓ Issue correctly detected!")
+        else:
+            print("✗ Issue NOT detected - this confirms the bug!")
+            
+    except Exception as e:
+        print(f"Error during validation: {e}")
+        import traceback
+        traceback.print_exc()
+
+    print("\n" + "="*60 + "\n")
+
+    # Test case 2: DEAD=False with correct values (should pass)
+    test_df_correct = pd.DataFrame({
+        'PATIENT_ID': ['PT2'],
+        'SAMPLE_ID': ['SA2'], 
+        'AGE_AT_SEQ_REPORT': [10000],
+        'ONCOTREE_CODE': ['AMPCA'],
+        'SAMPLE_TYPE': [1],
+        'SEQ_ASSAY_ID': ['SAGE-1'],
+        'SEQ_DATE': ['Jan-2020'],
+        'BIRTH_YEAR': [1980],
+        'YEAR_CONTACT': [2010],
+        'INT_CONTACT': [1000],
+        'YEAR_DEATH': ['Not Applicable'],  # Correct value when DEAD=False
+        'INT_DOD': ['Not Applicable'],     # Correct value when DEAD=False
+        'DEAD': [False],                   # DEAD is False
+        'SEX': [1]
+    })
+    
+    print("=== Test Case 2: DEAD=False with correct 'Not Applicable' values ===")
+    print("DataFrame:")
+    print(test_df_correct)
+    print()
+    
+    try:
+        errors = clin_class._validate(test_df_correct, mock_oncotree)
+        print(f"Validation errors:\n{errors}")
+        if errors and "Not Applicable" not in errors:
+            print("✓ Correct case passes validation (no errors about Not Applicable)")
+        elif not errors:
+            print("✓ Correct case passes validation (no errors at all)")
+    except Exception as e:
+        print(f"Error during validation: {e}")
+
+if __name__ == "__main__":
+    test_current_behavior()
++ #!/usr/bin/env python3
+"""
+Script to reproduce the issue with DEAD variable validation in clinical files.
+Issue: if DEAD is False, then YEAR_DEATH and INT_DOD must be 'Not Applicable'
+"""
+
+import pandas as pd
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Import the specific function we want to test
+from genie_registry.clinical import _check_year
+
+def test_specific_validation_rule():
+    """Test the specific validation rule that needs to be implemented"""
+    
+    print("Testing the specific validation rule:")
+    print("Issue: if DEAD is False, then YEAR_DEATH and INT_DOD must be 'Not Applicable'")
+    print()
+    
+    # Test case 1: DEAD=False but YEAR_DEATH has a value (should fail after our fix)
+    test_cases = [
+        {
+            'name': 'DEAD=False, YEAR_DEATH=2020 (should fail)',
+            'data': pd.DataFrame({
+                'DEAD': [False],
+                'YEAR_DEATH': [2020],
+                'INT_DOD': ['Some Value']
+            }),
+            'expected_should_fail': True
+        },
+        {
+            'name': 'DEAD=False, YEAR_DEATH=Not Applicable, INT_DOD=Not Applicable (should pass)',
+            'data': pd.DataFrame({
+                'DEAD': [False],
+                'YEAR_DEATH': ['Not Applicable'],
+                'INT_DOD': ['Not Applicable']
+            }),
+            'expected_should_fail': False
+        },
+        {
+            'name': 'DEAD=True, YEAR_DEATH=2020 (should pass)',
+            'data': pd.DataFrame({
+                'DEAD': [True],
+                'YEAR_DEATH': [2020],
+                'INT_DOD': [1000]
+            }),
+            'expected_should_fail': False
+        },
+        {
+            'name': 'DEAD=False, YEAR_DEATH=Unknown (should fail)',
+            'data': pd.DataFrame({
+                'DEAD': [False],
+                'YEAR_DEATH': ['Unknown'],
+                'INT_DOD': ['Not Applicable']
+            }),
+            'expected_should_fail': True  # Only 'Not Applicable' is allowed when DEAD=False
+        }
+    ]
+    
+    for i, test_case in enumerate(test_cases, 1):
+        print(f"=== Test Case {i}: {test_case['name']} ===")
+        print("DataFrame:")
+        print(test_case['data'])
+        
+        # Currently there's no function to check this rule, so we'll create one
+        print("✗ Currently no validation function exists for this rule")
+        print()
+
+def test_existing_year_check():
+    """Test the existing _check_year function to understand the pattern"""
+    
+    print("=== Testing existing _check_year function pattern ===")
+    
+    # Test the existing year validation to understand the pattern
+    test_df = pd.DataFrame({
+        'YEAR_DEATH': [2020]  # Valid year
+    })
+    
+    try:
+        error = _check_year(
+            clinicaldf=test_df,
+            year_col="YEAR_DEATH",
+            filename="Patient Clinical File",
+            allowed_string_values=["Unknown", "Not Collected", "Not Applicable", "Not Released", ">89", "<18"]
+        )
+        print(f"_check_year result: '{error}'")
+        print("✓ Existing year validation works")
+    except Exception as e:
+        print(f"Error in _check_year: {e}")
+
+if __name__ == "__main__":
+    test_specific_validation_rule()
+    print("\n" + "="*60 + "\n")
+    test_existing_year_check()

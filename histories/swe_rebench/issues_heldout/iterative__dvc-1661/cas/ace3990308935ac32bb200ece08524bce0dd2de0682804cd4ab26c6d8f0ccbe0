@@ -1,0 +1,102 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue for directories.
+
+This script demonstrates that directory MD5 computation happens repeatedly
+due to overly sensitive mtime checking in get_mtime_and_size function.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.utils.fs import get_mtime_and_size
+
+def test_directory_mtime_sensitivity():
+    """Test that shows directory mtime changes when files inside change."""
+    
+    # Create a temporary directory structure
+    temp_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Created temp directory: {temp_dir}")
+    
+    try:
+        # Create a directory with many files (to trigger "large directory" logic)
+        data_dir = os.path.join(temp_dir, "data")
+        os.makedirs(data_dir)
+        
+        # Create 150 files to exceed LARGE_DIR_SIZE (100)
+        for i in range(150):
+            file_path = os.path.join(data_dir, f"file_{i:03d}.txt")
+            with open(file_path, "w") as f:
+                f.write(f"This is file number {i}\n" * 10)
+        
+        print(f"Created 150 files in {data_dir}")
+        
+        # Get initial mtime and size
+        initial_mtime, initial_size = get_mtime_and_size(data_dir)
+        print(f"Initial mtime: {initial_mtime}, size: {initial_size}")
+        
+        # Wait a moment and touch one file
+        import time
+        time.sleep(1)
+        
+        # Modify one file
+        file_to_modify = os.path.join(data_dir, "file_050.txt")
+        current_time = time.time()
+        os.utime(file_to_modify, (current_time, current_time))
+        
+        print(f"Modified file: {file_to_modify}")
+        
+        # Get mtime and size again
+        new_mtime, new_size = get_mtime_and_size(data_dir)
+        print(f"New mtime: {new_mtime}, size: {new_size}")
+        
+        # Check if they differ
+        if initial_mtime != new_mtime:
+            print("❌ ISSUE REPRODUCED: Directory mtime changed due to internal file modification!")
+            print(f"  Mtime changed from {initial_mtime} to {new_mtime}")
+        else:
+            print("✅ No issue: Directory mtime unchanged")
+            
+        # Test with DVC repo
+        print("\n--- Testing with DVC ---")
+        os.chdir(temp_dir)
+        
+        # Initialize DVC repo
+        ret = main(["init", "--no-scm"])
+        if ret != 0:
+            print("Failed to initialize DVC repo")
+            return
+            
+        # Add the directory
+        ret = main(["add", "data"])
+        if ret != 0:
+            print("Failed to add directory to DVC")
+            return
+            
+        print("Directory added to DVC")
+        
+        # Run status - this should not recompute MD5 if everything is cached
+        print("Running first status...")
+        ret = main(["status"])
+        if ret != 0:
+            print("First status failed")
+            return
+            
+        print("Running second status...")
+        ret = main(["status"])
+        if ret != 0:
+            print("Second status failed")
+            return
+            
+        print("Both status commands completed")
+        
+    finally:
+        # Cleanup
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up temp directory: {temp_dir}")
+
+if __name__ == "__main__":
+    test_directory_mtime_sensitivity()

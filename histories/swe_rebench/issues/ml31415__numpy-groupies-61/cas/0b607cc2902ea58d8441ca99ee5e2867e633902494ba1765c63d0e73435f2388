@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Figure out the correct approach for axis handling."""
+
+import numpy as np
+
+# Recreate the exact scenario
+x = np.array([
+    [ 1.,  2.],     # Row 0 -> group 1
+    [ 4.,  4.],     # Row 1 -> group 2  
+    [ 5.,  2.],     # Row 2 -> group 2
+    [np.nan,  3.],  # Row 3 -> group 0
+    [ 8.,  7.]]     # Row 4 -> group 1
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+
+print("Goal: Assign entire rows to groups based on group_idx")
+print("x.shape:", x.shape)
+print("group_idx:", group_idx)
+print()
+
+# What we want: each row should be assigned to its group
+# So for a (5,2) array with axis=0 and 3 groups:
+# - All elements in row 0 should be in group 1  
+# - All elements in row 1 should be in group 2
+# - All elements in row 2 should be in group 2
+# - All elements in row 3 should be in group 0
+# - All elements in row 4 should be in group 1
+
+# The correct approach should be to broadcast group_idx appropriately
+# We want group_idx to be broadcast to (5, 2) but with the same value 
+# for all elements in each row
+
+# Method 1: Use broadcasting properly
+print("=== Method 1: Proper broadcasting ===")
+group_idx_expanded = np.expand_dims(group_idx, axis=1)  # Shape (5, 1)
+group_idx_broadcast = np.broadcast_to(group_idx_expanded, x.shape)  # Shape (5, 2)
+print("Expanded group_idx:", group_idx_expanded)
+print("Broadcast group_idx:", group_idx_broadcast)
+
+# Now we need to ravel this properly for the multi-dimensional case
+# With output size [3, 2] (3 groups, 2 columns)
+output_sizes = [3, 2]  # [num_groups, x.shape[1]]
+
+# Create indices for ravel_multi_index
+indices_for_ravel = [
+    group_idx_broadcast,  # group assignments - shape (5, 2) 
+    np.arange(x.shape[1])[np.newaxis, :]  # column indices - shape (1, 2)
+]
+
+print("Indices for ravel_multi_index:")
+print("  Group indices:", indices_for_ravel[0])
+print("  Column indices:", indices_for_ravel[1])
+
+correct_raveled = np.ravel_multi_index(indices_for_ravel, output_sizes, order='C')
+print("Correctly raveled group indices:")
+print(correct_raveled)
+print("Flattened:", correct_raveled.ravel())
+
+# Let's see what the element assignments are now:
+print("\nElement assignments with correct approach:")
+x_flat = x.ravel()
+group_flat = correct_raveled.ravel()
+for i in range(len(x_flat)):
+    row, col = divmod(i, x.shape[1])
+    print(f"x[{row},{col}]={x_flat[i]} -> group={group_flat[i]}")
+
+# Now let's manually verify the aggregation would work correctly
+print("\n=== Manual verification of aggregation ===")
+unique_groups = np.unique(group_flat)
+print("Unique groups in raveled indices:", unique_groups)
+
+# Group 0 should collect elements that were originally in row 3
+# Group 1 should collect elements that were originally in rows 0,4  
+# Group 2 should collect elements that were originally in rows 1,2
+
+# But wait, the group IDs are now 0,1,2,3,4,5 because we used ravel_multi_index
+# We need to map back properly.
+
+# Actually, let me reconsider the whole approach. Maybe the issue is simpler.
+
+print("\n=== Alternative approach: Work with flattened data directly ===")
+# Flatten the data
+x_flat = x.ravel()  # [1, 2, 4, 4, 5, 2, nan, 3, 8, 7]
+print("Flattened data:", x_flat)
+
+# Create proper group indices for flattened data
+# Each row has 2 elements, so:
+# Row 0 (elements 0,1) -> group 1
+# Row 1 (elements 2,3) -> group 2  
+# Row 2 (elements 4,5) -> group 2
+# Row 3 (elements 6,7) -> group 0
+# Row 4 (elements 8,9) -> group 1
+
+# So group indices should be:
+# [1, 1, 2, 2, 2, 2, 0, 0, 1, 1]
+proper_group_idx = np.repeat(group_idx, x.shape[1])
+print("Proper group indices for flattened data:", proper_group_idx)
+
+# But we also need to account for the column dimension in the output
+# Output should be (3, 2) - 3 groups, 2 columns
+# So we need to create 2D indices
+
+# For each element, we need (group_id, column_id)
+element_group_ids = proper_group_idx
+element_column_ids = np.tile(np.arange(x.shape[1]), x.shape[0])  # [0,1,0,1,0,1,0,1,0,1]
+
+print("Element group IDs:", element_group_ids)
+print("Element column IDs:", element_column_ids)
+
+# Ravel these to get final group assignments
+final_sizes = [3, 2]  # 3 groups, 2 columns
+final_indices = [element_group_ids, element_column_ids]
+final_raveled = np.ravel_multi_index(final_indices, final_sizes, order='C') 
+
+print("Final raveled group indices:", final_raveled)
+
+# Verify this makes sense
+print("\nVerification:")
+for i in range(len(x_flat)):
+    row, col = divmod(i, x.shape[1])
+    orig_group = group_idx[row]
+    final_group = final_raveled[i]
+    print(f"Element {i}: row={row}, col={col}, orig_group={orig_group}, final_group={final_group}")
+
+# Now we can do aggregation with final_raveled and x_flat
+print("\n=== Aggregation test ===")
+from numpy_groupies.aggregate_numpy import _max
+result = _max(final_raveled, x_flat, size=np.prod(final_sizes), fill_value=np.nan, dtype=float)
+print("Raw aggregation result:", result)
+print("Reshaped to (3,2):")
+result_reshaped = result.reshape(3, 2)
+print(result_reshaped)

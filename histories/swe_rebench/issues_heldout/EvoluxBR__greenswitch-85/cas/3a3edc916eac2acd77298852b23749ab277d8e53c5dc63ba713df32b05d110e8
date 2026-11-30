@@ -1,0 +1,113 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Final validation test that replicates the exact scenario from the issue description.
+
+Issue: ESLProtocol.connect: Socket is not cleaned up if socket is closed
+When `ESLProtocol.connect` is called, it issues a `socket.send`, but, in rare cases, 
+it could raise an exception if socket is already closed, but the socket is not cleanup
+"""
+
+import mock
+from greenswitch import esl
+
+
+def test_exact_issue_scenario():
+    """Test the exact scenario described in the issue"""
+    print("Testing exact scenario from issue description...")
+    
+    # Create OutboundSession (which inherits from ESLProtocol)
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Simulate the scenario where send('connect') raises OutboundSessionHasGoneAway
+    # This replicates the stack trace where async_response.get() raises the exception
+    session.send = mock.MagicMock(side_effect=esl.OutboundSessionHasGoneAway())
+    
+    # Mock the close methods to verify cleanup
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    print("Calling session.connect() which should raise OutboundSessionHasGoneAway...")
+    
+    try:
+        session.connect()
+        print("❌ FAILURE: OutboundSessionHasGoneAway was NOT raised!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("✅ SUCCESS: OutboundSessionHasGoneAway was raised correctly")
+    except Exception as e:
+        print(f"❌ FAILURE: Unexpected exception {type(e).__name__}: {e}")
+        return False
+    
+    # Verify socket cleanup occurred (this was the bug - cleanup wasn't happening)
+    socket_closed = sock_mock.close.called
+    sock_file_closed = session.sock_file.close.called
+    
+    print(f"✅ Socket close called: {socket_closed}")
+    print(f"✅ Socket file close called: {sock_file_closed}")
+    
+    if socket_closed and sock_file_closed:
+        print("🎉 ISSUE FIXED: Socket cleanup now occurs properly!")
+        return True
+    else:
+        print("💥 ISSUE STILL EXISTS: Socket cleanup did not occur!")
+        return False
+
+
+def test_successful_connect_still_works():
+    """Ensure successful connects still work normally"""
+    print("\nTesting successful connect still works...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Mock successful response
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'variable_uuid': 'test-uuid-123'}
+    session.send = mock.MagicMock(return_value=mock_response)
+    
+    # Mock close methods (should NOT be called for successful connect)
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    try:
+        result = session.connect()
+        print("✅ SUCCESS: Connect completed without exception")
+    except Exception as e:
+        print(f"❌ FAILURE: Unexpected exception {type(e).__name__}: {e}")
+        return False
+    
+    # Verify normal behavior
+    assert result is None  # connect() returns None
+    assert session._outbound_connected == True
+    assert session.session_data == {'variable_uuid': 'test-uuid-123'}
+    
+    # Verify NO cleanup occurred (shouldn't for successful connect)
+    assert sock_mock.close.called == False
+    assert session.sock_file.close.called == False
+    
+    print("✅ SUCCESS: Successful connect works normally without unnecessary cleanup")
+    return True
+
+
+if __name__ == "__main__":
+    print("=" * 80)
+    print("FINAL VALIDATION: Testing fix for ESLProtocol.connect socket cleanup issue")
+    print("=" * 80)
+    
+    issue_fixed = test_exact_issue_scenario()
+    success_works = test_successful_connect_still_works()
+    
+    print("\n" + "=" * 80)
+    if issue_fixed and success_works:
+        print("🎉 ALL TESTS PASSED - ISSUE IS FULLY RESOLVED!")
+        print("✅ Socket cleanup now occurs when OutboundSessionHasGoneAway is raised") 
+        print("✅ Successful connects continue to work normally")
+        exit(0)
+    else:
+        print("💥 TESTS FAILED - ISSUE NOT FULLY RESOLVED!")
+        exit(1)

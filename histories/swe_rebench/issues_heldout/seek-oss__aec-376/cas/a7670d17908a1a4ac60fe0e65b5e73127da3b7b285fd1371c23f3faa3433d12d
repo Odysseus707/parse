@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""
+Test CLI integration to make sure argument parsing still works correctly
+"""
+
+import sys
+from unittest.mock import patch
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.main import main
+from aec.command.ec2 import launch
+
+@mock_ec2 
+def test_cli_argument_parsing():
+    print("=== Testing CLI Argument Parsing Integration ===")
+    
+    # Setup mock config
+    region = "ap-southeast-2"
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # We can't easily test the full CLI flow due to mocking complexity,
+    # but we can at least verify our functions integrate properly
+    
+    print("Testing that functions accept proper arguments...")
+    
+    # Test that normal names work
+    try:
+        # This tests the internal function directly, which is what the CLI calls
+        with patch('aec.command.ec2.boto3.client') as mock_client:
+            mock_ec2_client = mock_client.return_value
+            mock_ec2_client.describe_instances.return_value = {
+                'Reservations': [{
+                    'Instances': [{
+                        'InstanceId': 'i-test123',
+                        'State': {'Name': 'running'},
+                        'InstanceType': 't3.small',
+                        'PublicDnsName': 'test.amazonaws.com',
+                        'PrivateDnsName': 'test.internal'
+                    }]
+                }]
+            }
+            mock_ec2_client.terminate_instances.return_value = {
+                'TerminatingInstances': [{
+                    'InstanceId': 'i-test123',
+                    'CurrentState': {'Name': 'shutting-down'}
+                }]
+            }
+            
+            # Import here to avoid issues with mocking
+            from aec.command.ec2 import terminate
+            
+            # This should work fine with a proper name
+            try:
+                result = terminate(mock_config, "valid-instance-name")
+                print("✅ Functions accept valid instance names")
+            except Exception as e:
+                print(f"❌ Functions reject valid names: {e}")
+                
+            # This should now reject empty names
+            try:
+                result = terminate(mock_config, "")
+                print("❌ Functions still accept empty names (BUG!)")
+            except ValueError as e:
+                if "cannot be empty" in str(e):
+                    print("✅ Functions correctly reject empty names")
+                else:
+                    print(f"❌ Functions reject with wrong error: {e}")
+            except Exception as e:
+                print(f"❌ Functions reject with unexpected error: {e}")
+                    
+    except Exception as e:
+        print(f"Integration test error: {e}")
+
+if __name__ == "__main__":
+    test_cli_argument_parsing()

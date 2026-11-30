@@ -1,0 +1,108 @@
+edit r6/genie_registry/clinical.py
+-     is_text_inconsistent = False
+    
+    # New logic: Check each row for valid combinations instead of global string count consistency
+    # Valid combinations per row:
+    # 1. Both columns numeric
+    # 2. Both columns have the same string value from string_vals  
+    # 3. YEAR column numeric + INT column "Unknown" (specifically allowed pattern per issue)
+    #    Note: The reverse (INT numeric + YEAR "Unknown") is NOT automatically allowed
+    
+    # Convert columns to numeric, replacing non-numeric with NaN
+    try:
+        year_numeric = pd.to_numeric(clinicaldf[year_col], errors='coerce')  
+        year_is_numeric = ~year_numeric.isna()
+    except (ValueError, TypeError):
+        year_is_numeric = pd.Series([False] * len(clinicaldf), index=clinicaldf.index)
+        
+    try:
+        int_numeric = pd.to_numeric(clinicaldf[interval_col], errors='coerce')
+        int_is_numeric = ~int_numeric.isna()
+    except (ValueError, TypeError):
+        int_is_numeric = pd.Series([False] * len(clinicaldf), index=clinicaldf.index)
+    
+    # Check various conditions per row
+    both_numeric = year_is_numeric & int_is_numeric
+    # Only allow YEAR numeric + INT "Unknown" specifically (not the reverse)
+    year_numeric_int_unknown = year_is_numeric & (clinicaldf[interval_col] == "Unknown")
+    
+    # Check if both columns have the same string value
+    same_string_value = False
+    for str_val in string_vals:
+        both_have_same_string = (clinicaldf[cols] == str_val).all(axis=1)
+        same_string_value = same_string_value | both_have_same_string
+    
+    # A row is valid if it matches any of the valid patterns
+    valid_row = both_numeric | year_numeric_int_unknown | same_string_value
+    
+    # If any row is not valid, then we have text inconsistency
+    if not valid_row.all():
+        is_text_inconsistent = True
++     is_text_inconsistent = False
+    
+    # Check if we should apply the special allowance for numeric year + Unknown INT pattern
+    # Only apply this if "Unknown" is in the allowed string values
+    if "Unknown" in string_vals:
+        # First, apply the original logic to detect general text inconsistency
+        original_is_text_inconsistent = False
+        for str_val in string_vals:
+            # n string values per row
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                original_is_text_inconsistent = True
+                break
+        
+        if original_is_text_inconsistent:
+            # If there's text inconsistency, check if it's ONLY due to the allowed pattern
+            # The allowed pattern is: YEAR column numeric + INT column "Unknown"
+            
+            # Convert columns to numeric to check numeric status
+            try:
+                year_numeric = pd.to_numeric(clinicaldf[year_col], errors='coerce')  
+                year_is_numeric = ~year_numeric.isna()
+            except (ValueError, TypeError):
+                year_is_numeric = pd.Series([False] * len(clinicaldf), index=clinicaldf.index)
+                
+            try:
+                int_numeric = pd.to_numeric(clinicaldf[interval_col], errors='coerce')
+                int_is_numeric = ~int_numeric.isna()
+            except (ValueError, TypeError):
+                int_is_numeric = pd.Series([False] * len(clinicaldf), index=clinicaldf.index)
+            
+            # Check for the specific inconsistency pattern we want to allow:
+            # YEAR numeric + INT "Unknown" 
+            year_numeric_int_unknown = year_is_numeric & (clinicaldf[interval_col] == "Unknown")
+            
+            # Also allow: both columns have same string value
+            same_string_patterns = pd.Series([False] * len(clinicaldf), index=clinicaldf.index)
+            for str_val in string_vals:
+                both_same = (clinicaldf[cols] == str_val).all(axis=1)
+                same_string_patterns = same_string_patterns | both_same
+            
+            # Also allow: both columns numeric
+            both_numeric = year_is_numeric & int_is_numeric
+            
+            # A row is valid under the relaxed rules if it matches any allowed pattern
+            valid_under_relaxed_rules = both_numeric | year_numeric_int_unknown | same_string_patterns
+            
+            # If ALL inconsistent rows are actually valid under relaxed rules, 
+            # then there's no real inconsistency
+            inconsistent_rows = pd.Series([False] * len(clinicaldf), index=clinicaldf.index)
+            for str_val in string_vals:
+                n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+                inconsistent_rows = inconsistent_rows | n_str.between(0, len(cols), inclusive="neither")
+            
+            # Check if all inconsistent rows are actually valid under our relaxed rules
+            problematic_rows = inconsistent_rows & ~valid_under_relaxed_rules
+            
+            # Only flag as inconsistent if there are truly problematic rows
+            if problematic_rows.any():
+                is_text_inconsistent = True
+        # else: no text inconsistency detected by original logic, so keep is_text_inconsistent = False
+    else:
+        # If "Unknown" is not in allowed values, use original logic
+        for str_val in string_vals:
+            # n string values per row
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                is_text_inconsistent = True

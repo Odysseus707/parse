@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Verify that the fix works correctly.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_fix_works():
+    """Test that our fix resolves the issue."""
+    
+    print("=== Testing That Fix Works ===")
+    
+    # Test case: required parameter with empty string default
+    # This was causing the bug before the fix
+    
+    param_with_empty_string = get_parameter("filter", True, "")
+    param_without_default = get_parameter("scope", True, None)
+    
+    print("Parameters:")
+    print(f"  filter: required={param_with_empty_string.required}, client_default={repr(param_with_empty_string.client_default_value)}")
+    print(f"  scope: required={param_without_default.required}, client_default={repr(param_without_default.client_default_value)}")
+    
+    # Check what _default_value says
+    default_val1, default_decl1, _ = param_with_empty_string._default_value()
+    has_default1 = (default_val1 is not None or not param_with_empty_string.required)
+    print(f"  filter _default_value(): ({repr(default_val1)}, {repr(default_decl1)}, ...) -> has_default={has_default1}")
+    
+    default_val2, default_decl2, _ = param_without_default._default_value()
+    has_default2 = (default_val2 is not None or not param_without_default.required)
+    print(f"  scope _default_value(): ({repr(default_val2)}, {repr(default_decl2)}, ...) -> has_default={has_default2}")
+    
+    # Use ParameterList to sort them
+    parameter_list = [param_with_empty_string, param_without_default]
+    pl = ParameterList(parameter_list)
+    
+    print(f"\nInput order: {[p.serialized_name for p in parameter_list]}")
+    print(f"Output order: {[p.serialized_name for p in pl.method]}")
+    
+    # Check that the order is now correct
+    method_params = pl.method
+    if len(method_params) >= 2:
+        first_param = method_params[0]
+        second_param = method_params[1]
+        
+        first_has_default = (first_param._default_value()[0] is not None or not first_param.required)
+        second_has_default = (second_param._default_value()[0] is not None or not second_param.required)
+        
+        print(f"\nAnalysis:")
+        print(f"  First param ({first_param.serialized_name}): has_default={first_has_default}")
+        print(f"  Second param ({second_param.serialized_name}): has_default={second_has_default}")
+        
+        if first_has_default and not second_has_default:
+            print("❌ STILL BROKEN: Parameter with default followed by parameter without default!")
+            return False
+        elif not first_has_default and second_has_default:
+            print("✅ FIXED: Parameter without default followed by parameter with default")
+            # Generate the signature to make sure it's valid
+            signature_parts = []
+            for param in method_params:
+                default_val, default_decl, _ = param._default_value()
+                has_default = (default_val is not None or not param.required)
+                if has_default:
+                    signature_parts.append(f"{param.serialized_name}={repr(default_decl)}")
+                else:
+                    signature_parts.append(param.serialized_name)
+            
+            good_signature = f"def test_func({', '.join(signature_parts)}):"
+            print(f"  Generated signature: {good_signature}")
+            
+            # Try to compile it
+            try:
+                exec(f"def test_func({', '.join(signature_parts)}):\n    pass")
+                print("  ✅ Signature compiles successfully!")
+                return True
+            except SyntaxError as e:
+                print(f"  ❌ Signature compilation failed: {e}")
+                return False
+        else:
+            print("ℹ️  Both parameters have same default status")
+            return True
+    
+    return True
+
+
+def test_various_falsy_values():
+    """Test various falsy default values."""
+    
+    print("\n\n=== Testing Various Falsy Default Values ===")
+    
+    falsy_values = ["", 0, False, [], {}]
+    all_passed = True
+    
+    for i, falsy_value in enumerate(falsy_values):
+        print(f"\nTesting falsy value: {repr(falsy_value)}")
+        
+        param_with_falsy = get_parameter(f"param_with_{i}", True, falsy_value)
+        param_without_default = get_parameter(f"param_without_{i}", True, None)
+        
+        parameter_list = [param_with_falsy, param_without_default]
+        pl = ParameterList(parameter_list)
+        
+        method_params = pl.method
+        if len(method_params) >= 2:
+            first_param = method_params[0]
+            second_param = method_params[1]
+            
+            first_has_default = (first_param._default_value()[0] is not None or not first_param.required)
+            second_has_default = (second_param._default_value()[0] is not None or not second_param.required)
+            
+            if first_has_default and not second_has_default:
+                print(f"  ❌ FAILED: {first_param.serialized_name} (has default) followed by {second_param.serialized_name} (no default)")
+                all_passed = False
+            else:
+                print(f"  ✅ PASSED: Correct order")
+    
+    return all_passed
+
+
+if __name__ == "__main__":
+    result1 = test_fix_works()
+    result2 = test_various_falsy_values()
+    
+    if result1 and result2:
+        print("\n🎉 ALL TESTS PASSED - FIX IS WORKING!")
+        sys.exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED")
+        sys.exit(1)

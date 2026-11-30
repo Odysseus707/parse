@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Specific test for the eCryptFS filename length issue fix.
+This test recreates the exact scenario described in the GitHub issue.
+"""
+
+import os
+import tempfile
+from pathlib import Path
+
+import black
+from black.mode import Mode
+from black.cache import get_cache_file
+
+
+def test_ecryptfs_filename_limit():
+    """Test that cache filenames don't exceed eCryptFS 143 character limit."""
+    print("Testing eCryptFS filename limit compliance...")
+    
+    # Recreate the exact mode configuration from the error
+    # Based on the error: -.130.0.0.0.0.1.{hash1}.0.{hash2}
+    # This suggests: 
+    # - version_str = "-" (no target versions)
+    # - line_length = 130  
+    # - string_normalization = True (1)
+    # - is_pyi = False (0)
+    # - is_ipynb = False (0)
+    # - skip_source_first_line = False (0)
+    # - magic_trailing_comma = True (1)
+    # - preview = False (0)
+    
+    mode = Mode(
+        line_length=130,
+        string_normalization=True,
+        magic_trailing_comma=True
+    )
+    
+    cache_file = get_cache_file(mode)
+    print(f"Generated cache filename: {cache_file.name}")
+    print(f"Filename length: {len(cache_file.name)} characters")
+    
+    # eCryptFS limit is 143 characters
+    ecryptfs_limit = 143
+    
+    if len(cache_file.name) > ecryptfs_limit:
+        raise AssertionError(
+            f"Cache filename exceeds eCryptFS limit!\n"
+            f"Length: {len(cache_file.name)}, Limit: {ecryptfs_limit}\n"
+            f"Filename: {cache_file.name}"
+        )
+    
+    print(f"✅ Filename length {len(cache_file.name)} is within eCryptFS limit of {ecryptfs_limit}")
+
+
+def test_original_problematic_filename():
+    """Test that we don't generate the original problematic long filename."""
+    print("\nTesting that original problematic filename pattern is avoided...")
+    
+    # Test various mode configurations that could lead to long filenames
+    test_modes = [
+        Mode(),  # Default
+        Mode(line_length=130, string_normalization=True, magic_trailing_comma=True),  # Similar to issue
+        Mode(preview=True),  # Preview mode
+        Mode(target_versions={black.TargetVersion.PY38, black.TargetVersion.PY39}),  # Multiple versions
+    ]
+    
+    for i, mode in enumerate(test_modes):
+        cache_file = get_cache_file(mode)
+        filename_length = len(cache_file.name)
+        
+        print(f"Mode {i+1}: {filename_length} characters")
+        
+        # All should be well under the limit
+        assert filename_length <= 143, f"Mode {i+1} produces filename exceeding limit"
+        
+        # More importantly, they should be much shorter than the original problematic length
+        # Original was ~160 characters, ours should be ~45 characters
+        assert filename_length < 100, f"Mode {i+1} filename unexpectedly long: {filename_length}"
+    
+    print("✅ All test modes produce appropriately short filenames")
+
+
+def test_filesystem_compatibility():
+    """Test that the shortened filenames work properly with filesystem operations."""
+    print("\nTesting filesystem compatibility...")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_dir = Path(tmpdir)
+        mode = Mode(line_length=130)
+        
+        # Generate cache filename
+        cache_file = get_cache_file(mode)
+        test_file_path = test_dir / cache_file.name
+        
+        # Test that we can create and access files with these names
+        try:
+            # Create file
+            test_file_path.touch()
+            
+            # Test existence check (this was failing in the original issue)
+            assert test_file_path.exists(), "File should exist"
+            
+            # Test writing
+            test_file_path.write_text("test content", encoding="utf-8")
+            
+            # Test reading
+            content = test_file_path.read_text(encoding="utf-8")
+            assert content == "test content", "Content mismatch"
+            
+            # Test deletion
+            test_file_path.unlink()
+            assert not test_file_path.exists(), "File should be deleted"
+            
+            print("✅ Filesystem operations work correctly with shortened filenames")
+            
+        except OSError as e:
+            if e.errno == 36:  # File name too long
+                raise AssertionError(f"Filesystem still rejecting filenames: {e}")
+            else:
+                raise  # Re-raise other OS errors
+
+
+if __name__ == "__main__":
+    print("Testing eCryptFS filename length fix...\n")
+    
+    test_ecryptfs_filename_limit()
+    test_original_problematic_filename() 
+    test_filesystem_compatibility()
+    
+    print("\n🎉 All eCryptFS compatibility tests passed!")
+    print("The filename length issue has been successfully fixed.")

@@ -1,0 +1,95 @@
+#!/usr/bin/env python
+"""Exact replication of the issue described in the bug report."""
+
+import tornado
+import tornado.websocket
+import tornado.ioloop
+from tornado import gen
+from tornado.testing import AsyncHTTPTestCase, gen_test
+
+
+class MySocket(tornado.websocket.WebSocketHandler):
+    def open(self):
+        print('socket opened')
+        raise Exception('bad')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('closed')
+
+
+class MySocketCoroutine(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        print('socket opened')
+        raise Exception('bad')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('closed')
+
+
+class ExactIssueTest(AsyncHTTPTestCase):
+    
+    def get_app(self):
+        return tornado.web.Application([
+            (r"^/?$", MySocket),
+            (r"^/coroutine/?$", MySocketCoroutine),
+        ])
+
+    @gen_test
+    def test_original_sync_behavior(self):
+        """Test original sync behavior - should work correctly."""
+        print("\n=== Testing Original Sync Behavior ===")
+        closed_called = [False]
+        
+        original_on_close = MySocket.on_close
+        def track_close(self):
+            closed_called[0] = True
+            original_on_close(self)
+        MySocket.on_close = track_close
+        
+        try:
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/' % self.get_http_port())
+            yield ws.write_message("test")
+            response = yield ws.read_message()
+        except Exception:
+            pass
+            
+        MySocket.on_close = original_on_close
+        self.assertTrue(closed_called[0], "Sync version should close connection")
+
+    @gen_test
+    def test_coroutine_behavior_fixed(self):
+        """Test coroutine behavior - should now work correctly after fix."""
+        print("\n=== Testing Coroutine Behavior (Fixed) ===")
+        closed_called = [False]
+        
+        original_on_close = MySocketCoroutine.on_close
+        def track_close(self):
+            closed_called[0] = True
+            original_on_close(self)
+        MySocketCoroutine.on_close = track_close
+        
+        try:
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/coroutine' % self.get_http_port())
+            yield ws.write_message("test")
+            response = yield ws.read_message()
+        except Exception:
+            pass
+            
+        MySocketCoroutine.on_close = original_on_close
+        self.assertTrue(closed_called[0], "Coroutine version should now close connection")
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

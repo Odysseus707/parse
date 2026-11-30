@@ -1,0 +1,132 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue for directories.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import sys
+
+def setup_test_repo():
+    """Create a test DVC repository with a large directory."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Change to test directory
+    os.chdir(test_dir)
+    
+    # Initialize git repo
+    subprocess.run(["git", "init"], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], check=True, capture_output=True)
+    
+    # Initialize DVC repo
+    subprocess.run([sys.executable, "-m", "dvc", "init"], check=True, capture_output=True)
+    
+    # Create a large directory with many files
+    data_dir = os.path.join(test_dir, "data")
+    images_dir = os.path.join(data_dir, "images")
+    os.makedirs(images_dir)
+    
+    # Create 150 small files (more than LARGE_DIR_SIZE=100)
+    for i in range(150):
+        file_path = os.path.join(images_dir, f"image_{i:03d}.txt")
+        with open(file_path, "w") as f:
+            f.write(f"This is test file number {i}\n" * 10)  # Make files slightly larger
+    
+    print(f"Created directory with 150 files in {images_dir}")
+    
+    # Add the directory to DVC
+    subprocess.run([sys.executable, "-m", "dvc", "add", data_dir], check=True, capture_output=True)
+    
+    # Commit to git
+    subprocess.run(["git", "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "Add data"], check=True, capture_output=True)
+    
+    return test_dir
+
+def run_dvc_status(test_dir):
+    """Run dvc status and capture output."""
+    print("\n--- Running dvc status ---")
+    os.chdir(test_dir)
+    
+    # Run dvc status and capture output
+    result = subprocess.run(
+        [sys.executable, "-m", "dvc", "status"], 
+        capture_output=True, 
+        text=True
+    )
+    
+    print("STDOUT:")
+    print(result.stdout)
+    print("STDERR:")  
+    print(result.stderr)
+    print(f"Return code: {result.returncode}")
+    
+    return result
+
+def simulate_machine_reboot(test_dir):
+    """Simulate machine reboot by clearing caches or touching files."""
+    print("\n--- Simulating machine reboot ---")
+    os.chdir(test_dir)
+    
+    # Touch some files to change their timestamps
+    data_dir = os.path.join(test_dir, "data")
+    if os.path.exists(data_dir):
+        # Update timestamp of one file
+        for root, dirs, files in os.walk(data_dir):
+            if files:
+                file_to_touch = os.path.join(root, files[0])
+                with open(file_to_touch, "a") as f:
+                    f.write("")  # Append nothing, just update timestamp
+                print(f"Touched file: {file_to_touch}")
+                break
+
+def main():
+    """Main function to reproduce the issue."""
+    print("Setting up test repository...")
+    test_dir = setup_test_repo()
+    
+    try:
+        # First run - should compute MD5s
+        print("\n=== FIRST RUN ===")
+        result1 = run_dvc_status(test_dir)
+        
+        # Simulate reboot/machine restart
+        simulate_machine_reboot(test_dir)
+        
+        # Second run - should NOT recompute MD5s if caching works properly
+        print("\n=== SECOND RUN (after simulated reboot) ===")
+        result2 = run_dvc_status(test_dir)
+        
+        # Check if MD5 computation message appeared in both runs
+        computing_msg = "Computing md5 for a large directory"
+        first_has_msg = computing_msg in result1.stdout or computing_msg in result1.stderr
+        second_has_msg = computing_msg in result2.stdout or computing_msg in result2.stderr
+        
+        print(f"\nFirst run had MD5 computation message: {first_has_msg}")
+        print(f"Second run had MD5 computation message: {second_has_msg}")
+        
+        if first_has_msg and second_has_msg:
+            print("\n❌ ISSUE REPRODUCED: MD5 is being recomputed unnecessarily!")
+            return True
+        elif first_has_msg and not second_has_msg:
+            print("\n✅ MD5 caching appears to be working correctly")
+            return False
+        else:
+            print("\n⚠️  Unexpected behavior - no MD5 computation messages found")
+            return False
+            
+    finally:
+        # Cleanup
+        print(f"\nCleaning up test directory: {test_dir}")
+        os.chdir("/")
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    issue_reproduced = main()
+    sys.exit(1 if issue_reproduced else 0)

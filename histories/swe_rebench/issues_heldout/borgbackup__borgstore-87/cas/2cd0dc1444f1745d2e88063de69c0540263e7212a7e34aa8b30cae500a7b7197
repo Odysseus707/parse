@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Test script to simulate high latency mkdir operations (like SFTP) and demonstrate the issue.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+class LatencySimulator:
+    def __init__(self, delay_seconds=0.05):  # 50ms delay to make test run reasonably fast
+        self.delay_seconds = delay_seconds
+        self.mkdir_count = 0
+    
+    def slow_mkdir(self, original_mkdir):
+        def wrapper(*args, **kwargs):
+            self.mkdir_count += 1
+            time.sleep(self.delay_seconds)  # Simulate network latency
+            return original_mkdir(*args, **kwargs)
+        return wrapper
+
+
+def test_current_behavior():
+    """Test current behavior showing the performance issue"""
+    print("=== Testing Current Behavior with Simulated High-Latency mkdir ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Create latency simulator
+        latency = LatencySimulator(delay_seconds=0.05)  # 50ms per mkdir
+        
+        # Test with precreate_dirs = False (current test approach)
+        print("Approach 1: precreate_dirs = False (like current tests)")
+        backend = PosixFS(Path(tmpdir) / "store1")
+        backend.precreate_dirs = False
+        
+        # Apply latency simulation
+        original_mkdir = backend.mkdir
+        backend.mkdir = latency.slow_mkdir(original_mkdir)
+        
+        store = Store(backend=backend, levels={"data/": [1]})  # Level 1 = 256 directories max
+        
+        # Store creation (fast)
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        print(f"  Store creation: {create_time:.3f}s ({latency.mkdir_count} mkdir calls)")
+        
+        # Reset counter
+        latency.mkdir_count = 0
+        
+        # First store operation (slow - creates directory)
+        start_time = time.time()
+        with store:
+            store.store("data/abcd1234", b"test data")
+        store_time1 = time.time() - start_time
+        print(f"  First store: {store_time1:.3f}s ({latency.mkdir_count} mkdir calls)")
+        
+        # Reset counter
+        latency.mkdir_count = 0
+        
+        # Second store operation (fast - directory exists)
+        start_time = time.time()
+        with store:
+            store.store("data/ef567890", b"more test data")
+        store_time2 = time.time() - start_time
+        print(f"  Second store: {store_time2:.3f}s ({latency.mkdir_count} mkdir calls)")
+        print()
+        
+        # Show the problem: each new directory requires mkdir call
+        latency.mkdir_count = 0
+        start_time = time.time()
+        with store:
+            store.store("data/another/new_key", b"different directory")
+        store_time3 = time.time() - start_time
+        print(f"  New directory store: {store_time3:.3f}s ({latency.mkdir_count} mkdir calls)")
+        print()
+        
+        print("ISSUE DEMONSTRATED:")
+        print("- Store creation is fast (no pre-creation)")
+        print("- First store to new directory is SLOW (mkdir latency)")
+        print("- Subsequent stores to same directory are fast")
+        print("- But every new directory still incurs mkdir latency")
+        print()
+
+
+def test_desired_behavior_explanation():
+    """Explain the desired behavior"""
+    print("=== Desired Behavior Explanation ===")
+    print()
+    print("Instead of:")
+    print("  1. Always call mkdir before store (current precreate_dirs=False)")
+    print("  2. Always pre-create all directories (current precreate_dirs=True)")
+    print()
+    print("We want:")
+    print("  1. Try to store directly (assumes directory exists) - FAST PATH")
+    print("  2. If it fails with FileNotFoundError, create directory then retry - FALLBACK")
+    print()
+    print("Benefits:")
+    print("- Store creation is fast (no upfront cost)")
+    print("- Most store operations are fast (directory usually exists)") 
+    print("- Handles missing directories gracefully (fault tolerant)")
+    print("- No need to pre-create directories upfront")
+    print()
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_desired_behavior_explanation()

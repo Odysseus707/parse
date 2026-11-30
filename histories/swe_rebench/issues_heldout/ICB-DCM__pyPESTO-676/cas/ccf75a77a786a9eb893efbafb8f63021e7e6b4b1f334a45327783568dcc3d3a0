@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand validation interval calculations.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def create_sum_of_squared_residuals(data_points):
+    """
+    Create an objective function that is sum of squared residuals from data points.
+    The optimum will be at the mean of the data points.
+    """
+    def f(x):
+        # Sum of squared differences from data points
+        return np.sum((x[0] - np.array(data_points))**2)
+    
+    def grad(x):
+        # Gradient: d/dx sum (x - data_i)^2 = 2 * sum (x - data_i) = 2 * (n*x - sum(data_i))
+        n = len(data_points)
+        sum_data = np.sum(data_points)
+        return np.array([2 * (n * x[0] - sum_data)])
+    
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def debug_validation_calculation():
+    """Debug the actual calculations in validation_profile_significance."""
+    print("=== Debugging validation calculation ===")
+    
+    # Create clearly different training and validation scenarios
+    training_data = [0.0, 0.0, 0.0]  # All at 0 - optimum should be 0
+    validation_data = [10.0]  # Far away point
+    full_data = training_data + validation_data  # [0, 0, 0, 10] - optimum should be 2.5
+    
+    lb = np.array([-15.0])
+    ub = np.array([15.0])
+    
+    # Training problem
+    problem_training = pypesto.Problem(
+        create_sum_of_squared_residuals(training_data),
+        lb, ub
+    )
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_train_opt = result_training.optimize_result.get_for_key('x')[0]
+    fval_train_opt = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training data: {training_data}")
+    print(f"Training optimum: {x_train_opt}")
+    print(f"Training fval at optimum: {fval_train_opt}")
+    
+    # Full data problem
+    problem_full = pypesto.Problem(
+        create_sum_of_squared_residuals(full_data),
+        lb, ub
+    )
+    
+    # Fit full data
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    x_full_opt = result_full.optimize_result.get_for_key('x')[0]
+    fval_full_opt = result_full.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Full data: {full_data}")
+    print(f"Full data optimum: {x_full_opt}")
+    print(f"Full data fval at optimum: {fval_full_opt}")
+    
+    # Manual calculation of what happens in validation function:
+    # nllh_new = result_full_data.optimize_result.get_for_key('fval')[0]
+    # nllh_old = problem_full_data.objective(
+    #     problem_full_data.get_reduced_vector(
+    #         result_training_data.optimize_result.get_for_key('x')[0]))
+    
+    nllh_new = fval_full_opt  # fval from fitting full data
+    print(f"nllh_new (full data fitted): {nllh_new}")
+    
+    # Evaluate training optimum on full data objective
+    nllh_old = problem_full.objective(x_train_opt)
+    print(f"nllh_old (training opt on full data): {nllh_old}")
+    
+    delta_nllh = nllh_new - nllh_old
+    print(f"delta_nllh (nllh_new - nllh_old): {delta_nllh}")
+    
+    # The significance calculation uses chi2.sf(2*delta_nllh, 1)
+    from scipy.stats import chi2
+    significance = chi2.sf(2 * delta_nllh, 1)
+    print(f"Significance = chi2.sf(2*{delta_nllh}, 1) = {significance}")
+    
+    # Now call the actual function
+    significance_func = profile.validation_profile_significance(
+        problem_full,
+        result_training,
+        result_full
+    )
+    print(f"Function result: {significance_func}")
+    
+    # Let's also test with even more extreme case
+    print("\n--- Even more extreme case ---")
+    extreme_validation_data = [100.0]  # Very far point
+    extreme_full_data = training_data + extreme_validation_data
+    problem_extreme_full = pypesto.Problem(
+        create_sum_of_squared_residuals(extreme_full_data),
+        lb, ub
+    )
+    result_extreme_full = optimize.minimize(problem_extreme_full, n_starts=1)
+    x_extreme_full_opt = result_extreme_full.optimize_result.get_for_key('x')[0]
+    fval_extreme_full_opt = result_extreme_full.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Extreme full data: {extreme_full_data}")
+    print(f"Extreme full optimum: {x_extreme_full_opt}")
+    
+    # Evaluate training optimum on extreme full data
+    nllh_old_extreme = problem_extreme_full.objective(x_train_opt)
+    nllh_new_extreme = fval_extreme_full_opt
+    delta_nllh_extreme = nllh_new_extreme - nllh_old_extreme
+    
+    print(f"Extreme delta_nllh: {delta_nllh_extreme}")
+    significance_extreme = chi2.sf(2 * delta_nllh_extreme, 1)
+    print(f"Extreme significance: {significance_extreme}")
+
+
+if __name__ == "__main__":
+    debug_validation_calculation()

@@ -1,0 +1,109 @@
+edit r10/src/lightkurve/collections.py
+-     def stitch(self, corrector_func=lambda x: x.normalize()):
+        """Stitch all light curves in the collection into a single lk.LightCurve
+
+        Any function passed to `corrector_func` will be applied to each light curve
+        before stitching. For example, passing "lambda x: x.normalize().flatten()"
+        will normalize and flatten each light curve before stitching.
+
+        Parameters
+        ----------
+        corrector_func : function
+            Function that accepts and returns a `~lightkurve.lightcurve.LightCurve`.
+            This function is applied to each light curve in the collection
+            prior to stitching. The default is to normalize each light curve.
+
+        Returns
+        -------
+        lc : `~lightkurve.lightcurve.LightCurve`
+            Stitched light curve.
+        """
+        if corrector_func is None:
+            corrector_func = lambda x: x  # noqa: E731
+        with warnings.catch_warnings():  # ignore "already normalized" message
+            warnings.filterwarnings("ignore", message=".*already.*")
+            lcs = [corrector_func(lc) for lc in self]
+        # Need `join_type='inner'` until AstroPy supports masked Quantities
+        return vstack(lcs, join_type="inner", metadata_conflicts="silent")
++     def stitch(self, corrector_func=lambda x: x.normalize()):
+        """Stitch all light curves in the collection into a single lk.LightCurve
+
+        Any function passed to `corrector_func` will be applied to each light curve
+        before stitching. For example, passing "lambda x: x.normalize().flatten()"
+        will normalize and flatten each light curve before stitching.
+
+        Parameters
+        ----------
+        corrector_func : function
+            Function that accepts and returns a `~lightkurve.lightcurve.LightCurve`.
+            This function is applied to each light curve in the collection
+            prior to stitching. The default is to normalize each light curve.
+
+        Returns
+        -------
+        lc : `~lightkurve.lightcurve.LightCurve`
+            Stitched light curve.
+        """
+        if corrector_func is None:
+            corrector_func = lambda x: x  # noqa: E731
+        with warnings.catch_warnings():  # ignore "already normalized" message
+            warnings.filterwarnings("ignore", message=".*already.*")
+            lcs = [corrector_func(lc) for lc in self]
+        
+        # Preprocess light curves to ensure consistent column types for vstack
+        # This prevents "unmergeable object classes" errors when columns have mixed types
+        processed_lcs = []
+        for lc in lcs:
+            # Create a copy to avoid modifying the original
+            processed_lc = lc.copy()
+            
+            # Process each column to ensure consistent types
+            for colname in processed_lc.colnames:
+                col = processed_lc[colname]
+                
+                # Skip time column as it has special handling
+                if colname == 'time':
+                    continue
+                    
+                # Convert regular Columns (without units) to QColumn for consistency
+                # This prevents mixing of Column and QColumn types that cause vstack to fail
+                from astropy.table import Column
+                from astropy.units import Quantity
+                
+                if (isinstance(col, Column) and 
+                    not isinstance(col, (QColumn, QMaskedColumn)) and 
+                    getattr(col, "unit", None) is None):
+                    
+                    # Convert to QColumn to match the pattern used in QTimeSeries
+                    if hasattr(col, 'mask'):
+                        # Handle MaskedColumn
+                        new_col = QMaskedColumn(
+                            data=col.data,
+                            name=col.name,
+                            dtype=col.dtype,
+                            description=col.description,
+                            mask=col.mask,
+                            fill_value=getattr(col, 'fill_value', None),
+                            format=col.format,
+                            meta=col.meta,
+                            copy=False,
+                        )
+                    else:
+                        # Handle regular Column
+                        new_col = QColumn(
+                            data=col.data,
+                            name=col.name,
+                            dtype=col.dtype,
+                            description=col.description,
+                            format=col.format,
+                            meta=col.meta,
+                            copy=False,
+                        )
+                    new_col.info = col.info
+                    new_col.info.indices = col.info.indices
+                    processed_lc[colname] = new_col
+                    
+            processed_lcs.append(processed_lc)
+        
+        # Need `join_type='inner'` until AstroPy supports masked Quantities
+        return vstack(processed_lcs, join_type="inner", metadata_conflicts="silent")

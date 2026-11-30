@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the properties mentioned in the issue:
+1. Prediction for x_opt leads to significance 1
+2. Significance approaches zero for larger deviations
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_x_opt_significance_one():
+    """Test that prediction for x_opt leads to significance 1"""
+    print("=== Test 1: x_opt should lead to significance 1 ===")
+    
+    lb = np.array([-1])
+    ub = np.array([5])
+    
+    # Training data optimal at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+        
+    # Training data result
+    result_training_data = optimize.minimize(problem_training_data, n_starts=1)
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Training optimal x: {x_opt_train}")
+    
+    # Create validation data at exactly the same point as training optimum
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data
+            lsq_residual_objective(x_opt_train)  # validation data AT OPTIMUM
+        ]),
+        lb, ub)
+        
+    # Get result for full data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=1)
+    
+    # Compute significance
+    significance = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data)
+        
+    print(f"Significance when validation data is at x_opt: {significance}")
+    
+    # Should be 1 (or very close)
+    assert abs(significance - 1.0) < 1e-10, f"Expected ~1.0, got {significance}"
+    print("✓ PASS: Significance is 1 when validation data is at optimum")
+
+
+def test_larger_deviations_approach_zero():
+    """Test that significance approaches zero for larger deviations"""
+    print("\n=== Test 2: Larger deviations should approach significance 0 ===")
+    
+    lb = np.array([-10])
+    ub = np.array([10])
+    
+    # Training data optimal at x=0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+        
+    # Training data result
+    result_training_data = optimize.minimize(problem_training_data, n_starts=1)
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Training optimal x: {x_opt_train}")
+    
+    deviations = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
+    significances = []
+    
+    for dev in deviations:
+        # Create validation data at increasing distances from optimum
+        problem_all_data = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(0),      # training data
+                lsq_residual_objective(x_opt_train + dev)  # validation data at distance
+            ]),
+            lb, ub)
+            
+        # Get result for full data
+        result_all_data = optimize.minimize(problem_all_data, n_starts=1)
+        
+        # Compute significance
+        sig = profile.validation_profile_significance(
+            problem_all_data,
+            result_training_data,
+            result_all_data)
+            
+        significances.append(sig)
+        print(f"Deviation: {dev:5.1f} → Significance: {sig:.6f}")
+    
+    # Check that significance decreases with larger deviations
+    for i in range(len(significances) - 1):
+        assert significances[i] >= significances[i+1], \
+            f"Significance should decrease: {significances[i]} >= {significances[i+1]}"
+    
+    # Check that final significance is close to 0
+    assert significances[-1] < 0.01, \
+        f"Final significance should be close to 0, got {significances[-1]}"
+    
+    print("✓ PASS: Significance decreases with larger deviations and approaches 0")
+
+
+def test_manual_calculation_understanding():
+    """Understand the mathematical relationship"""
+    print("\n=== Manual Calculation Understanding ===")
+    
+    # Simple case: training at x=0, validation at x=d
+    # Training objective: (x-0)^2 = x^2, minimum at x=0
+    # Full objective: (x-0)^2 + (x-d)^2 = x^2 + (x-d)^2 = x^2 + x^2 - 2xd + d^2 = 2x^2 - 2xd + d^2
+    # Minimum of full objective: d(2x^2 - 2xd + d^2)/dx = 4x - 2d = 0 => x = d/2
+    # Value at x=d/2: 2(d/2)^2 - 2(d/2)d + d^2 = d^2/2 - d^2 + d^2 = d^2/2
+    
+    # So:
+    # nllh_new = d^2/2 (fit on full data)
+    # nllh_old = d^2 (training optimum evaluated on full data)
+    # Difference = d^2/2 - d^2 = -d^2/2 (negative, so significance = 1)
+    
+    # Wait, this doesn't seem right. Let me recheck...
+    
+    # Actually, nllh_old should be the training optimum (x=0) evaluated on the full objective:
+    # Full objective at x=0: (0-0)^2 + (0-d)^2 = 0 + d^2 = d^2
+    # Full objective at optimal x=d/2: (d/2)^2 + (d/2-d)^2 = d^2/4 + d^2/4 = d^2/2
+    # So nllh_new = d^2/2, nllh_old = d^2
+    # Difference = d^2/2 - d^2 = -d^2/2
+    
+    # But we want positive differences to get significance < 1. Let me construct a different case.
+    
+    # Case where training optimum is worse than new optimum:
+    # Training: objective centered at 2, so optimum at x=2
+    # Validation: objective centered at 0, so optimum would be at x=0 if alone
+    # Full: (x-2)^2 + (x-0)^2, optimum at x=1
+    
+    print("Creating case where training optimum is suboptimal for full data...")
+    
+    lb = np.array([-5])
+    ub = np.array([5])
+    
+    # Training data optimal at x=2
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(2),
+        lb, ub)
+        
+    result_training_data = optimize.minimize(problem_training_data, n_starts=1)
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Training optimal x: {x_opt_train}")  # Should be 2
+    
+    # Validation data at x=0 - far from training optimum
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(2),  # training
+            lsq_residual_objective(0)   # validation 
+        ]),
+        lb, ub)
+        
+    result_all_data = optimize.minimize(problem_all_data, n_starts=1)
+    x_opt_all = result_all_data.optimize_result.get_for_key('x')[0][0]
+    print(f"Full data optimal x: {x_opt_all}")  # Should be 1
+    
+    # Manual calculation:
+    # nllh_new = (1-2)^2 + (1-0)^2 = 1 + 1 = 2
+    # nllh_old = (2-2)^2 + (2-0)^2 = 0 + 4 = 4
+    # Difference = 2 - 4 = -2 (so significance = 1 again)
+    
+    # Hmm, let me try the reverse - training at 0, validation far away
+    
+    # Training at 0, validation at 10
+    problem_training_data2 = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+        
+    result_training_data2 = optimize.minimize(problem_training_data2, n_starts=1)
+    
+    problem_all_data2 = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),   # training
+            lsq_residual_objective(10)   # validation far away
+        ]),
+        lb, ub)
+        
+    result_all_data2 = optimize.minimize(problem_all_data2, n_starts=1)
+    
+    sig = profile.validation_profile_significance(
+        problem_all_data2,
+        result_training_data2,
+        result_all_data2)
+        
+    print(f"Training at 0, validation at 10: significance = {sig}")
+    
+    # Let's manually compute:
+    nllh_new = result_all_data2.optimize_result.get_for_key('fval')[0]  # Should be at x=5
+    nllh_old = problem_all_data2.objective(
+        problem_all_data2.get_reduced_vector(
+            result_training_data2.optimize_result.get_for_key('x')[0]))
+    
+    print(f"nllh_new (fit on all): {nllh_new}")
+    print(f"nllh_old (training opt on all): {nllh_old}")
+    print(f"Difference: {nllh_new - nllh_old}")
+    
+    manual_sig = chi2.sf(2*abs(nllh_new - nllh_old), 1)
+    print(f"Manual calculation: {manual_sig}")
+
+
+def main():
+    try:
+        test_x_opt_significance_one()
+        test_larger_deviations_approach_zero() 
+        test_manual_calculation_understanding()
+        print("\n🎉 All tests passed!")
+    except Exception as e:
+        print(f"\n❌ Test failed: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

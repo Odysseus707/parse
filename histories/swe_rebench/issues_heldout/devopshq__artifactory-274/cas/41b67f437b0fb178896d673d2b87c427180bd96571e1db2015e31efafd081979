@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+
+import os
+import subprocess
+import tempfile
+import unittest.mock as mock
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+
+def test_deploy_file_with_explode_and_parameters_fixed():
+    """Test that the fix resolves the original issue"""
+    
+    # Create a temporary directory for our test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.chdir(temp_dir)
+        
+        # Create a test file and tarball to explode
+        subprocess.check_call(["touch", "test-file"])
+        subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+        
+        print("Created test.tar")
+        
+        # Mock the ArtifactoryPath to avoid actual network calls
+        # but still test the URL construction logic
+        with mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream') as mock_rest_put:
+            mock_rest_put.return_value = ('{"status": "success"}', 201)
+            
+            # Create ArtifactoryPath (using a dummy URL since we're mocking the network call)
+            artifactory_path = ArtifactoryPath(
+                "http://example.com/artifactory/myrepo/test.tar"
+            )
+            
+            try:
+                # This should now work with our fix
+                artifactory_path.deploy_file(
+                    "test.tar", explode_archive=True, parameters={"deb.architecture": "amd64"}
+                )
+                print("SUCCESS: No error occurred")
+                
+                # Check what URL was called - it should be properly formatted
+                called_url = mock_rest_put.call_args[0][0]  # First positional argument
+                print(f"Called URL: {called_url}")
+                
+                # Verify the URL structure is correct
+                expected_pattern = "test.tar;deb.architecture=amd64"
+                if expected_pattern in called_url and "%3B" not in called_url.split("test.tar")[1]:
+                    print("✓ URL structure is correct - matrix parameters preserved")
+                else:
+                    print("✗ URL structure is incorrect")
+                    return False
+                    
+            except Exception as e:
+                print(f"ERROR: {e}")
+                return False
+                
+        # Test with URL that has spaces to make sure normal encoding still works
+        with mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream') as mock_rest_put2:
+            mock_rest_put2.return_value = ('{"status": "success"}', 201)
+            
+            artifactory_path2 = ArtifactoryPath(
+                "http://example.com/artifactory/myrepo/test file.tar"
+            )
+            
+            try:
+                artifactory_path2.deploy_file(
+                    "test.tar", explode_archive=True, parameters={"arch": "amd64"}
+                )
+                called_url = mock_rest_put2.call_args[0][0]
+                print(f"URL with space: {called_url}")
+                
+                # Path should be encoded but parameters should not
+                if "test%20file.tar" in called_url and ";arch=amd64" in called_url:
+                    print("✓ Mixed encoding works correctly")
+                else:
+                    print("✗ Mixed encoding failed")
+                    return False
+                    
+            except Exception as e:
+                print(f"ERROR with spaced URL: {e}")
+                return False
+    
+    return True
+
+if __name__ == "__main__":
+    if test_deploy_file_with_explode_and_parameters_fixed():
+        print("\n🎉 Fix verified successfully!")
+    else:
+        print("\n❌ Fix verification failed!")

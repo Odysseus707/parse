@@ -1,0 +1,151 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test to verify the fix handles various exception types correctly.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+class TestOutboundSession(esl.OutboundSession):
+    """Test OutboundSession that doesn't start background threads."""
+    
+    def __init__(self, client_address, sock):
+        # Skip the parent __init__ to avoid starting event handlers
+        esl.ESLProtocol.__init__(self)
+        self.sock = sock
+        self.sock_file = self.sock.makefile('rb')
+        self.connected = True
+        self.session_data = None
+        self._outbound_connected = False
+        self._run = False  # Don't run background threads
+
+
+def test_various_exceptions():
+    """Test that cleanup works for various exception types."""
+    exceptions_to_test = [
+        (socket.error("Connection reset by peer"), "socket.error"),
+        (esl.OutboundSessionHasGoneAway(), "OutboundSessionHasGoneAway"),
+        (RuntimeError("Some other error"), "RuntimeError"),
+    ]
+    
+    for exception, exception_name in exceptions_to_test:
+        print(f"\nTesting cleanup with {exception_name}...")
+        
+        # Create mock socket
+        mock_socket = mock.MagicMock()
+        mock_socket_file = mock.MagicMock()
+        mock_socket.makefile.return_value = mock_socket_file
+        mock_socket.send.side_effect = exception
+        
+        client_address = ('127.0.0.1', 12345)
+        session = TestOutboundSession(client_address, mock_socket)
+        
+        try:
+            session.connect()
+            print(f"ERROR: {exception_name} should have been raised!")
+            continue
+        except type(exception):
+            print(f"✓ Caught expected {exception_name}")
+        except Exception as e:
+            print(f"✗ Caught unexpected exception: {type(e).__name__}: {e}")
+            continue
+            
+        # Verify cleanup
+        try:
+            mock_socket.close.assert_called()
+            print("✓ Socket close() was called")
+        except AssertionError:
+            print("✗ Socket close() was NOT called")
+            
+        try:
+            mock_socket_file.close.assert_called()
+            print("✓ Socket file close() was called")
+        except AssertionError:
+            print("✗ Socket file close() was NOT called")
+
+
+def test_successful_connect_still_works():
+    """Test that successful connect still works after the fix."""
+    print("\n" + "="*50)
+    print("Testing successful connect still works...")
+    
+    # Create mock socket that works
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    mock_socket.makefile.return_value = mock_socket_file
+    
+    # Mock response
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'variable_uuid': 'test-uuid', 'Caller-Caller-ID-Number': '12345'}
+    
+    client_address = ('127.0.0.1', 12345)
+    session = TestOutboundSession(client_address, mock_socket)
+    
+    # Mock the send method to return our response
+    with mock.patch.object(esl.OutboundSession, 'send', return_value=mock_response):
+        try:
+            result = session.connect()
+            print("✓ Connect succeeded")
+            print(f"  - Returned session_data: {result}")
+            print(f"  - _outbound_connected: {session._outbound_connected}")
+            print(f"  - Session data stored: {session.session_data}")
+            
+            # Verify it's idempotent
+            result2 = session.connect()
+            if result2 == result:
+                print("✓ Second connect call is idempotent")
+            else:
+                print("✗ Second connect call is not idempotent")
+                
+        except Exception as e:
+            print(f"✗ Unexpected exception: {type(e).__name__}: {e}")
+
+
+def test_already_connected():
+    """Test that already connected sessions work correctly."""
+    print("\n" + "="*50)
+    print("Testing already connected session...")
+    
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    mock_socket.makefile.return_value = mock_socket_file
+    
+    client_address = ('127.0.0.1', 12345)
+    session = TestOutboundSession(client_address, mock_socket)
+    
+    # Set as already connected
+    session._outbound_connected = True
+    session.session_data = {'test': 'data'}
+    
+    # Should return immediately without calling send
+    with mock.patch.object(esl.OutboundSession, 'send') as mock_send:
+        try:
+            result = session.connect()
+            if not mock_send.called:
+                print("✓ Already connected - send() not called")
+            else:
+                print("✗ Already connected - send() was incorrectly called")
+                
+            if result == {'test': 'data'}:
+                print("✓ Correct session data returned")
+            else:
+                print("✗ Incorrect session data returned")
+                
+        except Exception as e:
+            print(f"✗ Unexpected exception: {type(e).__name__}: {e}")
+
+
+if __name__ == '__main__':
+    print("Comprehensive test of OutboundSession.connect() fix")
+    print("=" * 60)
+    
+    test_various_exceptions()
+    test_successful_connect_still_works()
+    test_already_connected()
+    
+    print("\n" + "=" * 60)
+    print("All tests completed!")

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with HTTP 304 and other status codes
+being wrongly documented as having ErrorSchema payload.
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api
+
+
+def test_current_behavior():
+    """Test the current behavior showing the issue"""
+    print("=== Testing Current Behavior ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Generate spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check responses section
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        print("\nStatus codes currently documented with schemas:")
+        problematic_codes = []
+        for name, response_def in responses.items():
+            if 'schema' in str(response_def):
+                # Try to extract status code
+                try:
+                    if hasattr(name, 'value'):  # HTTPStatus enum
+                        code = name.value
+                        name_str = name.name
+                    else:
+                        # Try to parse name as HTTP status
+                        if name.isdigit():
+                            code = int(name)
+                            import http
+                            try:
+                                name_str = http.HTTPStatus(code).name
+                            except ValueError:
+                                name_str = f"STATUS_{code}"
+                        else:
+                            # Skip named responses like DEFAULT_ERROR
+                            continue
+                    
+                    if code < 200 or code == 204 or code == 304:
+                        problematic_codes.append((code, name_str))
+                        print(f"  {code}: {name_str} - WRONGFULLY HAS SCHEMA")
+                        
+                except Exception as e:
+                    print(f"  Could not parse {name}: {e}")
+        
+        print(f"\nFound {len(problematic_codes)} problematic status codes:")
+        for code, name in problematic_codes:
+            print(f"  - {code} {name}")
+            
+        # Show details for 304 specifically
+        if 'NOT_MODIFIED' in responses:
+            not_modified_def = responses['NOT_MODIFIED']
+            print(f"\n304 NOT_MODIFIED response definition:")
+            print(json.dumps(not_modified_def, indent=2))
+        
+        return problematic_codes
+
+
+def test_specific_304_case():
+    """Test a specific case with 304 to show the issue"""
+    print("\n=== Testing Specific 304 Case ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1', 
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Check what happens when we manually register a 304 response
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Look at paths that might have 304 documented
+        paths = spec_dict.get('paths', {})
+        print(f"Number of paths in spec: {len(paths)}")
+        
+        # Check components.responses for 304
+        responses = spec_dict.get('components', {}).get('responses', {})
+        if 'NOT_MODIFIED' in responses:
+            not_modified = responses['NOT_MODIFIED']
+            print(f"304 NOT_MODIFIED component: {not_modified}")
+            if 'content' in not_modified:
+                print("  ^^^ PROBLEM: 304 has content/schema defined!")
+            else:
+                print("  ^^^ OK: 304 has no content")
+
+
+if __name__ == '__main__':
+    problematic_codes = test_current_behavior()
+    test_specific_304_case()
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Issue confirmed: {len(problematic_codes)} HTTP status codes")
+    print("are wrongly documented as having response schemas when they should not.")
+    print("According to HTTP standards, these codes should have no response body:")
+    for code, name in problematic_codes:
+        reason = ""
+        if code < 200:
+            reason = "(Informational - no body by definition)"
+        elif code == 204:
+            reason = "(No Content - explicitly no body)"  
+        elif code == 304:
+            reason = "(Not Modified - must not include message-body)"
+        print(f"  {code} {name} {reason}")

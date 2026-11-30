@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+print("Testing AsyncIOThreadSafeScheduler deadlock...")
+
+# Create event loop and scheduler
+loop = asyncio.new_event_loop()
+scheduler = AsyncIOThreadSafeScheduler(loop)
+
+# Create subject
+src = Subject()
+
+def observer_func(msg):
+    print(f"Observer received: {msg}")
+    # This recursive call causes the deadlock
+    src.on_next(msg + "_next")
+
+# Setup observable with two delays (this creates the problematic disposal chain)
+obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+subscription = obs.subscribe(observer_func)
+
+# Schedule the initial event
+loop.call_soon(src.on_next, "initial")
+
+# Run for a short time to see if it deadlocks
+def run_loop():
+    try:
+        loop.run_until_complete(asyncio.sleep(2.0))
+        print("Loop completed normally - no deadlock")
+    except Exception as e:
+        print(f"Loop failed with: {e}")
+
+# Start the loop in a separate thread so we can detect deadlock
+loop_thread = threading.Thread(target=run_loop)
+loop_thread.daemon = True
+loop_thread.start()
+
+# Wait a bit to see if it completes
+loop_thread.join(timeout=3.0)
+
+if loop_thread.is_alive():
+    print("DEADLOCK DETECTED: Loop thread is still running")
+    # Stop the loop
+    loop.call_soon_threadsafe(loop.stop)
+else:
+    print("No deadlock detected")

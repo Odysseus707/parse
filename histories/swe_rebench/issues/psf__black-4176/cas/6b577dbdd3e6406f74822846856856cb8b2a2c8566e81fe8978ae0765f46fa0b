@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+Specific test to verify the filename length fix addresses the reported issue.
+"""
+
+import black
+from black.mode import Mode
+from black.cache import get_cache_file
+
+
+def test_original_issue_case():
+    """Test the specific case reported in the issue."""
+    
+    print("Testing original issue case...")
+    
+    # Based on the error report, this seems to be the problematic case
+    # The error showed: cache.-.130.0.0.0.0.1.<hash>.0.<hash>.pickle (160 chars)
+    mode = Mode(line_length=130)
+    
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    
+    print(f"Filename: {filename}")
+    print(f"Length: {len(filename)}")
+    
+    # Should be under eCryptFS limit of 143
+    ecryptfs_limit = 143
+    if len(filename) <= ecryptfs_limit:
+        print(f"✅ Filename length {len(filename)} is within eCryptFS limit ({ecryptfs_limit})")
+        return True
+    else:
+        print(f"❌ Filename length {len(filename)} exceeds eCryptFS limit ({ecryptfs_limit})")
+        return False
+
+
+def test_various_line_lengths():
+    """Test that various line lengths don't cause issues."""
+    
+    print("\nTesting various line lengths...")
+    
+    success = True
+    for line_length in [1, 79, 88, 100, 120, 200, 300]:
+        mode = Mode(line_length=line_length)
+        cache_file = get_cache_file(mode)
+        filename = cache_file.name
+        length = len(filename)
+        
+        print(f"  Line length {line_length:3d}: {length:3d} chars - OK" if length <= 143 else f"  Line length {line_length:3d}: {length:3d} chars - FAIL")
+        
+        if length > 143:
+            success = False
+    
+    return success
+
+
+def test_complex_mode_configurations():
+    """Test complex mode configurations that might create long filenames."""
+    
+    print("\nTesting complex mode configurations...")
+    
+    test_cases = [
+        ("Many target versions", Mode(target_versions={
+            black.TargetVersion.PY33, black.TargetVersion.PY34, black.TargetVersion.PY35,
+            black.TargetVersion.PY36, black.TargetVersion.PY37, black.TargetVersion.PY38,
+            black.TargetVersion.PY39, black.TargetVersion.PY310, black.TargetVersion.PY311
+        })),
+        ("Preview with many features", Mode(preview=True, line_length=150, string_normalization=False)),
+        ("Complex cell magics", Mode(python_cell_magics={
+            "time", "timeit", "capture", "debug", "html", "latex", "javascript", "svg"
+        })),
+        ("Everything enabled", Mode(
+            target_versions={black.TargetVersion.PY38, black.TargetVersion.PY39},
+            line_length=120,
+            string_normalization=False,
+            preview=True,
+            python_cell_magics={"time", "matplotlib"}
+        )),
+    ]
+    
+    success = True
+    for name, mode in test_cases:
+        cache_file = get_cache_file(mode)
+        filename = cache_file.name
+        length = len(filename)
+        
+        status = "OK" if length <= 143 else "FAIL"
+        print(f"  {name:25s}: {length:3d} chars - {status}")
+        
+        if length > 143:
+            success = False
+    
+    return success
+
+
+def test_hash_truncation_quality():
+    """Verify that truncated hashes still provide good uniqueness."""
+    
+    print("\nTesting hash truncation quality...")
+    
+    # Create many slightly different modes
+    modes = []
+    for i in range(20):
+        features = []
+        if i & 1: features.append(black.Preview.hex_codes_in_unicode_sequences)
+        if i & 2: features.append(black.Preview.string_processing)
+        if i & 4: features.append(black.Preview.hug_parens_with_braces_and_square_brackets)
+        if i & 8: features.append(black.Preview.unify_docstring_detection)
+        
+        magics = set()
+        if i & 1: magics.add("time")
+        if i & 2: magics.add("matplotlib")
+        if i & 4: magics.add("javascript")
+        if i & 8: magics.add("html")
+        
+        mode = Mode(
+            preview=bool(i & 1),
+            string_normalization=bool(i & 2),
+            line_length=80 + i,
+            enabled_features=set(features),
+            python_cell_magics=magics
+        )
+        modes.append(mode)
+    
+    # Generate cache keys and check for collisions
+    keys = [mode.get_cache_key() for mode in modes]
+    unique_keys = set(keys)
+    
+    print(f"Generated {len(keys)} cache keys, {len(unique_keys)} unique")
+    
+    if len(unique_keys) == len(keys):
+        print("✅ All cache keys are unique")
+        return True
+    else:
+        print("❌ Found cache key collisions")
+        # Show duplicates
+        seen = set()
+        duplicates = set()
+        for key in keys:
+            if key in seen:
+                duplicates.add(key)
+            seen.add(key)
+        print(f"Duplicate keys: {duplicates}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing filename length fix...\n")
+    
+    all_success = True
+    
+    all_success &= test_original_issue_case()
+    all_success &= test_various_line_lengths()
+    all_success &= test_complex_mode_configurations()
+    all_success &= test_hash_truncation_quality()
+    
+    print(f"\n=== Final Result ===")
+    if all_success:
+        print("✅ All filename length tests passed!")
+        exit(0)
+    else:
+        print("❌ Some filename length tests failed!")
+        exit(1)

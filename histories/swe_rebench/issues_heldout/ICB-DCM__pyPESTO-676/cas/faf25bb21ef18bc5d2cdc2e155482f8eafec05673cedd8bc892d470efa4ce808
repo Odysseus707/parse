@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Better script to reproduce and understand the validation intervals issue.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def aggregated_quadratic_objective(optima_points, weights=None):
+    """
+    Create an aggregated objective from multiple quadratic functions.
+    
+    f(x) = sum_i weight_i * (x - optima_points[i])^2
+    """
+    if weights is None:
+        weights = [1.0] * len(optima_points)
+    
+    def f(x):
+        total = 0
+        for i, (opt_point, weight) in enumerate(zip(optima_points, weights)):
+            total += weight * (x[0] - opt_point)**2
+        return total
+    
+    def grad(x):
+        total = 0
+        for i, (opt_point, weight) in enumerate(zip(optima_points, weights)):
+            total += 2 * weight * (x[0] - opt_point)
+        return np.array([total])
+    
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_proper_deviation_behavior():
+    """Test with proper deviation behavior."""
+    print("=== Testing Proper Deviation Behavior ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Training data: optimum at x=0
+    problem_training = pypesto.Problem(
+        aggregated_quadratic_objective([0.0], [1.0]),
+        lb, ub
+    )
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt_training = result_training.optimize_result.get_for_key('x')[0]
+    fval_training = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training optimum: x={x_opt_training[0]:.6f}, fval={fval_training:.6f}")
+    
+    # Test different validation scenarios with increasing deviation
+    deviations = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    significances = []
+    
+    for dev in deviations:
+        print(f"\n--- Testing deviation: {dev} ---")
+        
+        # Full data: combination of training data (at 0) and validation data (at dev)
+        # Weight training data more heavily so training optimum is different from full optimum
+        problem_full = pypesto.Problem(
+            aggregated_quadratic_objective([0.0, dev], [5.0, 1.0]),  # 5x weight on training
+            lb, ub
+        )
+        
+        # Fit full data
+        result_full = optimize.minimize(problem_full, n_starts=1)
+        x_opt_full = result_full.optimize_result.get_for_key('x')[0]
+        fval_full = result_full.optimize_result.get_for_key('fval')[0]
+        
+        print(f"Full data optimum: x={x_opt_full[0]:.6f}, fval={fval_full:.6f}")
+        
+        # Evaluate training optimum on full data
+        fval_training_on_full = problem_full.objective(x_opt_training)
+        print(f"Training optimum evaluated on full data: {fval_training_on_full:.6f}")
+        print(f"Full data optimum evaluated on full data: {fval_full:.6f}")
+        print(f"Difference: {fval_training_on_full - fval_full:.6f}")
+        
+        # Calculate significance
+        significance = profile.validation_profile_significance(
+            problem_full,
+            result_training,
+            result_full
+        )
+        
+        significances.append(significance)
+        print(f"Significance: {significance:.6f}")
+        
+        # Manual calculation to verify
+        delta_nllh = fval_training_on_full - fval_full
+        manual_sig = chi2.sf(2 * delta_nllh, 1)
+        print(f"Manual calculation: {manual_sig:.6f}")
+    
+    print(f"\nDeviations: {deviations}")
+    print(f"Significances: {[f'{s:.6f}' for s in significances]}")
+    
+    return deviations, significances
+
+
+def test_extreme_deviations():
+    """Test with extreme deviations to see if significance approaches 0."""
+    print("\n\n=== Testing Extreme Deviations ===")
+    
+    lb = np.array([-20.0])
+    ub = np.array([20.0])
+    
+    # Training data: optimum at x=0
+    problem_training = pypesto.Problem(
+        aggregated_quadratic_objective([0.0], [1.0]),
+        lb, ub
+    )
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt_training = result_training.optimize_result.get_for_key('x')[0]
+    
+    # Test extreme deviations
+    extreme_deviations = [0.0, 10.0, 20.0, 50.0, 100.0]
+    
+    for dev in extreme_deviations:
+        print(f"\n--- Testing extreme deviation: {dev} ---")
+        
+        # Full data: training data (at 0) + validation data (at dev)
+        problem_full = pypesto.Problem(
+            aggregated_quadratic_objective([0.0, dev], [1.0, 1.0]),
+            lb, ub
+        )
+        
+        # Fit full data
+        result_full = optimize.minimize(problem_full, n_starts=1)
+        x_opt_full = result_full.optimize_result.get_for_key('x')[0]
+        
+        print(f"Full data optimum: x={x_opt_full[0]:.6f}")
+        
+        # Evaluate training optimum on full data
+        fval_training_on_full = problem_full.objective(x_opt_training)
+        fval_full_optimum = result_full.optimize_result.get_for_key('fval')[0]
+        delta_nllh = fval_training_on_full - fval_full_optimum
+        
+        print(f"Delta NLLH: {delta_nllh:.6f}")
+        
+        # Calculate significance
+        significance = profile.validation_profile_significance(
+            problem_full,
+            result_training,
+            result_full
+        )
+        
+        print(f"Significance: {significance:.6f}")
+        
+        # Show how it approaches 0
+        if significance > 0:
+            log_sig = -np.log10(significance)
+            print(f"-log10(Significance): {log_sig:.2f}")
+
+
+if __name__ == "__main__":
+    print("Better reproduction of validation intervals issue...")
+    
+    # Test proper deviation behavior
+    devs, sigs = test_proper_deviation_behavior()
+    
+    # Test extreme deviations
+    test_extreme_deviations()
+    
+    print("\n=== Analysis ===")
+    print("1. At zero deviation (same optimum), significance should be 1.0")
+    print("2. As deviation increases, significance should decrease toward 0.0")
+    print("3. Need to verify this behavior is mathematically correct")

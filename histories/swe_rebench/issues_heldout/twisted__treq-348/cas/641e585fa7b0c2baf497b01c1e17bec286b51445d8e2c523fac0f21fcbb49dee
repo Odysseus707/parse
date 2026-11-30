@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""
+Test to verify that the fix works correctly.
+"""
+
+from unittest import mock
+from twisted.internet.testing import StringTransport
+from twisted.internet import defer
+
+
+def test_fixed_behavior():
+    """Test that the fix correctly closes transport when collector throws."""
+    print("Testing FIXED behavior:")
+    
+    from treq.content import _BodyCollector
+    
+    # Create a finished deferred
+    finished = defer.Deferred()
+    
+    # Create collector that throws exception
+    def throwing_collector(data):
+        if b'error' in data:
+            raise RuntimeError("Collector error!")
+        print(f"Collected: {data}")
+    
+    # Create the BodyCollector
+    collector_protocol = _BodyCollector(finished, throwing_collector)
+    
+    # Create a transport and connect it
+    transport = StringTransport()
+    collector_protocol.makeConnection(transport)
+    
+    print(f"Transport connected before: {transport.connected}")
+    print(f"Transport disconnecting before: {transport.disconnecting}")
+    
+    # Send normal data
+    try:
+        collector_protocol.dataReceived(b'normal data')
+        print("Normal data processed OK")
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+        return False
+    
+    # Send data that causes collector to throw
+    exception_caught = False
+    try:
+        collector_protocol.dataReceived(b'error data')
+        print("ERROR: Should have thrown exception!")
+        return False
+    except RuntimeError as e:
+        print(f"Expected exception caught: {e}")
+        exception_caught = True
+    
+    print(f"Transport connected after: {transport.connected}")
+    print(f"Transport disconnecting after: {transport.disconnecting}")
+    
+    if exception_caught:
+        if transport.disconnecting:
+            print("SUCCESS: Transport was properly closed when collector threw exception")
+            return True
+        else:
+            print("FAILURE: Transport was NOT closed")
+            return False
+    else:
+        print("FAILURE: Exception was not caught")
+        return False
+
+
+def test_finished_deferred_error():
+    """Test that the finished deferred gets the correct error."""
+    print("\nTesting finished deferred error handling:")
+    
+    from treq.content import _BodyCollector
+    
+    # Create a finished deferred
+    finished = defer.Deferred()
+    
+    # Create collector that throws exception
+    def throwing_collector(data):
+        raise ValueError("Test error")
+    
+    # Create the BodyCollector
+    collector_protocol = _BodyCollector(finished, throwing_collector)
+    
+    # Create a transport and connect it
+    transport = StringTransport()
+    collector_protocol.makeConnection(transport)
+    
+    # Send data that causes collector to throw
+    try:
+        collector_protocol.dataReceived(b'test')
+        print("ERROR: Should have thrown exception!")
+        return False
+    except ValueError as e:
+        print(f"Exception propagated correctly: {e}")
+    
+    # Check if deferred has the error
+    if finished.called:
+        result = []
+        finished.addErrback(lambda f: result.append(f))
+        if result and result[0].check(ValueError):
+            print("SUCCESS: Finished deferred received the correct error")
+            return True
+        else:
+            print("FAILURE: Finished deferred did not receive correct error")
+            return False
+    else:
+        print("FAILURE: Finished deferred was not called")
+        return False
+
+
+def test_connection_lost_not_called_twice():
+    """Test that connectionLost doesn't interfere after error."""
+    print("\nTesting connectionLost behavior after error:")
+    
+    from treq.content import _BodyCollector
+    from twisted.python.failure import Failure
+    from twisted.web.client import ResponseDone
+    
+    # Create a finished deferred
+    finished_results = []
+    finished = defer.Deferred()
+    finished.addBoth(lambda r: finished_results.append(r))
+    
+    # Create collector that throws exception
+    def throwing_collector(data):
+        raise ValueError("Test error")
+    
+    # Create the BodyCollector
+    collector_protocol = _BodyCollector(finished, throwing_collector)
+    
+    # Create a transport and connect it
+    transport = StringTransport()
+    collector_protocol.makeConnection(transport)
+    
+    # Send data that causes collector to throw
+    try:
+        collector_protocol.dataReceived(b'test')
+    except ValueError:
+        print("Exception handled in dataReceived")
+    
+    # Now call connectionLost - this should not affect the finished deferred
+    collector_protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    if len(finished_results) == 1 and isinstance(finished_results[0], Failure) and finished_results[0].check(ValueError):
+        print("SUCCESS: connectionLost did not interfere with earlier error")
+        return True
+    else:
+        print(f"FAILURE: Unexpected finished results: {finished_results}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Verifying treq.collect() fix")
+    print("=" * 40)
+    
+    test1_passed = test_fixed_behavior()
+    test2_passed = test_finished_deferred_error()
+    test3_passed = test_connection_lost_not_called_twice()
+    
+    print(f"\nResults:")
+    print(f"Transport closing test: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"Error propagation test: {'PASS' if test2_passed else 'FAIL'}")
+    print(f"ConnectionLost handling test: {'PASS' if test3_passed else 'FAIL'}")
+    
+    if all([test1_passed, test2_passed, test3_passed]):
+        print("\n🎉 All tests PASSED! Fix is working correctly.")
+    else:
+        print("\n❌ Some tests FAILED. Fix needs adjustment.")

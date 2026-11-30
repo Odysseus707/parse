@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""
+Test for the new functionality: creating multi-geometry objects from lists of single geometry objects
+This test can be integrated into the existing test suite.
+"""
+
+import typing
+
+try:
+    from typing import Annotated
+except ImportError:
+    from typing_extensions import Annotated
+
+import pytest
+from pydantic import create_model
+from shapely import (
+    GeometryCollection,
+    LinearRing,
+    LineString,
+    MultiLineString,
+    MultiPoint,
+    MultiPolygon,
+    Point,
+    Polygon,
+    wkt,
+)
+
+from pydantic_shapely.annotations import GeometryField
+
+
+# Test data for creating multi-geometries from lists
+LIST_CONSTRUCTION_TEST_DATA = [
+    # (expected_multi_type, single_type, list_of_objects, test_id)
+    (MultiPoint, Point, [Point(0, 0), Point(1, 1)], "multipoint_from_points"),
+    (MultiLineString, LineString, [LineString([(0, 0), (1, 1)]), LineString([(2, 2), (3, 3)])], "multilinestring_from_linestrings"),
+    (MultiPolygon, Polygon, [Polygon(shell=((0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)))], "multipolygon_from_polygons"),
+    (MultiPolygon, Polygon, [
+        Polygon(shell=((0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0))),
+        Polygon(shell=((2.0, 2.0), (2.0, 3.0), (3.0, 3.0), (3.0, 2.0)))
+    ], "multipolygon_from_multiple_polygons"),
+]
+
+
+@pytest.mark.parametrize(
+    "multi_type,single_type,list_of_objects,test_id",
+    LIST_CONSTRUCTION_TEST_DATA,
+    ids=[item[3] for item in LIST_CONSTRUCTION_TEST_DATA]
+)
+def test_multi_geometry_from_list(multi_type, single_type, list_of_objects, test_id):
+    """Test that multi-geometry types can be created from lists of single geometry objects."""
+    model = create_model(
+        f"{multi_type.__name__}TestModel",
+        geometry=(Annotated[multi_type, GeometryField()], ...),
+    )
+
+    # This should work without raising an exception
+    instance = model(geometry=list_of_objects)
+    
+    # Verify the result is the correct type
+    assert isinstance(instance.geometry, multi_type)
+    
+    # Verify round-trip serialization still works
+    json_data = instance.model_dump_json()
+    reconstructed = model.model_validate_json(json_data)
+    assert isinstance(reconstructed.geometry, multi_type)
+
+
+def test_mixed_types_in_list_rejected():
+    """Test that lists with mixed geometry types are properly rejected."""
+    model = create_model(
+        "MultiPointTestModel",
+        geometry=(Annotated[MultiPoint, GeometryField()], ...),
+    )
+    
+    # This should fail because we're mixing Point and LineString
+    with pytest.raises(Exception):  # Could be ValidationError or ValueError
+        model(geometry=[Point(0, 0), LineString([(1, 1), (2, 2)])])
+
+
+def test_empty_list_handling():
+    """Test that empty lists are handled appropriately."""
+    model = create_model(
+        "MultiPointTestModel",
+        geometry=(Annotated[MultiPoint, GeometryField()], ...),
+    )
+    
+    # This should work and create an empty MultiPoint
+    instance = model(geometry=[])
+    assert isinstance(instance.geometry, MultiPoint)
+    assert len(instance.geometry.geoms) == 0
+
+
+def test_existing_functionality_preserved():
+    """Test that existing functionality (direct geometry objects, WKT) still works."""
+    model = create_model(
+        "MultiPointTestModel",
+        geometry=(Annotated[MultiPoint, GeometryField()], ...),
+    )
+    
+    # Direct MultiPoint object should still work
+    direct_mpoint = MultiPoint([Point(0, 0), Point(1, 1)])
+    instance1 = model(geometry=direct_mpoint)
+    assert isinstance(instance1.geometry, MultiPoint)
+    
+    # WKT string should still work
+    instance2 = model(geometry="MULTIPOINT((0 0), (1 1))")
+    assert isinstance(instance2.geometry, MultiPoint)
+
+
+if __name__ == "__main__":
+    # Run the tests manually for verification
+    for multi_type, single_type, list_of_objects, test_id in LIST_CONSTRUCTION_TEST_DATA:
+        try:
+            test_multi_geometry_from_list(multi_type, single_type, list_of_objects, test_id)
+            print(f"✓ {test_id}")
+        except Exception as e:
+            print(f"✗ {test_id}: {e}")
+    
+    try:
+        test_mixed_types_in_list_rejected()
+        print("✓ mixed_types_in_list_rejected")
+    except Exception as e:
+        print(f"✗ mixed_types_in_list_rejected: {e}")
+        
+    try:
+        test_empty_list_handling()
+        print("✓ empty_list_handling")
+    except Exception as e:
+        print(f"✗ empty_list_handling: {e}")
+        
+    try:
+        test_existing_functionality_preserved()
+        print("✓ existing_functionality_preserved")
+    except Exception as e:
+        print(f"✗ existing_functionality_preserved: {e}")

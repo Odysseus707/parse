@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test for the session cookie path fix.
+Tests various scenarios to ensure the fix works correctly.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+from starlette.routing import Route, Mount
+
+
+def update_session(request):
+    """Endpoint to update session data"""
+    request.session["key"] = "value"
+    return JSONResponse({"success": True})
+
+
+def test_scenario(name, app, client_kwargs=None, expected_path="/"):
+    """Test a specific scenario"""
+    print(f"=== {name} ===")
+    
+    if client_kwargs is None:
+        client_kwargs = {}
+    
+    client = TestClient(app, **client_kwargs)
+    response = client.post("/update", json={"test": "data"})
+    
+    assert response.status_code == 200, f"Expected 200, got {response.status_code}"
+    
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie: {set_cookie}")
+    
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    assert path_match, f"Should have path in set-cookie header"
+    
+    actual_path = path_match.group(1)
+    assert actual_path == expected_path, f"Expected path '{expected_path}', got '{actual_path}'"
+    
+    print(f"✅ Cookie path correctly set to: {actual_path}")
+    print()
+
+
+def main():
+    print("Running comprehensive session cookie path tests...")
+    print()
+
+    # Scenario 1: Basic app without root_path
+    app1 = Starlette()
+    app1.add_route("/update", update_session, methods=["POST"])
+    app1.add_middleware(SessionMiddleware, secret_key="test-key")
+    
+    test_scenario("Basic App (no root_path)", app1, expected_path="/")
+
+    # Scenario 2: App with explicit root_path
+    app2 = Starlette()
+    app2.add_route("/update", update_session, methods=["POST"])
+    app2.add_middleware(SessionMiddleware, secret_key="test-key")
+    
+    test_scenario("App with root_path='/api'", app2, {"root_path": "/api"}, expected_path="/api")
+
+    # Scenario 3: Submounted app
+    inner_app = Starlette()
+    inner_app.add_route("/update", update_session, methods=["POST"])
+    inner_app.add_middleware(SessionMiddleware, secret_key="test-key")
+    
+    outer_app = Starlette(routes=[Mount("/v1", app=inner_app)])
+    
+    test_scenario("Submounted App", outer_app, {"root_path": "/api"}, expected_path="/api")
+
+    # Scenario 4: Deeply nested mounting
+    level3 = Starlette()
+    level3.add_route("/update", update_session, methods=["POST"])
+    level3.add_middleware(SessionMiddleware, secret_key="test-key")
+    
+    level2 = Starlette(routes=[Mount("/level2", app=level3)])
+    level1 = Starlette(routes=[Mount("/api/v1", app=level2)])
+    
+    test_scenario("Deeply Nested Mounting", level1, {"root_path": "/mount"}, expected_path="/mount")
+
+    # Scenario 5: Empty root_path should default to /
+    app5 = Starlette()
+    app5.add_route("/update", update_session, methods=["POST"])
+    app5.add_middleware(SessionMiddleware, secret_key="test-key")
+    
+    test_scenario("Empty root_path", app5, {"root_path": ""}, expected_path="/")
+
+    print("🎉 All comprehensive tests passed!")
+
+
+if __name__ == "__main__":
+    main()

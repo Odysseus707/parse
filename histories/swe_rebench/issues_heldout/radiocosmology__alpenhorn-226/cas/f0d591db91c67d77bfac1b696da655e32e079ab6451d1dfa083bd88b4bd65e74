@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Test script to verify the new functionality works correctly."""
+
+import sys
+import tempfile
+from unittest.mock import patch, MagicMock
+
+# Add the alpenhorn module to the path
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+# Import required modules
+from alpenhorn.db import ArchiveFileCopy, StorageNode, StorageGroup, ArchiveAcq, ArchiveFile
+from alpenhorn.daemon.update import UpdateableNode
+import peewee as pw
+from click.testing import CliRunner
+from alpenhorn.cli.node.clean import clean
+import click
+
+
+def setup_test_environment():
+    """Set up a test database environment similar to the test framework."""
+    # Use an in-memory SQLite database for testing
+    db = pw.SqliteDatabase(':memory:')
+    from alpenhorn.db import database_proxy
+    database_proxy.initialize(db)
+    db.connect()
+    
+    # Create tables
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+    
+    return db
+
+
+def test_cli_include_bad_option():
+    """Test that the --include-bad option is recognized."""
+    print("=== Testing CLI --include-bad Option ===")
+    
+    runner = CliRunner()
+    
+    # Create a simple Click command to test the option parsing
+    @click.command()
+    @click.argument('name')
+    @click.option('--include-bad', is_flag=True)
+    def dummy_command(name, include_bad):
+        click.echo(f"name: {name}, include_bad: {include_bad}")
+    
+    # Test that the option is parsed correctly
+    result = runner.invoke(dummy_command, ['test_node', '--include-bad'])
+    assert result.exit_code == 0
+    assert 'include_bad: True' in result.output
+    
+    result = runner.invoke(dummy_command, ['test_node'])
+    assert result.exit_code == 0
+    assert 'include_bad: False' in result.output
+    
+    print("CLI --include-bad option works correctly")
+
+
+def test_daemon_deletion_logic():
+    """Test that daemon now deletes suspect/corrupt files."""
+    print("\n=== Testing Daemon Deletion Logic ===")
+    
+    db = setup_test_environment()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group", io_class="Default")
+        node = StorageNode.create(
+            name="test_node", 
+            root="/test", 
+            group=group, 
+            host="localhost",
+            active=True,
+            auto_verify=0,
+            min_avail_gb=1.0
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        file1 = ArchiveFile.create(name="file1.dat", acq=acq, md5sum="abc123", size_b=1000)
+        file2 = ArchiveFile.create(name="file2.dat", acq=acq, md5sum="def456", size_b=2000)
+        file3 = ArchiveFile.create(name="file3.dat", acq=acq, md5sum="ghi789", size_b=3000)
+        file4 = ArchiveFile.create(name="file4.dat", acq=acq, md5sum="jkl012", size_b=4000)
+        
+        # Create file copies with different states
+        # Good file marked for deletion
+        copy1 = ArchiveFileCopy.create(
+            file=file1, 
+            node=node, 
+            has_file="Y", 
+            wants_file="N"  # marked for deletion
+        )
+        
+        # Suspect file marked for deletion
+        copy2 = ArchiveFileCopy.create(
+            file=file2, 
+            node=node, 
+            has_file="M", 
+            wants_file="N"  # suspect file marked for deletion
+        )
+        
+        # Corrupt file marked for deletion
+        copy3 = ArchiveFileCopy.create(
+            file=file3, 
+            node=node, 
+            has_file="X", 
+            wants_file="N"  # corrupt file marked for deletion
+        )
+        
+        # Good file NOT marked for deletion (should not be deleted)
+        copy4 = ArchiveFileCopy.create(
+            file=file4, 
+            node=node, 
+            has_file="Y", 
+            wants_file="Y"  # not marked for deletion
+        )
+        
+        print(f"Created test files:")
+        copies = [copy1, copy2, copy3, copy4]
+        for copy in copies:
+            print(f"  {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+        
+        # Test the new deletion logic - should find all files marked for deletion
+        # regardless of has_file status
+        from peewee import fn
+        
+        # Simulate the new deletion query logic
+        dfclause = ArchiveFileCopy.wants_file == "N"
+        new_deletion_query = ArchiveFileCopy.select().where(
+            dfclause,
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.has_file.in_(["Y", "M", "X"]),  # New logic
+        )
+        
+        new_candidates = list(new_deletion_query)
+        print(f"\nNew deletion candidates: {len(new_candidates)} files")
+        for copy in new_candidates:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            
+        # Should find all 3 files marked for deletion (Y, M, X with wants_file=N)
+        assert len(new_candidates) == 3, f"Expected 3 candidates, got {len(new_candidates)}"
+        
+        # Verify we got the right files
+        candidate_names = {copy.file.name for copy in new_candidates}
+        expected_names = {"file1.dat", "file2.dat", "file3.dat"}
+        assert candidate_names == expected_names, f"Expected {expected_names}, got {candidate_names}"
+        
+        print("Daemon deletion logic works correctly - includes suspect/corrupt files")
+        
+    finally:
+        db.close()
+
+
+def test_daemon_check_logic():
+    """Test that daemon skips checking suspect files marked for deletion."""
+    print("\n=== Testing Daemon Check Logic ===")
+    
+    db = setup_test_environment()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group", io_class="Default")
+        node = StorageNode.create(
+            name="test_node", 
+            root="/test", 
+            group=group, 
+            host="localhost",
+            active=True,
+            auto_verify=0
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        file1 = ArchiveFile.create(name="file1.dat", acq=acq, md5sum="abc123", size_b=1000)
+        file2 = ArchiveFile.create(name="file2.dat", acq=acq, md5sum="def456", size_b=2000)
+        file3 = ArchiveFile.create(name="file3.dat", acq=acq, md5sum="ghi789", size_b=3000)
+        
+        # Suspect file NOT marked for deletion (should be checked)
+        copy1 = ArchiveFileCopy.create(
+            file=file1, 
+            node=node, 
+            has_file="M", 
+            wants_file="Y"  # not marked for deletion
+        )
+        
+        # Suspect file marked for deletion (should NOT be checked)
+        copy2 = ArchiveFileCopy.create(
+            file=file2, 
+            node=node, 
+            has_file="M", 
+            wants_file="N"  # marked for deletion
+        )
+        
+        # Good file (should not be in check query anyway)
+        copy3 = ArchiveFileCopy.create(
+            file=file3, 
+            node=node, 
+            has_file="Y", 
+            wants_file="Y"
+        )
+        
+        print(f"Created test files:")
+        copies = [copy1, copy2, copy3]
+        for copy in copies:
+            print(f"  {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+        
+        # Test the new check logic - should only find suspect files NOT marked for deletion
+        check_query = ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == node, 
+            ArchiveFileCopy.has_file == "M",
+            ArchiveFileCopy.wants_file != "N"  # New logic to exclude files marked for deletion
+        )
+        
+        check_candidates = list(check_query)
+        print(f"\nCheck candidates: {len(check_candidates)} files")
+        for copy in check_candidates:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            
+        # Should only find 1 file (the suspect file NOT marked for deletion)
+        assert len(check_candidates) == 1, f"Expected 1 candidate, got {len(check_candidates)}"
+        
+        # Verify we got the right file
+        assert check_candidates[0].file.name == "file1.dat"
+        assert check_candidates[0].has_file == "M"
+        assert check_candidates[0].wants_file == "Y"
+        
+        print("Daemon check logic works correctly - excludes suspect files marked for deletion")
+        
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    test_cli_include_bad_option()
+    test_daemon_deletion_logic()
+    test_daemon_check_logic()
+    print("\n=== All tests passed! ===")

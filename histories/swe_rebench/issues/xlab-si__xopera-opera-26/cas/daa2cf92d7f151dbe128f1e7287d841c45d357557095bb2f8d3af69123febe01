@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to understand path resolution in TOSCA orchestrator.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from opera.parser import tosca
+from opera.parser.tosca.path import Path as TOSCAPath
+from opera.error import ParseError
+
+
+def debug_path_resolution():
+    """Debug how paths are resolved."""
+    
+    # Create a temporary directory structure
+    temp_dir = tempfile.mkdtemp(prefix="opera_debug_")
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create a simple template with a relative path
+        main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test.NodeType:
+    derived_from: tosca.nodes.Root
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: scripts/action.sh
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test.NodeType
+"""
+        
+        # Create the directory structure
+        main_dir = Path(temp_dir)
+        scripts_dir = main_dir / "scripts"
+        
+        scripts_dir.mkdir()
+        
+        # Write the template
+        main_file = main_dir / "service.yaml"
+        main_file.write_text(main_template)
+        
+        # Create the referenced file
+        action_script = scripts_dir / "action.sh"
+        action_script.write_text("#!/bin/bash\necho 'Action running...'")
+        
+        print(f"Directory structure:")
+        for root, dirs, files in os.walk(temp_dir):
+            level = root.replace(temp_dir, '').count(os.sep)
+            indent = ' ' * 2 * level
+            print(f"{indent}{os.path.basename(root)}/")
+            subindent = ' ' * 2 * (level + 1)
+            for file in files:
+                print(f"{subindent}{file}")
+                
+        # Test direct path resolution
+        print("\n=== Testing direct path resolution ===")
+        tosca_path = TOSCAPath(Path("scripts/action.sh"), None)
+        print(f"Original path: {tosca_path.data}")
+        
+        # Prefix the path (simulating what happens during parsing)
+        tosca_path.prefix_path(Path("."))  # Empty csar_path
+        print(f"After prefixing with '.': {tosca_path.data}")
+        
+        # Resolve the path (simulating what happens during validation)
+        try:
+            tosca_path.resolve_path(main_dir)
+            print(f"Resolved successfully: {tosca_path.data}")
+        except ParseError as e:
+            print(f"Resolution failed: {e}")
+        
+        # Now test with a non-existent file
+        print("\n=== Testing non-existent file ===")
+        missing_path = TOSCAPath(Path("scripts/missing.sh"), None)
+        missing_path.prefix_path(Path("."))
+        try:
+            missing_path.resolve_path(main_dir)
+            print(f"Unexpectedly resolved: {missing_path.data}")
+        except ParseError as e:
+            print(f"Correctly failed: {e}")
+            
+        # Test the full TOSCA loading
+        print("\n=== Testing full TOSCA loading ===")
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            base_path = Path.cwd()
+            template_name = Path("service.yaml")
+            
+            print(f"Loading from {base_path / template_name}")
+            ast = tosca.load(base_path, template_name)
+            print("AST loaded successfully!")
+            
+            template = ast.get_template({})
+            print("Template instantiated successfully!")
+            
+        except ParseError as e:
+            print(f"TOSCA loading failed: {e}")
+        finally:
+            os.chdir(original_cwd)
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    debug_path_resolution()

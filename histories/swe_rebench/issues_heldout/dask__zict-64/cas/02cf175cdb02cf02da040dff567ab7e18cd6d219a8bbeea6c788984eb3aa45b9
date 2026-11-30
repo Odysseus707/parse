@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Test script to measure memory usage and demonstrate the memory flare issue.
+"""
+
+import pickle
+import tempfile
+import tracemalloc
+from zict import Func, File
+
+
+def measure_memory_during_update():
+    """Measure memory usage during update operation to demonstrate flare."""
+    
+    # Create a moderately large dataset
+    large_data = {f"key_{i}": f"value_{i}" * 10000 for i in range(100)}
+    
+    print(f"Dataset size: {len(large_data)} items")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        # Start tracing memory
+        tracemalloc.start()
+        
+        # Measure baseline
+        snapshot1 = tracemalloc.take_snapshot()
+        current_memory = sum(stat.size for stat in snapshot1.statistics('filename'))
+        print(f"Baseline memory usage: {current_memory / 1024:.2f} KB")
+        
+        # Create the problematic setup
+        d = Func(pickle.dumps, pickle.loads, File(temp_dir))
+        
+        # Measure memory right before update
+        snapshot2 = tracemalloc.take_snapshot()
+        memory_before_update = sum(stat.size for stat in snapshot2.statistics('filename'))
+        print(f"Memory before update: {memory_before_update / 1024:.2f} KB")
+        
+        # This is where the memory flare happens
+        print("Starting update operation...")
+        d.update(large_data)
+        print("Update completed")
+        
+        # Measure memory after update
+        snapshot3 = tracemalloc.take_snapshot()
+        memory_after_update = sum(stat.size for stat in snapshot3.statistics('filename'))
+        print(f"Memory after update: {memory_after_update / 1024:.2f} KB")
+        
+        memory_increase = memory_after_update - memory_before_update
+        print(f"Memory increase during update: {memory_increase / 1024:.2f} KB")
+        
+        tracemalloc.stop()
+        
+        return memory_increase
+
+
+def test_incremental_approach():
+    """Test what the memory usage would look like with incremental approach."""
+    
+    # Create the same dataset
+    large_data = {f"key_{i}": f"value_{i}" * 10000 for i in range(100)}
+    
+    print(f"\nTesting incremental approach with {len(large_data)} items")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        tracemalloc.start()
+        
+        # Measure baseline
+        snapshot1 = tracemalloc.take_snapshot()
+        baseline_memory = sum(stat.size for stat in snapshot1.statistics('filename'))
+        print(f"Baseline memory: {baseline_memory / 1024:.2f} KB")
+        
+        # Create the setup
+        d = Func(pickle.dumps, pickle.loads, File(temp_dir))
+        
+        # Simulate what SHOULD happen: incremental processing
+        peak_memory = baseline_memory
+        count = 0
+        
+        for key, value in large_data.items():
+            # Process one item at a time
+            d[key] = value  # This should pickle and write one item at a time
+            count += 1
+            
+            # Check memory periodically
+            if count % 20 == 0:
+                snapshot = tracemalloc.take_snapshot()
+                current_memory = sum(stat.size for stat in snapshot.statistics('filename'))
+                peak_memory = max(peak_memory, current_memory)
+                print(f"After {count} items: {current_memory / 1024:.2f} KB")
+        
+        final_snapshot = tracemalloc.take_snapshot()
+        final_memory = sum(stat.size for stat in final_snapshot.statistics('filename'))
+        peak_memory = max(peak_memory, final_memory)
+        
+        print(f"Final memory: {final_memory / 1024:.2f} KB")
+        print(f"Peak memory during incremental: {peak_memory / 1024:.2f} KB")
+        
+        tracemalloc.stop()
+
+
+if __name__ == "__main__":
+    print("=== Memory Usage Analysis ===")
+    
+    print("\n1. Testing current update() behavior (batch processing):")
+    batch_memory_increase = measure_memory_during_update()
+    
+    print("\n2. Testing incremental approach (one by one):")
+    test_incremental_approach()
+    
+    print(f"\nBatch processing memory increase: {batch_memory_increase / 1024:.2f} KB")
+    print("This demonstrates the memory flare issue!")

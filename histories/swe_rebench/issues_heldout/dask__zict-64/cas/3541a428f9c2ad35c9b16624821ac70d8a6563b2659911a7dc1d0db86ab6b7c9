@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the memory flare issue on Func.update() with File backend.
+
+This script demonstrates the problem described in the issue:
+- When using Func(pickle.dumps, pickle.loads, File(...)).update(large_data)
+- All data gets pickled and held in memory simultaneously before writing to disk
+"""
+
+import os
+import shutil
+import pickle
+import tempfile
+from zict import Func, File
+
+
+def test_memory_flare():
+    """Test that demonstrates the memory flare issue."""
+    
+    # Create temporary directory for File backend
+    temp_dir = tempfile.mkdtemp(prefix="zict_test_")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        # Create the problematic setup from the issue description
+        file_backend = File(temp_dir)
+        func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+        
+        # Create large test data to make the memory flare obvious
+        # Using moderately large objects to simulate real-world scenario
+        large_data = {}
+        for i in range(1000):
+            # Each value is a moderately large object to consume memory
+            large_data[f"key_{i}"] = {
+                "data": list(range(1000)),  # Large list to consume memory
+                "index": i,
+                "metadata": f"This is metadata for item {i}" * 10  # String repetition
+            }
+        
+        print(f"Created test data with {len(large_data)} items")
+        print("Calling func_dict.update(large_data)...")
+        
+        # This is where the memory flare occurs
+        # All 1000 items get pickled and stored in memory simultaneously
+        func_dict.update(large_data)
+        
+        print(f"Update completed. Dictionary now has {len(func_dict)} items")
+        
+        # Verify some data was written correctly
+        test_key = "key_42"
+        if test_key in func_dict:
+            retrieved = func_dict[test_key]
+            print(f"Retrieved test item {test_key}: {retrieved['index']}")
+            assert retrieved["index"] == 42
+            print("Data integrity check passed!")
+        else:
+            print("ERROR: Test key not found!")
+            
+    finally:
+        # Clean up
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+            print(f"Cleaned up temporary directory: {temp_dir}")
+
+
+def test_with_generator():
+    """Test with generator to show the iterable conversion issue."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="zict_test_gen_")
+    print(f"\nUsing temporary directory: {temp_dir}")
+    
+    try:
+        # Create the problematic setup
+        file_backend = File(temp_dir)
+        func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+        
+        # Create a generator instead of a list to highlight the issue
+        def generate_large_data(count=1000):
+            for i in range(count):
+                yield (
+                    f"gen_key_{i}",
+                    {
+                        "data": list(range(500)),  # Smaller but still significant
+                        "index": i,
+                        "metadata": f"Generated item {i}" * 5
+                    }
+                )
+        
+        print("Creating generator with 1000 items...")
+        data_generator = generate_large_data(1000)
+        
+        print("Calling func_dict.update(data_generator)...")
+        # This will convert the generator to a list internally, causing memory buildup
+        func_dict.update(data_generator)
+        
+        print(f"Update completed. Dictionary now has {len(func_dict)} items")
+        
+        # Verify some data
+        test_key = "gen_key_99"
+        if test_key in func_dict:
+            retrieved = func_dict[test_key]
+            print(f"Retrieved test item {test_key}: {retrieved['index']}")
+            assert retrieved["index"] == 99
+            print("Generator data integrity check passed!")
+        else:
+            print("ERROR: Generator test key not found!")
+            
+    finally:
+        # Clean up
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+            print(f"Cleaned up temporary directory: {temp_dir}")
+
+
+if __name__ == "__main__":
+    print("=== Testing Memory Flare Issue ===")
+    test_memory_flare()
+    test_with_generator()
+    print("\n=== Test completed ===")

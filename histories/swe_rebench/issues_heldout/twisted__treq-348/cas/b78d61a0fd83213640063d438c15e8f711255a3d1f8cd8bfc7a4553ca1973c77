@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the transport
+when the collector function throws an exception.
+"""
+
+import sys
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import inlineCallbacks, succeed
+from twisted.web.client import ResponseDone
+from twisted.internet import defer
+from twisted.test.proto_helpers import StringTransport
+from twisted.internet.protocol import Protocol
+
+# Import treq content module
+sys.path.insert(0, '/workspace/twisted__treq__22.2/src')
+import treq.content as content_module
+
+
+def test_collector_exception_closes_transport():
+    """Test that when collector throws exception, transport gets closed."""
+    
+    print("Testing current behavior: collector exception handling...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    response.length = 100  # Non-zero length
+    
+    # Track if transport was closed
+    transport_closed = [False]
+    
+    # Create a fake protocol to simulate what Twisted does
+    class MockProtocol:
+        def __init__(self):
+            self.transport = mock.Mock()
+            self.transport.loseConnection = mock.Mock(side_effect=lambda: setattr(self.transport, 'closed', True))
+            self.transport.closed = False
+            
+        def dataReceived(self, data):
+            pass
+            
+        def connectionLost(self, reason):
+            pass
+    
+    protocol_instance = MockProtocol()
+    
+    # Track deliverBody calls
+    delivered_protocol = [None]
+    
+    def mock_deliverBody(proto):
+        delivered_protocol[0] = proto
+        # Simulate connection by setting transport
+        proto.transport = protocol_instance.transport
+        
+    response.deliverBody = mock_deliverBody
+    
+    # Create a collector that throws an exception
+    def faulty_collector(data):
+        if data == b'second_chunk':
+            raise ValueError("Intentional exception from collector")
+        return len(data)
+    
+    # Call collect
+    d = content_module.collect(response, faulty_collector)
+    
+    # Simulate data reception
+    try:
+        delivered_protocol[0].dataReceived(b'first_chunk')
+        print(f"First chunk processed, transport closed: {delivered_protocol[0].transport.closed}")
+        
+        # This should trigger the exception
+        delivered_protocol[0].dataReceived(b'second_chunk')
+        print("ERROR: Should have thrown exception!")
+        
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        print(f"Transport closed after exception: {delivered_protocol[0].transport.closed}")
+        
+        # Check if transport was closed
+        if delivered_protocol[0].transport.closed:
+            print("✓ GOOD: Transport was closed after collector exception")
+            return True
+        else:
+            print("✗ ISSUE: Transport was NOT closed after collector exception")
+            return False
+    
+    return False
+
+
+def test_with_real_body_collector():
+    """Test using the actual _BodyCollector class."""
+    
+    print("\nTesting with real _BodyCollector...")
+    
+    # Create a deferred to track completion
+    finished = defer.Deferred()
+    
+    # Create a collector that throws an exception on second call
+    call_count = [0]
+    def faulty_collector(data):
+        call_count[0] += 1
+        print(f"Collector called with: {data} (call #{call_count[0]})")
+        if call_count[0] == 2:
+            raise RuntimeError("Collector intentionally failing")
+        return len(data)
+    
+    # Create the BodyCollector
+    collector = content_module._BodyCollector(finished, faulty_collector)
+    
+    # Create a mock transport
+    transport = mock.Mock()
+    transport.loseConnection = mock.Mock()
+    transport.closed = False
+    
+    # Connect the protocol to transport
+    collector.makeConnection(transport)
+    
+    try:
+        # Send first chunk - should succeed
+        collector.dataReceived(b'chunk1')
+        print(f"After chunk1 - transport.loseConnection called: {transport.loseConnection.called}")
+        
+        # Send second chunk - should trigger exception
+        collector.dataReceived(b'chunk2')
+        print("ERROR: Should have thrown exception!")
+        return False
+        
+    except RuntimeError as e:
+        print(f"Caught expected exception: {e}")
+        print(f"Transport loseConnection called: {transport.loseConnection.called}")
+        
+        # Check if transport was closed
+        if transport.loseConnection.called:
+            print("✓ GOOD: Transport was closed after collector exception")
+            return True
+        else:
+            print("✗ ISSUE: Transport was NOT closed after collector exception")
+            return False
+
+
+if __name__ == "__main__":
+    print("Reproducing treq.collect() transport closure issue...")
+    print("=" * 60)
+    
+    # Test 1: Using real BodyCollector
+    result1 = test_with_real_body_collector()
+    
+    # Test 2: More comprehensive test
+    result2 = test_collector_exception_closes_transport()
+    
+    print("\n" + "=" * 60)
+    if result1 and result2:
+        print("All tests passed - issue may already be fixed")
+        sys.exit(0)
+    else:
+        print("Issue reproduced - transport not closed on collector exception")
+        sys.exit(1)

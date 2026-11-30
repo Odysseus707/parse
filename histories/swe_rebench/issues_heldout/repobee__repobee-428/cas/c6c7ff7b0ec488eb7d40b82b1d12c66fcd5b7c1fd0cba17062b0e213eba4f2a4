@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Final verification that the exact issue from the bug report is fixed.
+"""
+
+import sys
+from unittest.mock import Mock, patch
+import gitlab
+
+# Add the source directory to the path
+sys.path.insert(0, '/workspace/repobee__repobee__2.4/src')
+
+from _repobee.ext import gitlab as gitlab_ext
+from _repobee import exception
+
+def simulate_original_crash_scenario():
+    """
+    Simulate the exact scenario that caused the original IndexError crash.
+    Before the fix: IndexError -> UnexpectedException 
+    After the fix: Proper NotFoundError
+    """
+    
+    print("Simulating the original crash scenario...")
+    print("Target group: 'nonexistent-target-org'")
+    print("Master group: 'nonexistent-master-org'")
+    print()
+    
+    # Mock the GitLab client exactly as it would be used
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    
+    # Simulate both target and master orgs not existing
+    mock_gitlab.groups.list.return_value = []  # Empty result simulates non-existent groups
+    
+    with patch('gitlab.Gitlab') as mock_gitlab_constructor:
+        mock_gitlab_constructor.return_value = mock_gitlab
+        
+        try:
+            # This was the line that caused the original crash (line 116 in __init__)
+            api = gitlab_ext.GitLabAPI(
+                base_url="https://gitlab.example.com", 
+                token="fake_token",
+                org_name="nonexistent-target-org"  # This triggers _get_organization call
+            )
+            
+            print("❌ UNEXPECTED: No exception was raised!")
+            return False
+            
+        except exception.NotFoundError as e:
+            print("✅ SUCCESS: Got proper NotFoundError instead of crash")
+            print(f"   Error message: {e}")
+            
+            # Verify the error message is helpful
+            error_str = str(e)
+            expected_elements = [
+                "Could not find group with slug",
+                "nonexistent-target-org",
+                "Verify that you have access to the group",
+                "the name in the address bar"
+            ]
+            
+            all_present = True
+            for element in expected_elements:
+                if element not in error_str:
+                    print(f"   ⚠️  Missing expected element: '{element}'")
+                    all_present = False
+                    
+            if all_present:
+                print("   ✅ Error message contains all expected helpful information")
+                
+            return True
+            
+        except exception.UnexpectedException as e:
+            if "IndexError" in str(e) and "list index out of range" in str(e):
+                print("❌ FAILED: Still getting the original IndexError wrapped in UnexpectedException")
+                print(f"   Error: {e}")
+                return False
+            else:
+                print(f"❌ FAILED: Got different UnexpectedException: {e}")
+                return False
+                
+        except IndexError as e:
+            print(f"❌ FAILED: Got raw IndexError (should be wrapped): {e}")
+            return False
+            
+        except Exception as e:
+            print(f"❌ FAILED: Got unexpected exception type: {type(e).__name__}: {e}")
+            return False
+
+def test_verify_settings_consistency():
+    """Test that our fix makes behavior consistent with verify_settings."""
+    
+    print("\nChecking consistency with verify_settings behavior...")
+    
+    # Mock the GitLab client
+    mock_gitlab = Mock()
+    mock_gitlab.auth = Mock()
+    mock_gitlab.user.username = "test_user"
+    mock_gitlab.groups.list.return_value = []  # Non-existent group
+    
+    with patch('gitlab.Gitlab') as mock_gitlab_constructor:
+        mock_gitlab_constructor.return_value = mock_gitlab
+        
+        # Test verify_settings (this was already working correctly)
+        try:
+            gitlab_ext.GitLabAPI.verify_settings(
+                user="test_user",
+                org_name="nonexistent-group", 
+                base_url="https://gitlab.example.com",
+                token="fake_token"
+            )
+            print("❌ verify_settings should have failed")
+            return False
+        except exception.NotFoundError:
+            print("✅ verify_settings correctly raises NotFoundError")
+        except Exception as e:
+            print(f"❌ verify_settings raised unexpected error: {e}")
+            return False
+            
+        # Test GitLabAPI init (this was the broken part, now fixed)
+        try:
+            gitlab_ext.GitLabAPI(
+                base_url="https://gitlab.example.com",
+                token="fake_token", 
+                org_name="nonexistent-group"
+            )
+            print("❌ GitLabAPI init should have failed")
+            return False
+        except exception.NotFoundError:
+            print("✅ GitLabAPI init now correctly raises NotFoundError")
+            return True
+        except Exception as e:
+            print(f"❌ GitLabAPI init raised unexpected error: {e}")
+            return False
+
+if __name__ == "__main__":
+    print("=" * 80)
+    print("FINAL VERIFICATION: GitLab Plugin IndexError Fix")
+    print("=" * 80)
+    print("Issue: GitLab plugin crashes unexpectedly when specifying non-existent")
+    print("       master/target group with IndexError: list index out of range")
+    print("=" * 80)
+    
+    # Test 1: Original crash scenario
+    test1_passed = simulate_original_crash_scenario()
+    
+    # Test 2: Consistency with verify_settings
+    test2_passed = test_verify_settings_consistency()
+    
+    print("\n" + "=" * 80)
+    print("FINAL RESULTS:")
+    print(f"  Original crash scenario fixed: {'✅ PASS' if test1_passed else '❌ FAIL'}")
+    print(f"  Consistency with verify_settings: {'✅ PASS' if test2_passed else '❌ FAIL'}")
+    
+    if test1_passed and test2_passed:
+        print("\n🎉 ALL TESTS PASSED!")
+        print("✅ IndexError crash has been fixed")
+        print("✅ Proper NotFoundError is now raised")
+        print("✅ Error message is helpful and descriptive") 
+        print("✅ Behavior is consistent with verify_settings")
+        print("\nThe issue described in the bug report has been RESOLVED.")
+        sys.exit(0)
+    else:
+        print("\n❌ Some tests failed. Issue not fully resolved.")
+        sys.exit(1)

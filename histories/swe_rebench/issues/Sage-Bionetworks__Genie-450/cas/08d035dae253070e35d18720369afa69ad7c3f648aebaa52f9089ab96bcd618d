@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+
+"""
+Script to test the full clinical validation with our new fix.
+"""
+
+import pandas as pd
+import datetime
+from unittest import mock
+import synapseclient
+import genie_registry
+from genie_registry.clinical import Clinical
+
+# Mock setup similar to the test file
+no_nan = pd.DataFrame(dict(
+    CODE=[1, 2, 3, 4, 99],
+    CBIO_LABEL=['Test', 'Why', 'foo', 'Me', 'Unknown'],
+    DESCRIPTION=['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']))
+
+sexdf = pd.DataFrame(dict(
+    CODE=[1, 2, 99],
+    CBIO_LABEL=['Male', 'Female', 'Unknown'],
+    DESCRIPTION=['Male', 'Female', 'Not coded']))
+
+table_query_results_map = {
+    ("SELECT * FROM syn7434222",): mock.Mock(asDataFrame=lambda: sexdf),
+    ("SELECT * FROM syn7434236",): mock.Mock(asDataFrame=lambda: no_nan),
+    ("SELECT * FROM syn7434242",): mock.Mock(asDataFrame=lambda: no_nan),
+    ("SELECT * FROM syn7434273",): mock.Mock(asDataFrame=lambda: no_nan)}
+
+def table_query_results(*args):
+    return table_query_results_map[args]
+
+syn = mock.create_autospec(synapseclient.Synapse)
+syn.tableQuery.side_effect = table_query_results
+clin_class = Clinical(syn, "SAGE")
+
+def test_new_validation():
+    """Test the new validation requirement"""
+    
+    print("=== Testing New Validation Requirement ===")
+    
+    # Test case that should now FAIL: DEAD=False but values are Not Released
+    clinicaldf_fail = pd.DataFrame({
+        'PATIENT_ID': ['PT1'],
+        'SEX': ['Male'],
+        'PRIMARY_RACE': ['Test'],
+        'SECONDARY_RACE': ['Test'],
+        'TERTIARY_RACE': ['Test'],
+        'ETHNICITY': ['Test'],
+        'BIRTH_YEAR': [1980],
+        'CENTER': ['SAGE'],
+        'YEAR_CONTACT': [2020],
+        'YEAR_DEATH': ['Not Released'],  # Should be 'Not Applicable' when DEAD=False
+        'INT_CONTACT': [1000],
+        'INT_DOD': ['Not Released'],     # Should be 'Not Applicable' when DEAD=False
+        'DEAD': [False]                  # DEAD is False
+    })
+    
+    print("Case: DEAD=False, but YEAR_DEATH and INT_DOD are 'Not Released' (should FAIL)")
+    error, warning = clin_class._validate(clinicaldf_fail, "")
+    print(f"Error: {error}")
+    print(f"Has our new error: {'must be \'Not Applicable\'' in error}")
+    
+    # Test case that should PASS: DEAD=False and values are 'Not Applicable'
+    clinicaldf_pass = pd.DataFrame({
+        'PATIENT_ID': ['PT1'],
+        'SEX': ['Male'],
+        'PRIMARY_RACE': ['Test'],
+        'SECONDARY_RACE': ['Test'],
+        'TERTIARY_RACE': ['Test'],
+        'ETHNICITY': ['Test'],
+        'BIRTH_YEAR': [1980],
+        'CENTER': ['SAGE'],
+        'YEAR_CONTACT': [2020],
+        'YEAR_DEATH': ['Not Applicable'],  # Correct when DEAD=False
+        'INT_CONTACT': [1000],
+        'INT_DOD': ['Not Applicable'],     # Correct when DEAD=False
+        'DEAD': [False]                    # DEAD is False
+    })
+    
+    print("\nCase: DEAD=False, and YEAR_DEATH and INT_DOD are 'Not Applicable' (should PASS)")
+    error, warning = clin_class._validate(clinicaldf_pass, "")
+    print(f"Error: {error}")
+    print(f"No error about 'Not Applicable': {'must be \'Not Applicable\'' not in error if error else True}")
+    
+    # Test case that should PASS: DEAD=True with actual values
+    clinicaldf_dead_true = pd.DataFrame({
+        'PATIENT_ID': ['PT1'],
+        'SEX': ['Male'],
+        'PRIMARY_RACE': ['Test'],
+        'SECONDARY_RACE': ['Test'],
+        'TERTIARY_RACE': ['Test'],
+        'ETHNICITY': ['Test'],
+        'BIRTH_YEAR': [1980],
+        'CENTER': ['SAGE'],
+        'YEAR_CONTACT': [2020],
+        'YEAR_DEATH': [2021],              # Can be actual year when DEAD=True
+        'INT_CONTACT': [1000],
+        'INT_DOD': [2000],                 # Can be actual value when DEAD=True
+        'DEAD': [True]                     # DEAD is True
+    })
+    
+    print("\nCase: DEAD=True, with actual values (should PASS)")
+    error, warning = clin_class._validate(clinicaldf_dead_true, "")
+    print(f"Error: {error}")
+    print(f"No error about 'Not Applicable': {'must be \'Not Applicable\'' not in error if error else True}")
+
+if __name__ == "__main__":
+    test_new_validation()

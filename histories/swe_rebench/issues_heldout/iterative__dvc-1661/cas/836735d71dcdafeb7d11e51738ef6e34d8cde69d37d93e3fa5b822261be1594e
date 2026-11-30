@@ -1,0 +1,108 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue by simulating inode changes.
+This directly tests the scenario where inodes change after a system reboot.
+"""
+
+import os
+import tempfile
+import shutil
+from unittest.mock import patch
+import dvc.logger as logger
+from dvc.main import main
+from dvc.utils.fs import get_inode
+
+class MockInodeChangeFS:
+    """Mock filesystem that changes inodes after 'reboot'."""
+    
+    def __init__(self):
+        self.original_inodes = {}
+        self.inode_counter = 100000000  # Start with high inode numbers
+    
+    def get_mock_inode(self, path):
+        """Return a different inode for the same path to simulate reboot."""
+        if path in self.original_inodes:
+            # Return a new inode to simulate change after reboot
+            self.inode_counter += 1
+            return self.inode_counter
+        else:
+            # First time, store original inode and return it
+            real_inode = get_inode(path)
+            self.original_inodes[path] = real_inode
+            return real_inode
+
+def test_md5_recomputation_with_inode_change():
+    """Test that demonstrates the issue when inodes change after reboot."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_inode_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Change to test directory
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        # Initialize git repo (required for DVC)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        
+        # Initialize DVC repo
+        print("Initializing DVC...")
+        main(['init'])
+        
+        # Create a medium directory with files to trigger the MD5 computation message
+        # (Not too large to keep test fast, but enough to see the behavior)
+        data_dir = "data/images"
+        os.makedirs(data_dir, exist_ok=True)
+        
+        print("Creating test files...")
+        # Create 50 files (above threshold for showing progress but not too slow)
+        for i in range(50):
+            with open(os.path.join(data_dir, f"file_{i:03d}.txt"), "w") as f:
+                f.write(f"This is test file number {i}\n" * 5)
+        
+        print("Adding directory to DVC...")
+        # Add the directory to DVC
+        main(['add', data_dir])
+        
+        # Commit the changes
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add test data' >/dev/null 2>&1")
+        
+        print("\n=== First status run (normal behavior) ===")
+        # Run status for the first time - this should compute MD5s and cache them
+        main(['status'])
+        
+        print("\n=== Simulating inode change (after reboot) ===")
+        # Now simulate inode changes like what happens after system reboot
+        # We'll mock the get_inode function to return different inodes
+        
+        mock_fs = MockInodeChangeFS()
+        
+        # Patch the get_inode function to simulate inode changes
+        with patch('dvc.utils.fs.get_inode', side_effect=mock_fs.get_mock_inode):
+            print("Running status with mocked inode changes...")
+            main(['status'])
+            
+        print("\n=== Expected behavior ===")
+        print("If the bug exists, we should see 'Computing md5 for a large directory' again")
+        print("because the state lookup by inode would fail and force recomputation.")
+        print("If fixed, it should reuse cached MD5s even with changed inodes.")
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        print(f"\nCleaned up test directory: {test_dir}")
+
+if __name__ == "__main__":
+    # Enable info logging to see the MD5 computation messages
+    logger.set_level("info")
+    test_md5_recomputation_with_inode_change()

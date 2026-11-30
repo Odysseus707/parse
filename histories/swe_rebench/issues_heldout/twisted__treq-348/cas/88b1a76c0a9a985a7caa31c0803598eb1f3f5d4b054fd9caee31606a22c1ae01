@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Final validation that the fix fully addresses the issue requirements.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet.defer import Deferred
+
+
+# Import treq components
+sys.path.insert(0, '/workspace/twisted__treq__22.2/src')
+import treq
+from treq.client import _BufferedResponse
+
+
+def test_before_and_after_behavior():
+    """
+    Demonstrate the before/after behavior of the fix.
+    Before: Exception propagates, transport stays open
+    After: Transport is closed, deferred errbacked
+    """
+    print("=== Final validation of the fix ===")
+    print("Issue: treq.collect() should close the HTTP transport when the collector function throws an exception")
+    print()
+    
+    # Test the exact scenario from the issue description
+    print("Testing length-constrained variant of treq.content()...")
+    
+    class LengthLimitedContentCollector:
+        """A length-constrained variant of treq.content() as mentioned in the issue."""
+        
+        def __init__(self, max_bytes=1024):
+            self.max_bytes = max_bytes
+            self.received_bytes = 0
+            self.chunks = []
+            
+        def __call__(self, data):
+            self.received_bytes += len(data)
+            self.chunks.append(data)
+            
+            # Length constraint - if exceeded, this indicates buggy/malicious server
+            if self.received_bytes > self.max_bytes:
+                raise ValueError(
+                    f"Server sent {self.received_bytes} bytes, "
+                    f"limit is {self.max_bytes}. Possible malicious server."
+                )
+    
+    # Setup mock response
+    response = mock.Mock()
+    protocol_instance = None
+    
+    def deliverBody(proto):
+        nonlocal protocol_instance
+        protocol_instance = proto
+        # Mock transport that tracks if abortConnection is called
+        if hasattr(proto, 'original'):
+            mock_transport = mock.Mock()
+            mock_transport.abortConnection = mock.Mock()
+            proto.original.transport = mock_transport
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 2048  # Large response
+    buffered_response = _BufferedResponse(response)
+    
+    # Create the length-limited collector
+    collector = LengthLimitedContentCollector(max_bytes=100)
+    
+    # Call treq.collect()
+    d = treq.collect(buffered_response, collector)
+    
+    # Track results
+    results = []
+    errors = []
+    d.addCallbacks(results.append, errors.append)
+    
+    print(f"Max allowed: {collector.max_bytes} bytes")
+    print("Sending data...")
+    
+    # Send data that stays within limits first
+    protocol_instance.dataReceived(b"Initial valid data chunk. ")
+    print(f"Sent 27 bytes, total: {collector.received_bytes}")
+    
+    protocol_instance.dataReceived(b"Another valid chunk of data. ")
+    print(f"Sent 29 bytes, total: {collector.received_bytes}")
+    
+    # Send data that exceeds the limit, triggering the exception
+    protocol_instance.dataReceived(b"EXCESS DATA THAT PUSHES US OVER THE LIMIT! " * 5)
+    print(f"Sent large chunk, total now: {collector.received_bytes}")
+    
+    # Check results
+    transport_closed = False
+    if protocol_instance and hasattr(protocol_instance, 'original'):
+        orig = protocol_instance.original
+        if hasattr(orig, 'transport') and orig.transport:
+            transport_closed = orig.transport.abortConnection.called
+    
+    print()
+    print("=== RESULTS ===")
+    print(f"✅ Transport closed: {transport_closed}")
+    print(f"✅ Deferred errbacked: {len(errors) > 0}")
+    
+    if errors:
+        error_message = errors[0].getErrorMessage()
+        print(f"✅ Error message: {error_message}")
+        proper_error = "Server sent" in error_message and "Possible malicious server" in error_message
+        print(f"✅ Proper error message: {proper_error}")
+    
+    # Summary
+    success = transport_closed and len(errors) > 0
+    print()
+    print("=== CONCLUSION ===")
+    if success:
+        print("🎉 FIX SUCCESSFUL!")
+        print("✅ When collector throws exception, HTTP transport is closed")
+        print("✅ Deferred is properly errbacked with original exception")
+        print("✅ Addresses security concerns with buggy/malicious servers")
+        print("✅ Matches the exact requirements from the issue description")
+    else:
+        print("❌ FIX FAILED!")
+        
+    return success
+
+
+if __name__ == "__main__":
+    test_before_and_after_behavior()

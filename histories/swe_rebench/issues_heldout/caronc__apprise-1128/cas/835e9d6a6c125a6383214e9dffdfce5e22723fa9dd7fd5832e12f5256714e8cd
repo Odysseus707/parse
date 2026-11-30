@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for Matrix v3 transaction ID fix.
+
+Tests various scenarios to ensure the fix works correctly.
+"""
+
+import sys
+from unittest import mock
+import requests
+from json import dumps
+
+# Add the apprise module to the path
+sys.path.insert(0, '/workspace/caronc__apprise__1.8')
+
+from apprise import Apprise, NotifyType
+
+# Mock response for successful Matrix API calls
+MATRIX_GOOD_RESPONSE = dumps({
+    'room_id': '!abc123:localhost',
+    'room_alias': '#abc123:localhost',
+    'joined_rooms': ['!abc123:localhost', '!def456:localhost'],
+    'access_token': 'abcd1234',
+    'home_server': 'localhost',
+})
+
+def test_multiple_messages_same_session():
+    """Test multiple messages sent in same session use incrementing IDs."""
+    
+    print("=== Test 1: Multiple messages in same session ===")
+    
+    # Prepare mock responses
+    response = mock.Mock()
+    response.status_code = requests.codes.ok
+    response.content = MATRIX_GOOD_RESPONSE.encode('utf-8')
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def track_put(url, *args, **kwargs):
+        called_urls.append(('PUT', url))
+        return response
+    
+    def track_post(url, *args, **kwargs):
+        called_urls.append(('POST', url))
+        return response
+    
+    # Mock the HTTP requests
+    with mock.patch('requests.put', side_effect=track_put), \
+         mock.patch('requests.post', side_effect=track_post):
+        
+        # Create Matrix notification object
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#general?v=3')
+        assert obj is not None
+        
+        print(f"Initial transaction_id_counter: {obj.transaction_id_counter}")
+        
+        # Send 5 messages
+        for i in range(5):
+            result = obj.notify(body=f'Message {i+1}', title=f'Title {i+1}')
+            print(f"Message {i+1} result: {result}")
+        
+        print(f"Final transaction_id_counter: {obj.transaction_id_counter}")
+        
+        # Extract transaction IDs
+        txn_ids = []
+        for method, url in called_urls:
+            if 'send/m.room.message/' in url:
+                # Extract transaction ID
+                parts = url.split('/')
+                txn_id = int(parts[-1])  # Convert to int for proper comparison
+                txn_ids.append(txn_id)
+                print(f"    Transaction ID: {txn_id}")
+                
+        print(f"Transaction IDs: {txn_ids}")
+        
+        # Verify they are sequential starting from 0
+        expected_ids = list(range(5))
+        if txn_ids == expected_ids:
+            print("✅ PASS: Transaction IDs are sequential and unique")
+            return True
+        else:
+            print(f"❌ FAIL: Expected {expected_ids}, got {txn_ids}")
+            return False
+
+def test_separate_instances():
+    """Test that separate Matrix instances have independent counters."""
+    
+    print("\n=== Test 2: Separate instances have independent counters ===")
+    
+    # Prepare mock responses
+    response = mock.Mock()
+    response.status_code = requests.codes.ok
+    response.content = MATRIX_GOOD_RESPONSE.encode('utf-8')
+    
+    def track_put(url, *args, **kwargs):
+        return response
+    
+    def track_post(url, *args, **kwargs):
+        return response
+    
+    with mock.patch('requests.put', side_effect=track_put), \
+         mock.patch('requests.post', side_effect=track_post):
+        
+        # Create two separate Matrix objects
+        obj1 = Apprise.instantiate('matrix://user1:pass1@localhost/#room1?v=3')
+        obj2 = Apprise.instantiate('matrix://user2:pass2@localhost/#room2?v=3')
+        
+        print(f"Object 1 initial counter: {obj1.transaction_id_counter}")
+        print(f"Object 2 initial counter: {obj2.transaction_id_counter}")
+        
+        # Send message from first object
+        obj1.notify(body='From object 1', title='Test')
+        print(f"Object 1 counter after 1 message: {obj1.transaction_id_counter}")
+        
+        # Send message from second object  
+        obj2.notify(body='From object 2', title='Test')
+        print(f"Object 2 counter after 1 message: {obj2.transaction_id_counter}")
+        
+        # Both should start from 0 and be at 1 now
+        if obj1.transaction_id_counter == 1 and obj2.transaction_id_counter == 1:
+            print("✅ PASS: Separate instances have independent counters")
+            return True
+        else:
+            print("❌ FAIL: Counters are not independent")
+            return False
+
+def test_v2_not_affected():
+    """Test that Matrix v2 is not affected by transaction ID changes."""
+    
+    print("\n=== Test 3: Matrix v2 should not be affected ===")
+    
+    # Prepare mock responses
+    response = mock.Mock()
+    response.status_code = requests.codes.ok
+    response.content = MATRIX_GOOD_RESPONSE.encode('utf-8')
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def track_post(url, *args, **kwargs):
+        called_urls.append(('POST', url))
+        return response
+    
+    # Mock the HTTP requests (V2 uses POST, not PUT)
+    with mock.patch('requests.post', side_effect=track_post):
+        
+        # Create Matrix notification object with v2
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#general?v=2')
+        assert obj is not None
+        
+        # Send 3 messages
+        for i in range(3):
+            result = obj.notify(body=f'V2 Message {i+1}', title=f'Title {i+1}')
+            print(f"V2 Message {i+1} result: {result}")
+        
+        # Check URLs - should not contain transaction IDs
+        v2_urls = []
+        for method, url in called_urls:
+            if 'send/m.room.message' in url:
+                v2_urls.append(url)
+                print(f"    V2 URL: {url}")
+                if 'send/m.room.message/' in url and not url.endswith('send/m.room.message'):
+                    print("❌ FAIL: V2 URL contains unexpected transaction ID")
+                    return False
+                    
+        print("✅ PASS: V2 URLs do not contain transaction IDs")
+        return True
+
+def run_all_tests():
+    """Run all tests and report results."""
+    print("Running comprehensive Matrix transaction ID tests...\n")
+    
+    results = []
+    results.append(test_multiple_messages_same_session())
+    results.append(test_separate_instances())
+    results.append(test_v2_not_affected())
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 ALL TESTS PASSED!")
+        return True
+    else:
+        print("💥 SOME TESTS FAILED!")
+        return False
+
+if __name__ == '__main__':
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

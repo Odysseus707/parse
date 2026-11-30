@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+
+"""
+Test to see if the generated method signatures would actually cause Python syntax errors.
+"""
+
+import sys
+import os
+import tempfile
+import subprocess
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def generate_test_function(signatures, function_name="test_func"):
+    """Generate a test function with the given parameter signatures."""
+    # Build the parameter list for the function definition
+    param_lines = ["    self,"]
+    for sig in signatures:
+        # Clean up the signature to extract just the parameter part
+        param_part = sig.split(',')[0].strip()  # Get everything before the comma/type annotation
+        param_lines.append(f"    {param_part},")
+    param_lines.append("    **kwargs  # type: Any")
+    
+    func_def = f"def {function_name}(\n" + "\n".join(param_lines) + "\n):"
+    return func_def
+
+
+def test_actual_python_compilation():
+    """Test if the generated signatures would compile in actual Python."""
+    
+    print("=== TESTING ACTUAL PYTHON COMPILATION ===")
+    
+    # Test case 1: The scenario that should work (current behavior)
+    print("\nTest 1: Correct ordering (no default, then default)")
+    params1 = [
+        get_parameter("required_no_default", required=True),
+        get_parameter("required_with_default", required=True, default_value="test_val")
+    ]
+    
+    param_list1 = ParameterList(params1)
+    signatures1 = param_list1.sync_method_signature
+    
+    print("Generated signatures:")
+    for sig in signatures1:
+        print(f"  {sig}")
+    
+    func_code1 = generate_test_function(signatures1)
+    print(f"\nGenerated function:\n{func_code1}")
+    
+    # Test compilation
+    test_code1 = f"""
+class TestClass:
+{func_code1.replace(chr(10), chr(10)+'    ')}
+"""
+    print(f"\nTesting compilation...")
+    try:
+        compile(test_code1, '<string>', 'exec')
+        print("✅ Compiles successfully")
+    except SyntaxError as e:
+        print(f"❌ Compilation failed: {e}")
+    
+    # Test case 2: The problematic ordering (what would happen if bug existed)
+    print("\n" + "="*50)
+    print("Test 2: Simulating WRONG ordering (default, then no default)")
+    
+    # Manually create the wrong ordering to see the error
+    wrong_signatures = [
+        "param_with_default=default_val,  # type: object",
+        "param_no_default,  # type: object"
+    ]
+    
+    func_code2 = generate_test_function(wrong_signatures)
+    print(f"Generated function with WRONG ordering:\n{func_code2}")
+    
+    test_code2 = f"""
+class TestClass:
+{func_code2.replace(chr(10), chr(10)+'    ')}
+"""
+    print(f"\nTesting compilation of WRONG ordering...")
+    try:
+        compile(test_code2, '<string>', 'exec')
+        print("❌ Unexpected: Wrong ordering compiled successfully (this should fail!)")
+    except SyntaxError as e:
+        print(f"✅ Expected failure: {e}")
+    
+    # Test case 3: Let's check if there are any edge cases in the current implementation
+    print("\n" + "="*50)
+    print("Test 3: Edge case with optional parameters")
+    
+    params3 = [
+        get_parameter("optional_with_default", required=False, default_value="opt_default"),
+        get_parameter("required_no_default", required=True)
+    ]
+    
+    param_list3 = ParameterList(params3)
+    signatures3 = param_list3.sync_method_signature
+    
+    print("Generated signatures:")
+    for sig in signatures3:
+        print(f"  {sig}")
+    
+    func_code3 = generate_test_function(signatures3)
+    print(f"\nGenerated function:\n{func_code3}")
+    
+    test_code3 = f"""
+from typing import Optional
+class TestClass:
+{func_code3.replace(chr(10), chr(10)+'    ')}
+"""
+    print(f"\nTesting compilation...")
+    try:
+        compile(test_code3, '<string>', 'exec')
+        print("✅ Compiles successfully")
+    except SyntaxError as e:
+        print(f"❌ Compilation failed: {e}")
+
+
+def test_specific_cost_management_scenario():
+    """Try to recreate the exact cost management scenario from the issue."""
+    print("\n" + "="*50)
+    print("Test 4: Cost management-like scenario")
+    
+    # Based on the issue description, it seems like there were parameters
+    # where the ordering was incorrect. Let me try various combinations.
+    
+    # Scenario: What if we have parameters that would expose the bug?
+    test_scenarios = [
+        # Basic case that should work
+        [
+            ("top", True, None),      # required, no default
+            ("filter", True, "*"),    # required, with default
+        ],
+        # Mixed required/optional
+        [
+            ("filter", True, "default_filter"),  # required with default
+            ("apply", True, None),               # required no default  
+            ("top", False, None),                # optional no default
+        ]
+    ]
+    
+    for i, scenario in enumerate(test_scenarios, 1):
+        print(f"\nScenario {i}:")
+        params = [get_parameter(name, required, default) for name, required, default in scenario]
+        
+        param_list = ParameterList(params)
+        signatures = param_list.sync_method_signature
+        
+        print("Generated signatures:")
+        for sig in signatures:
+            print(f"  {sig}")
+            
+        func_code = generate_test_function(signatures)
+        test_code = f"""
+from typing import Optional
+class TestOperation:
+{func_code.replace(chr(10), chr(10)+'    ')}
+"""
+        try:
+            compile(test_code, '<string>', 'exec')
+            print("✅ Valid Python")
+        except SyntaxError as e:
+            print(f"❌ Invalid Python: {e}")
+
+
+if __name__ == "__main__":
+    test_actual_python_compilation()
+    test_specific_cost_management_scenario()

@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""
+Better debug script to test validation interval properties.
+Based on the existing test structure.
+"""
+
+import numpy as np
+import scipy.stats as stats
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x[0]-d) * np.ones_like(x)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_at_optimum():
+    """Test that significance = 1 when validating at the true optimum."""
+    print("=== Test: Significance at true optimum ===")
+    
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+
+    # Training data: objective with optimum at 0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    # Full data: training data (opt at 0) + validation data (also opt at 0) 
+    # This represents validating at the true optimum
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training data
+            lsq_residual_objective(0)   # validation data at same point
+        ]),
+        lb, ub)
+
+    # Fit training data
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    print(f"Training optimum: x={result_training_data.optimize_result.get_for_key('x')[0][0]:.6f}")
+
+    # Fit full data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    print(f"Full data optimum: x={result_all_data.optimize_result.get_for_key('x')[0][0]:.6f}")
+
+    # Compute significance
+    significance = profile.validation_profile_significance(
+        problem_all_data, result_training_data, result_all_data)
+    
+    print(f"Significance at optimum: {significance:.10f}")
+    print(f"Expected: 1.0")
+    
+
+def test_away_from_optimum():
+    """Test that significance decreases as we move away from optimum.""" 
+    print("\n=== Test: Significance decreases away from optimum ===")
+    
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+
+    # Training data: objective with optimum at 0
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+    
+    # Fit training data
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    print(f"Training optimum: x={result_training_data.optimize_result.get_for_key('x')[0][0]:.6f}")
+
+    # Test different validation points
+    validation_points = [0.0, 0.5, 1.0, 2.0, 3.0, 5.0]
+    
+    for val_point in validation_points:
+        # Full data: training data (opt at 0) + validation data (opt at val_point)
+        problem_all_data = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(0),      # training data
+                lsq_residual_objective(val_point)  # validation data at val_point
+            ]),
+            lb, ub)
+
+        # Fit full data
+        result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+        
+        # Compute significance
+        significance = profile.validation_profile_significance(
+            problem_all_data, result_training_data, result_all_data, lsq_objective=True)
+            
+        print(f"Validation point: {val_point:4.1f}, Significance: {significance:.6f}")
+        
+        # Also show the raw values for debugging
+        nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]
+        nllh_old = problem_all_data.objective(
+            problem_all_data.get_reduced_vector(
+                result_training_data.optimize_result.get_for_key('x')[0]))
+        diff = nllh_new - nllh_old
+        print(f"  nllh_new: {nllh_new:.6f}, nllh_old: {nllh_old:.6f}, diff: {diff:.6f}")
+        
+
+def test_manual_computation():
+    """Manually compute what the significance should be."""
+    print("\n=== Manual computation example ===")
+    
+    # Simple case: training opt at 0, validation at 2
+    # Training: f(x) = (x-0)^2, min at x=0, fval=0
+    # Validation: f(x) = (x-2)^2, min at x=2, fval=0  
+    # Combined: f(x) = (x-0)^2 + (x-2)^2 = 2x^2 - 4x + 4, min at x=1, fval=2
+    
+    # So: nllh_old = (0-0)^2 + (0-2)^2 = 4  (evaluate combined obj at training opt)
+    #     nllh_new = (1-0)^2 + (1-2)^2 = 2   (evaluate combined obj at combined opt)
+    #     diff = 2 - 4 = -2
+    
+    # But wait, that's negative! That shouldn't happen.
+    # Actually, nllh_old should be evaluating just the combined objective at the training optimum
+    # Let me check this properly.
+    
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+    
+    # Training data: optimum at 0
+    problem_training_data = pypesto.Problem(lsq_residual_objective(0), lb, ub)
+    result_training_data = optimize.minimize(problem_training_data, n_starts=3)
+    
+    # Full data: training (opt 0) + validation (opt 2) 
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),
+            lsq_residual_objective(2)
+        ]), lb, ub)
+        
+    result_all_data = optimize.minimize(problem_all_data, n_starts=3)
+    
+    # Manual calculation
+    x_train = result_training_data.optimize_result.get_for_key('x')[0]
+    x_full = result_all_data.optimize_result.get_for_key('x')[0]
+    
+    print(f"x_train: {x_train[0]:.6f}")
+    print(f"x_full: {x_full[0]:.6f}")
+    
+    # What should nllh_new and nllh_old be?
+    nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]  # Full obj at full opt
+    nllh_old = problem_all_data.objective(problem_all_data.get_reduced_vector(x_train))  # Full obj at train opt
+    
+    print(f"nllh_new (full at full opt): {nllh_new:.6f}")
+    print(f"nllh_old (full at train opt): {nllh_old:.6f}")
+    print(f"difference: {nllh_new - nllh_old:.6f}")
+    
+    if nllh_new > nllh_old:
+        print("WARNING: nllh_new > nllh_old - this means full fit is worse!")
+    else:
+        print("OK: nllh_new <= nllh_old - full fit is better or equal")
+        
+    # Compute significance manually
+    diff = nllh_new - nllh_old
+    sig_manual = stats.chi2.sf(2 * abs(diff), 1)  # Use abs to handle negative differences
+    print(f"Manual significance (chi2.sf(2*|diff|, 1)): {sig_manual:.6f}")
+    
+    # Using the actual function
+    sig_func = profile.validation_profile_significance(
+        problem_all_data, result_training_data, result_all_data, lsq_objective=True)
+    print(f"Function significance: {sig_func:.6f}")
+
+
+if __name__ == "__main__":
+    test_at_optimum()
+    test_away_from_optimum() 
+    test_manual_computation()

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Test case for the new functionality: transport closing on collector exception.
+This test should be added to the official test suite.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.trial.unittest import TestCase
+from twisted.web.client import ResponseDone
+from twisted.internet.testing import StringTransport
+from treq import collect
+from treq.client import _BufferedResponse
+
+
+class CollectTransportCloseTests(TestCase):
+    """Tests for transport closing behavior in collect()."""
+    
+    def setUp(self):
+        self.response = mock.Mock()
+        self.protocol = None
+
+        def deliverBody(protocol):
+            self.protocol = protocol
+
+        self.response.deliverBody.side_effect = deliverBody
+        self.response.length = 100
+        self.response = _BufferedResponse(self.response)
+
+    def test_collect_closes_transport_on_collector_exception(self):
+        """
+        When the collector function throws an exception, the HTTP transport
+        should be closed to prevent further data reception.
+        """
+        # Create a mock transport to track method calls
+        transport = mock.Mock()
+        
+        # Collector that raises an exception
+        def failing_collector(data):
+            raise ValueError("Deliberate collector failure")
+
+        # Call collect
+        d = collect(self.response, failing_collector)
+        
+        # Connect the protocol to our mock transport
+        self.protocol.makeConnection(transport)
+        
+        # Send data - this should trigger the exception and close transport
+        self.protocol.dataReceived(b'test data')
+        
+        # Verify transport was closed
+        self.assertTrue(transport.loseConnection.called)
+        self.assertEqual(transport.loseConnection.call_count, 1)
+        
+        # Verify deferred failed with the correct exception
+        self.assertTrue(d.called)
+        failure = self.failureResultOf(d, ValueError)
+        self.assertEqual(str(failure.value), "Deliberate collector failure")
+
+    def test_collect_normal_operation_unaffected(self):
+        """
+        Normal collect operation should continue to work correctly.
+        """
+        data = []
+
+        d = collect(self.response, data.append)
+
+        self.protocol.dataReceived(b'foo')
+        self.protocol.dataReceived(b'bar')
+        self.protocol.connectionLost(Failure(ResponseDone()))
+
+        self.assertEqual(self.successResultOf(d), None)
+        self.assertEqual(data, [b'foo', b'bar'])
+
+    def test_collect_multiple_data_chunks_then_exception(self):
+        """
+        If multiple data chunks are received before an exception, 
+        transport should still be closed on first exception.
+        """
+        transport = mock.Mock()
+        data_received = []
+        
+        def sometimes_failing_collector(data):
+            data_received.append(data)
+            # Fail on the second chunk
+            if len(data_received) >= 2:
+                raise RuntimeError("Failing on second chunk")
+
+        d = collect(self.response, sometimes_failing_collector)
+        self.protocol.makeConnection(transport)
+        
+        # First chunk should succeed
+        self.protocol.dataReceived(b'first')
+        self.assertEqual(data_received, [b'first'])
+        self.assertFalse(transport.loseConnection.called)
+        
+        # Second chunk should trigger exception and close transport
+        self.protocol.dataReceived(b'second')
+        self.assertEqual(data_received, [b'first', b'second'])
+        self.assertTrue(transport.loseConnection.called)
+        
+        # Verify deferred failed
+        self.assertTrue(d.called)
+        failure = self.failureResultOf(d, RuntimeError)
+        self.assertEqual(str(failure.value), "Failing on second chunk")
+
+
+if __name__ == "__main__":
+    import sys
+    from twisted.scripts.trial import run
+    run()  # This will run the tests properly with Twisted's trial framework

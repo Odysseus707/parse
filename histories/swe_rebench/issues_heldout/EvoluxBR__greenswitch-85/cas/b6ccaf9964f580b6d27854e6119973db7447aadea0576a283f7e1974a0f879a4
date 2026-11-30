@@ -1,0 +1,217 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test to verify the socket cleanup fix handles various edge cases.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_send_success_still_works():
+    """Test that successful send operations still work normally."""
+    
+    # Create a mock socket that succeeds
+    mock_sock = mock.MagicMock()
+    mock_sock.send.return_value = None  # send() returns None on success
+    
+    # Create a mock async response that succeeds immediately
+    mock_async_response = mock.MagicMock()
+    mock_async_response.get.return_value = mock.MagicMock()
+    
+    # Patch gevent.event.AsyncResult to return our mock
+    with mock.patch('gevent.event.AsyncResult', return_value=mock_async_response):
+        # Create session
+        client_address = ('127.0.0.1', 12345)
+        session = esl.OutboundSession(client_address, mock_sock)
+        session.sock_file = mock.MagicMock()
+        session.connected = True
+        
+        print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+        
+        # Send should succeed
+        try:
+            result = session.send('test_command')
+            print("Send succeeded as expected")
+            print(f"_commands_sent length after success: {len(session._commands_sent)}")
+            
+            # For successful sends, the async response should be processed and removed elsewhere
+            # but for this mock test, we just verify it doesn't crash
+            return True
+        except Exception as e:
+            print(f"Unexpected exception on successful send: {type(e).__name__}: {e}")
+            return False
+
+
+def test_multiple_concurrent_failures():
+    """Test multiple send failures don't interfere with each other."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = socket.error("Socket closed")
+    
+    # Create session
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    session.sock_file = mock.MagicMock()
+    session.connected = True
+    
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    # Try multiple failed sends
+    failures = 0
+    for i in range(3):
+        try:
+            session.send(f'command_{i}')
+        except (esl.OutboundSessionHasGoneAway, socket.error):
+            failures += 1
+            print(f"Send {i} failed as expected")
+            print(f"_commands_sent length after failure {i}: {len(session._commands_sent)}")
+        except Exception as e:
+            print(f"Unexpected exception on send {i}: {type(e).__name__}: {e}")
+            return False
+    
+    # All should have failed and cleaned up properly
+    if failures == 3 and len(session._commands_sent) == 0:
+        print("All failures handled correctly with proper cleanup")
+        return True
+    else:
+        print(f"Issue: {failures} failures, _commands_sent length: {len(session._commands_sent)}")
+        return False
+
+
+def test_mixed_success_and_failure():
+    """Test scenario with some successes and some failures."""
+    
+    # Create a mock socket that alternates between success and failure
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = [
+        None,  # First send succeeds
+        socket.error("Socket closed"),  # Second send fails
+        None,  # Third send succeeds
+    ]
+    
+    # Mock async responses
+    mock_responses = [
+        mock.MagicMock(),  # Success response
+        None,              # Fail response (won't be used)
+        mock.MagicMock(),  # Success response
+    ]
+    mock_responses[0].get.return_value = mock.MagicMock()
+    mock_responses[2].get.return_value = mock.MagicMock()
+    
+    response_iter = iter(mock_responses)
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    session.sock_file = mock.MagicMock()
+    session.connected = True
+    
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    results = []
+    # Try three sends - first and third succeed, second fails
+    for i in range(3):
+        with mock.patch('gevent.event.AsyncResult', return_value=next(response_iter)):
+            try:
+                result = session.send(f'command_{i}')
+                results.append(('success', result))
+                print(f"Send {i} succeeded")
+            except (esl.OutboundSessionHasGoneAway, socket.error):
+                results.append(('failure', None))
+                print(f"Send {i} failed as expected")
+            except Exception as e:
+                print(f"Unexpected exception on send {i}: {type(e).__name__}: {e}")
+                return False
+        
+        print(f"_commands_sent length after operation {i}: {len(session._commands_sent)}")
+    
+    # Check results: success, failure, success
+    expected = [('success', mock.ANY), ('failure', None), ('success', mock.ANY)]
+    if (results[0][0] == 'success' and results[1][0] == 'failure' and 
+        results[2][0] == 'success' and len(session._commands_sent) == 0):
+        print("Mixed success/failure scenario handled correctly")
+        return True
+    else:
+        print(f"Mixed scenario issue. Results: {results}, final _commands_sent: {len(session._commands_sent)}")
+        return False
+
+
+def test_different_socket_error_types():
+    """Test that different socket error types are handled."""
+    
+    error_types = [
+        socket.error("Connection reset"),
+        BrokenPipeError("Broken pipe"),
+        ConnectionResetError("Connection reset by peer"),
+    ]
+    
+    for i, error in enumerate(error_types):
+        mock_sock = mock.MagicMock()
+        mock_sock.send.side_effect = error
+        
+        client_address = ('127.0.0.1', 12345)
+        session = esl.OutboundSession(client_address, mock_sock)
+        session.sock_file = mock.MagicMock()
+        session.connected = True
+        
+        print(f"Testing error type {i}: {type(error).__name__}")
+        print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+        
+        try:
+            session.send('test_command')
+            print(f"ERROR: Send should have failed for {type(error).__name__}")
+            return False
+        except esl.OutboundSessionHasGoneAway:
+            print(f"Correctly converted {type(error).__name__} to OutboundSessionHasGoneAway")
+            print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+            if len(session._commands_sent) != 0:
+                print("ERROR: Failed to clean up async response")
+                return False
+        except Exception as e:
+            print(f"Unexpected exception for {type(error).__name__}: {type(e).__name__}: {e}")
+            return False
+    
+    print("All socket error types handled correctly")
+    return True
+
+
+if __name__ == "__main__":
+    print("=== Comprehensive Fix Verification ===")
+    
+    tests = [
+        ("Successful send operations", test_send_success_still_works),
+        ("Multiple concurrent failures", test_multiple_concurrent_failures),
+        ("Mixed success/failure scenarios", test_mixed_success_and_failure),
+        ("Different socket error types", test_different_socket_error_types),
+    ]
+    
+    results = []
+    for test_name, test_func in tests:
+        print(f"\n--- {test_name} ---")
+        try:
+            result = test_func()
+            results.append((test_name, result))
+            print(f"Result: {'PASS' if result else 'FAIL'}")
+        except Exception as e:
+            print(f"Test crashed: {type(e).__name__}: {e}")
+            import traceback
+            traceback.print_exc()
+            results.append((test_name, False))
+    
+    print("\n=== Final Results ===")
+    all_passed = True
+    for test_name, result in results:
+        status = 'PASS' if result else 'FAIL'
+        print(f"{test_name}: {status}")
+        if not result:
+            all_passed = False
+    
+    if all_passed:
+        print("\nAll comprehensive tests passed!")
+        exit(0)
+    else:
+        print("\nSome tests failed!")
+        exit(1)

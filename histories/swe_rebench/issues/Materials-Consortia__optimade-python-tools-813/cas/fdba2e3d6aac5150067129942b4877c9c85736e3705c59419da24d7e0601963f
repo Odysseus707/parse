@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the ParserError fix works correctly.
+After the fix, ParserError should be converted to BadRequest (400) instead of 500.
+"""
+
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.exceptions import BadRequest
+
+
+def test_direct_parser_still_works():
+    """Test that direct parser usage still raises ParserError as before"""
+    print("Testing direct parser error (should still raise ParserError)...")
+    
+    parser = LarkParser()
+    
+    # This is an invalid filter that should cause ParserError
+    invalid_filter = "number=0.0.1"
+    
+    try:
+        parser.parse(invalid_filter)
+        print("ERROR: Expected ParserError but parsing succeeded!")
+        return False
+    except ParserError as e:
+        print(f"✓ ParserError correctly raised: {str(e)[:60]}...")
+        return True
+    except Exception as e:
+        print(f"ERROR: Unexpected exception type: {type(e)} - {e}")
+        return False
+
+
+class MockEntryCollection:
+    """Mock entry collection that implements the fixed behavior"""
+    
+    def __init__(self):
+        self.parser = LarkParser()
+        
+    def handle_query_params_fixed(self, params):
+        """Simulate the FIXED handle_query_params method behavior"""
+        from optimade.server.exceptions import BadRequest
+        
+        cursor_kwargs = {}
+
+        if getattr(params, "filter", False):
+            try:
+                tree = self.parser.parse(params.filter)
+                # In real code: cursor_kwargs["filter"] = self.transformer.transform(tree)
+                cursor_kwargs["filter_tree"] = tree
+            except ParserError as exc:
+                # THIS IS THE FIX: Convert ParserError to BadRequest
+                raise BadRequest(detail=str(exc))
+                
+        return cursor_kwargs
+
+
+def test_fixed_server_flow():
+    """Test that the fixed server flow converts ParserError to BadRequest"""
+    print("\nTesting FIXED server flow (should convert ParserError to BadRequest)...")
+    
+    # Create mock entry collection with fixed behavior
+    collection = MockEntryCollection()
+    
+    # Create query params with bad filter
+    class MockParams:
+        def __init__(self, filter_str):
+            self.filter = filter_str
+    
+    bad_params = MockParams("number=0.0.1")  # Invalid filter
+    
+    try:
+        result = collection.handle_query_params_fixed(bad_params)
+        print("ERROR: Expected exception but got result:", result)
+        return False
+    except BadRequest as e:
+        print(f"✓ BadRequest correctly raised: {e.detail}")
+        print(f"  Status code: {e.status_code}")
+        if e.status_code == 400:
+            print("✓ Correct HTTP status code (400)")
+            return True
+        else:
+            print(f"✗ Wrong status code: {e.status_code}")
+            return False
+    except ParserError as e:
+        print(f"✗ ParserError still being raised (fix not working): {e}")
+        return False
+    except Exception as e:
+        print(f"ERROR: Unexpected exception: {type(e)} - {e}")
+        return False
+
+
+def test_good_filter_still_works():
+    """Test that good filters still work correctly"""
+    print("\nTesting that good filters still work...")
+    
+    parser = LarkParser()
+    valid_filter = 'elements HAS "Si"'
+    
+    try:
+        tree = parser.parse(valid_filter)
+        print(f"✓ Valid filter parsed successfully: {type(tree)}")
+        return True
+    except Exception as e:
+        print(f"ERROR: Valid filter failed to parse: {type(e)} - {e}")
+        return False
+
+
+def test_edge_cases():
+    """Test various edge cases"""
+    print("\nTesting edge cases...")
+    
+    test_cases = [
+        ("", "Empty filter"),
+        ("bad syntax here", "Completely invalid syntax"), 
+        ("field=", "Incomplete expression"),
+        ("field=1 AND", "Incomplete AND expression"),
+    ]
+    
+    parser = LarkParser()
+    success_count = 0
+    
+    for filter_str, description in test_cases:
+        try:
+            parser.parse(filter_str)
+            print(f"  {description}: Parsed successfully (might be OK)")
+        except ParserError as e:
+            print(f"  {description}: ParserError (expected) - {str(e)[:40]}...")
+            success_count += 1
+        except Exception as e:
+            print(f"  {description}: Unexpected error {type(e)} - {e}")
+    
+    print(f"✓ {success_count}/{len(test_cases)} cases raised ParserError as expected")
+    return success_count > 0  # At least some should fail
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING PARSER ERROR FIX")
+    print("=" * 70)
+    
+    success1 = test_direct_parser_still_works()
+    success2 = test_fixed_server_flow() 
+    success3 = test_good_filter_still_works()
+    success4 = test_edge_cases()
+    
+    print("\n" + "=" * 70)
+    if success1 and success2 and success3 and success4:
+        print("ALL TESTS PASSED - FIX WORKS CORRECTLY")
+    else:
+        print("SOME TESTS FAILED")
+        print(f"  Direct parser: {success1}")
+        print(f"  Fixed server flow: {success2}")  
+        print(f"  Good filters: {success3}")
+        print(f"  Edge cases: {success4}")
+    print("=" * 70)

@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to validate the fix for scientific notation float literals.
+This test verifies that the issue described in the GitHub issue is resolved.
+"""
+
+import hy
+from hy.lex import tokenize
+from hy.importer import hy_eval
+from hy.models import HyFloat, HyComplex
+from math import isnan, isinf
+
+def test_issue_fix():
+    """Test that the original issue is fixed."""
+    print("=== Testing Original Issue Fix ===")
+    
+    # Test cases from the issue
+    test_cases = [
+        ('1e308', 'finite float (was working)'),
+        ('2e308', 'infinity from overflow (was broken)'),
+        ('1.8e308', 'infinity from overflow (additional test)'),
+        ('1e400', 'infinity from overflow (additional test)'),
+    ]
+    
+    all_passed = True
+    
+    for case, description in test_cases:
+        try:
+            # Test tokenization
+            tokens = tokenize(f'(type {case})')
+            expr = tokens[0]
+            
+            # Verify it's parsed as a float, not a symbol
+            if isinstance(expr[-1], HyFloat):
+                print(f"✅ {case}: Parsed as HyFloat ({description})")
+                
+                # Test evaluation
+                result = hy_eval(expr, {})
+                if result == float:
+                    print(f"   Evaluation successful: {result}")
+                else:
+                    print(f"   ❌ Evaluation result unexpected: {result}")
+                    all_passed = False
+            else:
+                print(f"❌ {case}: Parsed as {type(expr[-1]).__name__}, expected HyFloat")
+                all_passed = False
+                
+        except Exception as e:
+            print(f"❌ {case}: Error - {e}")
+            all_passed = False
+    
+    return all_passed
+
+def test_backward_compatibility():
+    """Test that existing behavior is preserved."""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Test cases that should remain as symbols
+    symbol_cases = [
+        ('inf', 'lowercase inf should be symbol'),
+        ('nan', 'lowercase nan should be symbol'), 
+        ('-inf', 'negative lowercase inf should be symbol'),
+        ('+inf', 'positive lowercase inf should be symbol'),
+        ('INF', 'uppercase INF should be symbol'),
+        ('NAN', 'uppercase NAN should be symbol'),
+    ]
+    
+    # Test cases that should be floats
+    float_cases = [
+        ('Inf', 'capitalized Inf should be float'),
+        ('NaN', 'capitalized NaN should be float'),
+        ('-Inf', 'negative Inf should be float'),
+        ('+Inf', 'positive Inf should be float'),
+    ]
+    
+    all_passed = True
+    
+    # Test symbols
+    for case, description in symbol_cases:
+        try:
+            tokens = tokenize(case)
+            if len(tokens) == 1 and not isinstance(tokens[0], HyFloat):
+                print(f"✅ {case}: {description}")
+            else:
+                print(f"❌ {case}: Should be symbol but got {type(tokens[0]).__name__}")  
+                all_passed = False
+        except Exception as e:
+            print(f"❌ {case}: Error - {e}")
+            all_passed = False
+    
+    # Test floats
+    for case, description in float_cases:
+        try:
+            tokens = tokenize(case)
+            if len(tokens) == 1 and isinstance(tokens[0], HyFloat):
+                print(f"✅ {case}: {description}")
+            else:
+                print(f"❌ {case}: Should be HyFloat but got {type(tokens[0]).__name__}")
+                all_passed = False
+        except Exception as e:
+            print(f"❌ {case}: Error - {e}")
+            all_passed = False
+            
+    return all_passed
+
+def test_python_consistency():
+    """Test that Hy behavior matches Python for edge cases.""" 
+    print("\n=== Testing Python Consistency ===")
+    
+    test_values = [
+        ('1.7e308', 'large finite'),
+        ('1.8e308', 'overflow to inf'),
+        ('-1.8e308', 'negative overflow to -inf'),
+        ('1e400', 'very large overflow'),
+        ('0.0', 'zero'),
+        ('-0.0', 'negative zero'),
+    ]
+    
+    all_passed = True
+    
+    for case, description in test_values:
+        try:
+            # Python evaluation
+            py_result = eval(case)
+            
+            # Hy evaluation  
+            tokens = tokenize(f'(eval (quote {case}))')
+            hy_result = hy_eval(tokens[0], {'eval': eval, 'quote': lambda x: x})
+            
+            # Compare
+            if (isinf(py_result) and isinf(hy_result) and 
+                (py_result > 0) == (hy_result > 0)) or \
+               (isnan(py_result) and isnan(hy_result)) or \
+               (py_result == hy_result):
+                print(f"✅ {case}: Matches Python ({description})")
+            else:
+                print(f"❌ {case}: Mismatch - Python: {py_result}, Hy: {hy_result}")
+                all_passed = False
+                
+        except Exception as e:
+            print(f"❌ {case}: Error - {e}")
+            all_passed = False
+            
+    return all_passed
+
+def test_complex_numbers():
+    """Test that complex number parsing is unaffected."""
+    print("\n=== Testing Complex Number Parsing ===")
+    
+    test_cases = [
+        # Should work - valid complex with capitalized NaN
+        ('NaNj', 'complex with NaN imaginary', True),
+        ('Infj', 'complex with Inf imaginary', True),
+        ('1+2j', 'regular complex', True),
+        ('1.5e10j', 'complex with scientific notation', True),
+        
+        # Should fail and become symbols - lowercase nan/inf in complex
+        ('nanj', 'complex with nan should be symbol', False),
+        ('infj', 'complex with inf should be symbol', False),
+    ]
+    
+    all_passed = True
+    
+    for case, description, should_be_complex in test_cases:
+        try:
+            tokens = tokenize(f'(foo {case})')
+            result = tokens[0][-1]  # Get the last element (the number)
+            
+            if should_be_complex:
+                if isinstance(result, HyComplex):
+                    print(f"✅ {case}: {description}")
+                else:
+                    print(f"❌ {case}: Expected HyComplex but got {type(result).__name__}")
+                    all_passed = False
+            else:
+                # Should be symbol due to check_inf_nan_cap rejecting the lowercase parts
+                if hasattr(result, '__name__') and 'Symbol' in result.__name__:
+                    print(f"✅ {case}: {description}")
+                elif 'Symbol' in str(type(result)):
+                    print(f"✅ {case}: {description}")
+                else:
+                    print(f"❌ {case}: Expected symbol but got {type(result).__name__}")
+                    all_passed = False
+                    
+        except Exception as e:
+            print(f"❌ {case}: Error - {e}")
+            all_passed = False
+            
+    return all_passed
+
+if __name__ == "__main__":
+    print("Testing fix for scientific notation float literals in Hy")
+    print("=" * 60)
+    
+    all_tests_passed = True
+    all_tests_passed &= test_issue_fix()
+    all_tests_passed &= test_backward_compatibility() 
+    all_tests_passed &= test_python_consistency()
+    all_tests_passed &= test_complex_numbers()
+    
+    print("\n" + "=" * 60)
+    if all_tests_passed:
+        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
+    else:
+        print("❌ Some tests failed. Please review the implementation.")

@@ -1,0 +1,266 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+Test for video filtering functionality in MusicBrainz album info processing.
+This follows the same pattern as the existing tests in test_mb.py.
+"""
+
+import unittest
+from beets.autotag import mb
+
+
+class VideoFilteringTest(unittest.TestCase):
+    """Test that video mediums are properly filtered from MusicBrainz releases."""
+
+    def _make_track(self, title, tr_id, duration=None, artist=False):
+        """Create a track/recording as in existing tests."""
+        track = {
+            'title': title,
+            'id': tr_id,
+        }
+        if duration is not None:
+            track['length'] = duration
+        if artist:
+            track['artist-credit'] = [
+                {
+                    'artist': {
+                        'name': 'RECORDING ARTIST NAME',
+                        'id': 'RECORDING ARTIST ID',
+                        'sort-name': 'RECORDING ARTIST SORT NAME',
+                    },
+                    'name': 'RECORDING ARTIST CREDIT',
+                }
+            ]
+        return track
+
+    def _make_release_with_video(self, cd_tracks=None, dvd_tracks=None, 
+                               cd_format='CD', dvd_format='DVD-Video'):
+        """Create a release with both audio and video mediums."""
+        release = {
+            'title': 'ALBUM TITLE',
+            'id': 'ALBUM ID',
+            'asin': 'ALBUM ASIN',
+            'disambiguation': 'R_DISAMBIGUATION',
+            'release-group': {
+                'type': 'Album',
+                'first-release-date': '2009',
+                'id': 'RELEASE GROUP ID',
+                'disambiguation': 'RG_DISAMBIGUATION',
+            },
+            'artist-credit': [
+                {
+                    'artist': {
+                        'name': 'ARTIST NAME',
+                        'id': 'ARTIST ID',
+                        'sort-name': 'ARTIST SORT NAME',
+                    },
+                    'name': 'ARTIST CREDIT',
+                }
+            ],
+            'date': '3001',
+            'medium-list': [],
+            'label-info-list': [{
+                'catalog-number': 'CATALOG NUMBER',
+                'label': {'name': 'LABEL NAME'},
+            }],
+            'text-representation': {
+                'script': 'SCRIPT',
+                'language': 'LANGUAGE',
+            },
+            'country': 'COUNTRY',
+            'status': 'STATUS',
+        }
+        
+        # Add CD tracks
+        if cd_tracks:
+            track_list = []
+            for i, recording in enumerate(cd_tracks):
+                track = {
+                    'recording': recording,
+                    'position': i + 1,
+                    'number': str(i + 1),
+                }
+                track_list.append(track)
+            release['medium-list'].append({
+                'position': '1',
+                'track-list': track_list,
+                'format': cd_format,
+                'title': 'CD',
+            })
+        
+        # Add DVD tracks
+        if dvd_tracks:
+            track_list = []
+            for i, recording in enumerate(dvd_tracks):
+                track = {
+                    'recording': recording,
+                    'position': i + 1,
+                    'number': str(i + 1),
+                }
+                track_list.append(track)
+            release['medium-list'].append({
+                'position': '2',
+                'track-list': track_list,
+                'format': dvd_format,
+                'title': 'DVD',
+            })
+            
+        return release
+
+    def test_cd_plus_dvd_video_filtered(self):
+        """Test that DVD-Video tracks are filtered out."""
+        # Create audio tracks for CD
+        cd_tracks = [
+            self._make_track('Audio Track 1', 'audio1-id', 240000),
+            self._make_track('Audio Track 2', 'audio2-id', 240000),
+        ]
+        
+        # Create video tracks for DVD
+        dvd_tracks = [
+            self._make_track('Video Track 1', 'video1-id', 3600000),
+        ]
+        
+        release = self._make_release_with_video(cd_tracks, dvd_tracks)
+        album_info = mb.album_info(release)
+        
+        # Should only have CD tracks, not DVD tracks
+        self.assertEqual(len(album_info.tracks), 2)  # Only CD tracks
+        self.assertEqual(album_info.mediums, 1)      # Only CD medium
+        
+        # Check that all remaining tracks are from medium 1 (CD)
+        for track in album_info.tracks:
+            self.assertEqual(track.medium, 1)
+
+    def test_cd_plus_dvd_audio_kept(self):
+        """Test that DVD-Audio tracks are kept."""
+        # Create audio tracks for CD
+        cd_tracks = [
+            self._make_track('CD Audio Track 1', 'cd-audio1-id', 240000),
+            self._make_track('CD Audio Track 2', 'cd-audio2-id', 240000),
+        ]
+        
+        # Create audio tracks for DVD-Audio
+        dvd_audio_tracks = [
+            self._make_track('DVD Audio Track 1', 'dvd-audio1-id', 300000),
+            self._make_track('DVD Audio Track 2', 'dvd-audio2-id', 300000),
+            self._make_track('DVD Audio Track 3', 'dvd-audio3-id', 300000),
+        ]
+        
+        release = self._make_release_with_video(
+            cd_tracks, dvd_audio_tracks, 'CD', 'DVD-Audio'
+        )
+        album_info = mb.album_info(release)
+        
+        # Should have all tracks from both mediums
+        self.assertEqual(len(album_info.tracks), 5)  # 2 CD + 3 DVD-Audio
+        self.assertEqual(album_info.mediums, 2)      # Both mediums
+        
+        # Check track distribution
+        medium_1_tracks = [t for t in album_info.tracks if t.medium == 1]
+        medium_2_tracks = [t for t in album_info.tracks if t.medium == 2]
+        self.assertEqual(len(medium_1_tracks), 2)  # CD tracks
+        self.assertEqual(len(medium_2_tracks), 3)  # DVD-Audio tracks
+
+    def test_multiple_video_formats_filtered(self):
+        """Test that multiple video formats are all filtered."""
+        # Create audio tracks for CD
+        cd_tracks = [
+            self._make_track('Audio Track 1', 'audio1-id', 240000),
+        ]
+        
+        # Create tracks for various video formats
+        dvd_tracks = [self._make_track('DVD Video', 'dvd-id', 3600000)]
+        bluray_tracks = [self._make_track('Blu-ray Video', 'bluray-id', 7200000)]
+        
+        release = {
+            'title': 'ALBUM TITLE',
+            'id': 'ALBUM ID',
+            'asin': 'ALBUM ASIN',
+            'disambiguation': 'R_DISAMBIGUATION',
+            'release-group': {
+                'type': 'Album',
+                'first-release-date': '2009',
+                'id': 'RELEASE GROUP ID',
+                'disambiguation': 'RG_DISAMBIGUATION',
+            },
+            'artist-credit': [
+                {
+                    'artist': {
+                        'name': 'ARTIST NAME',
+                        'id': 'ARTIST ID',
+                        'sort-name': 'ARTIST SORT NAME',
+                    },
+                    'name': 'ARTIST CREDIT',
+                }
+            ],
+            'date': '3001',
+            'medium-list': [
+                {
+                    'position': '1',
+                    'track-list': [{'recording': cd_tracks[0], 'position': '1', 'number': '1'}],
+                    'format': 'CD',
+                    'title': 'CD',
+                },
+                {
+                    'position': '2',
+                    'track-list': [{'recording': dvd_tracks[0], 'position': '1', 'number': '1'}],
+                    'format': 'DVD',
+                    'title': 'DVD',
+                },
+                {
+                    'position': '3',
+                    'track-list': [{'recording': bluray_tracks[0], 'position': '1', 'number': '1'}],
+                    'format': 'Blu-ray',
+                    'title': 'Blu-ray',
+                }
+            ],
+            'label-info-list': [{
+                'catalog-number': 'CATALOG NUMBER',
+                'label': {'name': 'LABEL NAME'},
+            }],
+            'text-representation': {
+                'script': 'SCRIPT',
+                'language': 'LANGUAGE',
+            },
+            'country': 'COUNTRY',
+            'status': 'STATUS',
+        }
+        
+        album_info = mb.album_info(release)
+        
+        # Should only have CD track, not DVD or Blu-ray tracks
+        self.assertEqual(len(album_info.tracks), 1)  # Only CD track
+        self.assertEqual(album_info.mediums, 1)      # Only CD medium
+
+    def test_case_insensitive_format_matching(self):
+        """Test that format matching is case insensitive."""
+        cd_tracks = [self._make_track('Audio Track 1', 'audio1-id', 240000)]
+        dvd_tracks = [self._make_track('Video Track 1', 'video1-id', 3600000)]
+        
+        release = self._make_release_with_video(
+            cd_tracks, dvd_tracks, 'cd', 'DVD-VIDEO'  # Mixed case
+        )
+        album_info = mb.album_info(release)
+        
+        # Should filter out the DVD-VIDEO despite mixed case
+        self.assertEqual(len(album_info.tracks), 1)  # Only CD track
+        self.assertEqual(album_info.mediums, 1)      # Only CD medium
+
+    def test_audio_only_release_unchanged(self):
+        """Test that audio-only releases are unchanged."""
+        tracks = [
+            self._make_track('Track 1', 'track1-id', 240000),
+            self._make_track('Track 2', 'track2-id', 240000),
+            self._make_track('Track 3', 'track3-id', 240000),
+        ]
+        
+        release = self._make_release_with_video(tracks, None, 'Vinyl', None)
+        album_info = mb.album_info(release)
+        
+        # Should keep all tracks
+        self.assertEqual(len(album_info.tracks), 3)
+        self.assertEqual(album_info.mediums, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

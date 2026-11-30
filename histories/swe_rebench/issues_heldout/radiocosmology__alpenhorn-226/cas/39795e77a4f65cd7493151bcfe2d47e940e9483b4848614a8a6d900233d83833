@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Script to reproduce the issue with daemon not deleting corrupt/suspect files."""
+
+import sys
+import os
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+import peewee as pw
+from alpenhorn.db import database_proxy, StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy
+from alpenhorn.daemon.update import UpdateableNode
+from unittest.mock import MagicMock
+
+
+def setup_test_db():
+    """Set up a test database."""
+    # Use in-memory SQLite for testing
+    db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(db)
+    db.connect()
+    
+    # Import and create tables
+    from alpenhorn.db import storage, archive, acquisition
+    
+    # Create tables
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+    
+    return db
+
+
+def test_current_behavior():
+    """Test the current behavior of the daemon update_delete function."""
+    print("=== Testing Current Behavior ===")
+    
+    # Setup database
+    db = setup_test_db()
+    
+    # Create test data
+    group = StorageGroup.create(name="TestGroup")
+    node = StorageNode.create(
+        name="TestNode", 
+        group=group, 
+        storage_type="F",
+        avail_gb=100,
+        min_avail_gb=10
+    )
+    
+    acq = ArchiveAcq.create(name="TestAcq")
+    file1 = ArchiveFile.create(name="file1.dat", acq=acq, size_b=1024)
+    file2 = ArchiveFile.create(name="file2.dat", acq=acq, size_b=1024)  
+    file3 = ArchiveFile.create(name="file3.dat", acq=acq, size_b=1024)
+    
+    # Create file copies with different states
+    # Good file marked for deletion
+    copy1 = ArchiveFileCopy.create(
+        file=file1, 
+        node=node, 
+        has_file="Y",  # Good file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Corrupt file marked for deletion (should be deleted but currently isn't)
+    copy2 = ArchiveFileCopy.create(
+        file=file2, 
+        node=node, 
+        has_file="X",  # Corrupt file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Suspect file marked for deletion (should be deleted but currently isn't)
+    copy3 = ArchiveFileCopy.create(
+        file=file3, 
+        node=node, 
+        has_file="M",  # Suspect file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    print(f"Created {len(ArchiveFileCopy.select())} file copies:")
+    for copy in ArchiveFileCopy.select():
+        print(f"  {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+    
+    # Mock the updateable node
+    mock_queue = MagicMock()
+    mock_queue.fifo_size.return_value = 0  # Idle queue
+    
+    update_node = UpdateableNode(node.name, mock_queue)
+    update_node.db = node
+    update_node.io = MagicMock()
+    update_node._io_happened = False
+    
+    # Test current delete behavior
+    print("\nTesting update_delete()...")
+    update_node.update_delete()
+    
+    # Check what got deleted
+    remaining_copies = list(ArchiveFileCopy.select())
+    print(f"\nRemaining copies after update_delete(): {len(remaining_copies)}")
+    for copy in remaining_copies:
+        print(f"  {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+        
+    # Should only delete copy1 (has_file="Y"), but not copy2 (has_file="X") or copy3 (has_file="M")
+    expected_remaining = 2  # copy2 and copy3 should remain
+    if len(remaining_copies) == expected_remaining:
+        print("✓ Current behavior confirmed: only good files (has_file='Y') are deleted")
+        return True
+    else:
+        print(f"✗ Unexpected behavior: expected {expected_remaining} remaining, got {len(remaining_copies)}")
+        return False
+
+
+def test_desired_behavior():
+    """Test what the desired behavior should be after our fix."""
+    print("\n=== Testing Desired Behavior (After Fix) ===")
+    
+    # Setup database
+    db = setup_test_db()
+    
+    # Create test data
+    group = StorageGroup.create(name="TestGroup2")
+    node = StorageNode.create(
+        name="TestNode2", 
+        group=group, 
+        storage_type="F",
+        avail_gb=100,
+        min_avail_gb=10
+    )
+    
+    acq = ArchiveAcq.create(name="TestAcq2")
+    file1 = ArchiveFile.create(name="file1.dat", acq=acq, size_b=1024)
+    file2 = ArchiveFile.create(name="file2.dat", acq=acq, size_b=1024)  
+    file3 = ArchiveFile.create(name="file3.dat", acq=acq, size_b=1024)
+    
+    # Create file copies with different states
+    # Good file marked for deletion
+    copy1 = ArchiveFileCopy.create(
+        file=file1, 
+        node=node, 
+        has_file="Y",  # Good file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Corrupt file marked for deletion (should be deleted after fix)
+    copy2 = ArchiveFileCopy.create(
+        file=file2, 
+        node=node, 
+        has_file="X",  # Corrupt file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    # Suspect file marked for deletion (should be deleted after fix)
+    copy3 = ArchiveFileCopy.create(
+        file=file3, 
+        node=node, 
+        has_file="M",  # Suspect file
+        wants_file="N"  # Marked for deletion
+    )
+    
+    print(f"Created {len(ArchiveFileCopy.select())} file copies:")
+    for copy in ArchiveFileCopy.select():
+        print(f"  {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+    
+    # This will be tested after implementing the fix
+    print("This test will be run after implementing the fix.")
+    return True
+
+
+if __name__ == "__main__":
+    success1 = test_current_behavior()
+    success2 = test_desired_behavior()
+    
+    if success1:
+        print("\n✓ Issue reproduction successful!")
+        sys.exit(0)
+    else:
+        print("\n✗ Failed to reproduce the issue")
+        sys.exit(1)

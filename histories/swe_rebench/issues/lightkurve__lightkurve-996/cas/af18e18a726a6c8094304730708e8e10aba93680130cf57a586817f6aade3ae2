@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for the stitching issue
+"""
+
+import numpy as np
+from astropy.table import Table, QTable
+from astropy.units import Quantity
+import astropy.units as u
+
+# Import lightkurve modules
+from lightkurve.lightcurve import LightCurve, QColumn
+from lightkurve.collections import LightCurveCollection
+
+def create_incompatible_light_curves_for_testing():
+    """Create light curves that would cause the original error"""
+    
+    print("=== Creating test light curves ===")
+    
+    # Create QTable-based light curve (would have actual Quantity columns)
+    lc1_data = QTable()
+    lc1_data['time'] = np.arange(0, 3)
+    lc1_data['flux'] = Quantity([1.0, 1.1, 0.9], unit=u.dimensionless_unscaled)
+    lc1_data['flux_err'] = Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    
+    lc1 = LightCurve(time=lc1_data['time'], flux=lc1_data['flux'], flux_err=lc1_data['flux_err'])
+    
+    # Create regular Table-based light curve
+    lc2_data = Table()
+    lc2_data['time'] = np.arange(3, 6)
+    lc2_data['flux'] = Quantity([0.95, 1.05, 1.0], unit=u.dimensionless_unscaled)
+    lc2_data['flux_err'] = Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    
+    lc2 = LightCurve(time=lc2_data['time'], flux=lc2_data['flux'], flux_err=lc2_data['flux_err'])
+    
+    print("LC1 flux type:", type(lc1['flux']))
+    print("LC2 flux type:", type(lc2['flux']))
+    
+    return lc1, lc2
+
+def test_original_error():
+    """Test that we can reproduce the original error with direct vstack"""
+    print("\n=== Testing original error condition ===")
+    
+    lc1, lc2 = create_incompatible_light_curves_for_testing()
+    
+    # Try direct vstack to confirm incompatibility
+    from astropy.table import vstack
+    try:
+        result = vstack([lc1, lc2], join_type='inner')
+        print("Direct vstack succeeded (unexpected)")
+        return False
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print("Confirmed: Original error reproduced")
+            print(f"Error: {e}")
+            return True
+        else:
+            print(f"Different error: {e}")
+            return False
+
+def test_fix():
+    """Test that our fix resolves the issue"""
+    print("\n=== Testing the fix ===")
+    
+    lc1, lc2 = create_incompatible_light_curves_for_testing()
+    
+    # Test with LightCurveCollection.stitch()
+    try:
+        lcc = LightCurveCollection([lc1, lc2])
+        stitched = lcc.stitch()
+        print("SUCCESS: stitch() worked with the fix!")
+        print(f"Stitched light curve has {len(stitched.time)} data points")
+        print("Stitched flux type:", type(stitched['flux']))
+        return True
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_normal_operation():
+    """Test that normal operation still works"""
+    print("\n=== Testing normal operation ===")
+    
+    # Create compatible light curves (both from same source)
+    lc1 = LightCurve(
+        time=np.arange(0, 3),
+        flux=Quantity([1.0, 1.1, 0.9], unit=u.dimensionless_unscaled),
+        flux_err=Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    lc2 = LightCurve(
+        time=np.arange(3, 6),
+        flux=Quantity([0.95, 1.05, 1.0], unit=u.dimensionless_unscaled),
+        flux_err=Quantity([0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    try:
+        lcc = LightCurveCollection([lc1, lc2])
+        stitched = lcc.stitch()
+        print("SUCCESS: Normal operation works")
+        print(f"Stitched light curve has {len(stitched.time)} data points")
+        return True
+    except Exception as e:
+        print(f"FAILED: Normal operation broken: {type(e).__name__}: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Testing the fix for unmergeable object classes error")
+    print("=" * 60)
+    
+    # First verify we can reproduce the original issue
+    error_reproduced = test_original_error()
+    
+    # Test that our fix works
+    fix_works = test_fix()
+    
+    # Test that normal operation still works
+    normal_works = test_normal_operation()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Original error reproduced: {'YES' if error_reproduced else 'NO'}")
+    print(f"Fix works: {'YES' if fix_works else 'NO'}")
+    print(f"Normal operation works: {'YES' if normal_works else 'NO'}")
+    
+    if fix_works and normal_works:
+        print("\n✅ ALL TESTS PASSED - Fix is successful!")
+    else:
+        print("\n❌ SOME TESTS FAILED - Fix needs revision")

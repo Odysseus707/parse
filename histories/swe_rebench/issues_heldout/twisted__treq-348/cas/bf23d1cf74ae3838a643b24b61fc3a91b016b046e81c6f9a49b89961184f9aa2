@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+Final verification that the fix addresses the exact issue described:
+"If the collector function throws an exception, that means there is no way 
+to handle remaining body data. In some cases this may actually be a deliberate 
+indication that the response is no good; for example, I implemented a 
+length-constrained variant of `treq.content()`, and if the body exceeds that 
+it's indication of a buggy or malicious server.
+
+As such, the only reasonable thing to do in this situation is to close the transport."
+"""
+
+from unittest import mock
+from twisted.internet.testing import StringTransport
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from treq.content import collect
+
+
+class LengthConstrainedCollector:
+    """
+    A length-constrained variant of content collector, similar to what was 
+    mentioned in the issue description. If body exceeds max_size, it indicates
+    a buggy or malicious server and should close the transport.
+    """
+    def __init__(self, max_size=100):
+        self.max_size = max_size
+        self.received_size = 0
+        
+    def __call__(self, data):
+        self.received_size += len(data)
+        print(f"Received {len(data)} bytes, total: {self.received_size}/{self.max_size}")
+        
+        if self.received_size > self.max_size:
+            # This is a deliberate indication that the response is no good
+            # (buggy or malicious server sending too much data)
+            raise ValueError(f"Response body too large: {self.received_size} > {self.max_size}")
+
+
+def test_length_constrained_scenario():
+    """Test the exact scenario described in the issue."""
+    print("Testing length-constrained collector scenario...")
+    print("(Simulating buggy/malicious server sending too much data)")
+    
+    # Mock response from a potentially buggy/malicious server
+    response = mock.Mock()
+    response.length = 1000  # Large response that exceeds our constraint
+    
+    protocol = None
+    transport = None
+    
+    def deliverBody(proto):
+        nonlocal protocol, transport
+        protocol = proto
+        transport = StringTransport()
+        proto.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    
+    # Create length-constrained collector (max 150 bytes)
+    collector = LengthConstrainedCollector(max_size=150)
+    d = collect(response, collector)
+    
+    print(f"\nInitial transport state: disconnecting={transport.disconnecting}")
+    
+    # Send data that stays within limit
+    protocol.dataReceived(b'A' * 50)   # 50 bytes total
+    protocol.dataReceived(b'B' * 50)   # 100 bytes total
+    protocol.dataReceived(b'C' * 50)   # 150 bytes total
+    
+    print(f"After 150 bytes: transport disconnecting={transport.disconnecting}")
+    print(f"Deferred called: {d.called}")
+    
+    # Send data that exceeds limit - should trigger exception
+    print("\nSending data that exceeds limit...")
+    protocol.dataReceived(b'D' * 10)   # 160 bytes total - exceeds limit!
+    
+    print(f"After exceeding limit: transport disconnecting={transport.disconnecting}")
+    print(f"Deferred called: {d.called}")
+    
+    if d.called and transport.disconnecting:
+        result = d.result
+        if hasattr(result, 'getErrorMessage'):
+            error_msg = result.getErrorMessage()
+            print(f"✅ SUCCESS: Collector failed as expected: {error_msg}")
+            print("✅ SUCCESS: Transport was closed to prevent resource waste")
+            return True
+        else:
+            print(f"❌ Unexpected result type: {type(result)}")
+            return False
+    else:
+        print("❌ FAILURE: Either deferred not called or transport not closed")
+        return False
+
+
+def test_remaining_data_not_processed():
+    """Verify that after collector exception, remaining data is not processed."""
+    print("\n\nTesting that remaining data is not processed after exception...")
+    
+    response = mock.Mock()
+    response.length = 1000
+    
+    protocol = None
+    transport = None
+    
+    def deliverBody(proto):
+        nonlocal protocol, transport
+        protocol = proto
+        transport = StringTransport()
+        proto.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    
+    # Collector that fails on second call
+    call_count = 0
+    def failing_collector(data):
+        nonlocal call_count
+        call_count += 1
+        print(f"Failing collector called #{call_count}")
+        if call_count == 2:
+            raise RuntimeError("Deliberate collector failure")
+    
+    d = collect(response, failing_collector)
+    
+    # Send first chunk - should work
+    protocol.dataReceived(b'first')
+    print("First chunk processed")
+    
+    # Send second chunk - should fail
+    protocol.dataReceived(b'second')
+    print("Second chunk processed (should have failed)")
+    
+    # Key test: Send third chunk - should be ignored completely
+    print("Attempting to send third chunk (should be ignored)...")
+    try:
+        protocol.dataReceived(b'third')
+        print("Third chunk sent - checking if it was processed...")
+        # If call_count is still 2, third chunk was ignored
+        if call_count == 2:
+            print("✅ SUCCESS: Third chunk was properly ignored")
+        else:
+            print(f"❌ FAILURE: Third chunk was processed (call_count={call_count})")
+    except Exception as e:
+        print(f"Exception in third chunk: {e}")
+    
+    return transport.disconnecting and d.called
+
+
+if __name__ == "__main__":
+    print("=" * 80)
+    print("FINAL VERIFICATION OF TREQ COLLECT FIX")
+    print("=" * 80)
+    print("Issue: treq.collect() should close the HTTP transport when the")
+    print("       collector function throws an exception")
+    print("=" * 80)
+    
+    # Test 1: Length-constrained scenario (exact use case from issue)
+    scenario1_ok = test_length_constrained_scenario()
+    
+    # Test 2: Remaining data not processed
+    scenario2_ok = test_remaining_data_not_processed()
+    
+    print("\n" + "=" * 80)
+    print("FINAL RESULTS:")
+    print(f"Length-constrained scenario works: {'✅' if scenario1_ok else '❌'}")
+    print(f"Remaining data properly ignored: {'✅' if scenario2_ok else '❌'}")
+    
+    if scenario1_ok and scenario2_ok:
+        print("\n🎉 ALL REQUIREMENTS SATISFIED!")
+        print("✅ Transport is closed when collector throws exception")
+        print("✅ No way to handle remaining body data (properly ignored)")  
+        print("✅ Deliberate indication of bad response closes transport")
+        print("✅ Only reasonable thing to do: close transport (implemented)")
+    else:
+        print("\n💥 REQUIREMENTS NOT MET!")
+        
+    print("=" * 80)

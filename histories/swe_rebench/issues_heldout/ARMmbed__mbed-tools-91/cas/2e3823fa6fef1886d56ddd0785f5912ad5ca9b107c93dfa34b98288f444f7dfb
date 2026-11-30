@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""
+Test the specific scenario from the issue to verify the fix.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+import unittest.mock
+
+# Add the src directory to the path so we can import mbed_tools
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_original_issue_scenario():
+    """
+    Test that simulates the original issue scenario where err.stderr is None or empty.
+    """
+    print("=== Testing original issue scenario ===")
+    
+    # Mock GitCommandError with empty stderr to simulate the original issue
+    with unittest.mock.patch('git.Repo.clone_from') as mock_clone:
+        mock_clone.side_effect = git.exc.GitCommandError(
+            command=['git', 'clone', 'https://github.com/ARMmbed/mbed-os/'],
+            status=128,
+            stderr='',  # Empty stderr - this was the problem!
+            stdout='Cloning into bare repository...'  # But stdout has info
+        )
+        
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                temp_path = Path(temp_dir)
+                dest_dir = temp_path / "mbed-os"
+                
+                git_utils.clone("https://github.com/ARMmbed/mbed-os/", dest_dir)
+                print("  UNEXPECTED: Clone should have failed")
+        except VersionControlError as e:
+            error_message = str(e)
+            print(f"  Error message: {error_message}")
+            
+            # With our fix, we should now get information from stdout since stderr is empty
+            if "Error from VCS:" in error_message:
+                error_details = error_message.split("Error from VCS:", 1)[1].strip()
+                if error_details:
+                    print(f"  SUCCESS: Got error details from stdout: '{error_details}'")
+                    return True
+                else:
+                    print(f"  FAILURE: Still no error details")
+                    return False
+            else:
+                print(f"  UNEXPECTED: Error message format changed")
+                return False
+        except Exception as e:
+            print(f"  UNEXPECTED ERROR: {type(e).__name__}: {e}")
+            return False
+
+
+def test_both_stderr_and_stdout_empty():
+    """
+    Test the edge case where both stderr and stdout are empty.
+    """
+    print("\n=== Testing edge case: both stderr and stdout empty ===")
+    
+    # Mock GitCommandError with both empty stderr and stdout
+    with unittest.mock.patch('git.Repo.clone_from') as mock_clone:
+        mock_clone.side_effect = git.exc.GitCommandError(
+            command=['git', 'clone', 'https://github.com/ARMmbed/mbed-os/'],
+            status=128,
+            stderr='',  # Empty stderr
+            stdout=''   # Empty stdout too
+        )
+        
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                temp_path = Path(temp_dir)
+                dest_dir = temp_path / "mbed-os"
+                
+                git_utils.clone("https://github.com/ARMmbed/mbed-os/", dest_dir)
+                print("  UNEXPECTED: Clone should have failed")
+                return False
+        except VersionControlError as e:
+            error_message = str(e)
+            print(f"  Error message: {error_message}")
+            
+            # With our fix, we should fall back to str(err) when both stderr and stdout are empty
+            if "Error from VCS:" in error_message:
+                error_details = error_message.split("Error from VCS:", 1)[1].strip()
+                if error_details:
+                    print(f"  SUCCESS: Got error details from str(err): '{error_details}'")
+                    return True
+                else:
+                    print(f"  FAILURE: Still no error details")
+                    return False
+            else:
+                print(f"  UNEXPECTED: Error message format changed")
+                return False
+        except Exception as e:
+            print(f"  UNEXPECTED ERROR: {type(e).__name__}: {e}")
+            return False
+
+
+if __name__ == "__main__":
+    success1 = test_original_issue_scenario()
+    success2 = test_both_stderr_and_stdout_empty()
+    
+    if success1 and success2:
+        print("\n=== ALL TESTS PASSED: Fix verified ===")
+        sys.exit(0)
+    else:
+        print("\n=== SOME TESTS FAILED ===")
+        sys.exit(1)

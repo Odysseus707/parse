@@ -1,0 +1,114 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+Script to reproduce the rate limit issue for search classes.
+
+This script demonstrates that search classes inherit from GitHubCore 
+and when they call ratelimit_remaining, they get the 'core' rate limit
+instead of the 'search' rate limit.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.models import GitHubCore
+from github3.search.code import CodeSearchResult
+from github3.search.issue import IssueSearchResult
+from github3.search.repository import RepositorySearchResult
+from github3.search.user import UserSearchResult
+from github3.structs import SearchIterator
+
+
+def test_current_behavior():
+    """Test the current behavior to demonstrate the issue."""
+    
+    print("=== Testing Current Rate Limit Behavior ===")
+    
+    # Test GitHubCore directly
+    print("\n1. Testing GitHubCore base class:")
+    core_instance = GitHubCore({})
+    print(f"   GitHubCore _ratelimit_resource attribute exists: {hasattr(core_instance, '_ratelimit_resource')}")
+    if hasattr(core_instance, '_ratelimit_resource'):
+        print(f"   GitHubCore _ratelimit_resource value: {getattr(core_instance, '_ratelimit_resource', 'NOT_SET')}")
+    
+    # Test search result classes
+    print("\n2. Testing search result classes:")
+    search_classes = [
+        ('CodeSearchResult', CodeSearchResult),
+        ('IssueSearchResult', IssueSearchResult),
+        ('RepositorySearchResult', RepositorySearchResult),
+        ('UserSearchResult', UserSearchResult),
+    ]
+    
+    for class_name, cls in search_classes:
+        instance = cls({})
+        print(f"   {class_name} _ratelimit_resource exists: {hasattr(instance, '_ratelimit_resource')}")
+        if hasattr(instance, '_ratelimit_resource'):
+            print(f"      {class_name} _ratelimit_resource value: {getattr(instance, '_ratelimit_resource', 'NOT_SET')}")
+        
+        # Check if they have ratelimit_remaining property
+        print(f"      {class_name} has ratelimit_remaining: {hasattr(instance, 'ratelimit_remaining')}")
+    
+    # Test SearchIterator
+    print("\n3. Testing SearchIterator:")
+    # Mock session for SearchIterator
+    from github3.session import GitHubSession
+    mock_session = GitHubSession()
+    search_iterator = SearchIterator(10, 'https://api.github.com/search/code', CodeSearchResult, mock_session)
+    print(f"   SearchIterator _ratelimit_resource exists: {hasattr(search_iterator, '_ratelimit_resource')}")
+    if hasattr(search_iterator, '_ratelimit_resource'):
+        print(f"   SearchIterator _ratelimit_resource value: {getattr(search_iterator, '_ratelimit_resource', 'NOT_SET')}")
+    print(f"   SearchIterator has ratelimit_remaining: {hasattr(search_iterator, 'ratelimit_remaining')}")
+
+    print("\n=== Expected vs Actual Behavior ===")
+    print("Expected: Search classes should use 'search' rate limit resource")
+    print("Actual: Search classes inherit 'core' rate limit resource from GitHubCore")
+    print("This is the bug we need to fix!")
+
+
+def simulate_rate_limit_response():
+    """Simulate what the rate limit response looks like."""
+    
+    print("\n=== Simulating Rate Limit Response Structure ===")
+    # This is what the GitHub API returns for /rate_limit
+    rate_limit_response = {
+        "resources": {
+            "core": {
+                "limit": 5000,
+                "remaining": 4999,
+                "reset": 1372700873
+            },
+            "search": {
+                "limit": 30,
+                "remaining": 18,
+                "reset": 1372700874
+            },
+            "graphql": {
+                "limit": 5000,
+                "remaining": 4993,
+                "reset": 1372700389
+            }
+        },
+        "rate": {
+            "limit": 5000,
+            "remaining": 4999,
+            "reset": 1372700873
+        }
+    }
+    
+    print("Rate limit response structure:")
+    print(f"   Core limit: {rate_limit_response['resources']['core']['remaining']}")
+    print(f"   Search limit: {rate_limit_response['resources']['search']['remaining']}")
+    
+    # Show what the current code does
+    core_resource = rate_limit_response.get('resources', {}).get('core', {})
+    search_resource = rate_limit_response.get('resources', {}).get('search', {})
+    
+    print(f"\nCurrent GitHubCore.ratelimit_remaining extracts: {core_resource.get('remaining', 0)} (core)")
+    print(f"Should extract for search classes: {search_resource.get('remaining', 0)} (search)")
+
+
+if __name__ == '__main__':
+    test_current_behavior()
+    simulate_rate_limit_response()

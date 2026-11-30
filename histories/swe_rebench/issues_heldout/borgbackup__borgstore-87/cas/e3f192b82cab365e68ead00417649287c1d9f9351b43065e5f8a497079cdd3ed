@@ -1,0 +1,57 @@
+edit r0/src/borgstore/backends/sftp.py
+-     def store(self, name, value):
+        if not self.opened:
+            raise BackendMustBeOpen()
+        validate_name(name)
+        tmp_dir = Path(name).parent
+        if not self.precreate_dirs:
+            # note: tmp_dir already exists, if it was pre-created by Store.create_levels.
+            self._mkdir(str(tmp_dir), parents=True, exist_ok=True)
+        # write to a differently named temp file in same directory first,
+        # so the store never sees partially written data.
+        tmp_name = str(tmp_dir / ("".join(random.choices("abcdefghijklmnopqrstuvwxyz", k=8)) + TMP_SUFFIX))
+        with self.client.open(tmp_name, mode="w") as f:
+            f.set_pipelined(True)  # speeds up the following write() significantly!
+            f.write(value)
+        # rename it to the final name:
+        try:
+            self.client.posix_rename(tmp_name, name)
+        except OSError:
+            self.client.unlink(tmp_name)
+            raise
++     def store(self, name, value):
+        if not self.opened:
+            raise BackendMustBeOpen()
+        validate_name(name)
+        tmp_dir = Path(name).parent
+        tmp_name = None
+        # Try fast path first: attempt to store directly
+        # If directory doesn't exist, create it and retry (slow path)
+        try:
+            # write to a differently named temp file in same directory first,
+            # so the store never sees partially written data.
+            tmp_name = str(tmp_dir / ("".join(random.choices("abcdefghijklmnopqrstuvwxyz", k=8)) + TMP_SUFFIX))
+            with self.client.open(tmp_name, mode="w") as f:
+                f.set_pipelined(True)  # speeds up the following write() significantly!
+                f.write(value)
+            # rename it to the final name:
+            self.client.posix_rename(tmp_name, name)
+            tmp_name = None  # Reset to indicate success
+        except FileNotFoundError:
+            # Directory doesn't exist, create it and retry
+            self._mkdir(str(tmp_dir), parents=True, exist_ok=True)
+            # Retry the operation
+            tmp_name = str(tmp_dir / ("".join(random.choices("abcdefghijklmnopqrstuvwxyz", k=8)) + TMP_SUFFIX))
+            with self.client.open(tmp_name, mode="w") as f:
+                f.set_pipelined(True)  # speeds up the following write() significantly!
+                f.write(value)
+            self.client.posix_rename(tmp_name, name)
+            tmp_name = None  # Reset to indicate success
+        except OSError:
+            # Some other error occurred, clean up temp file if it exists
+            if tmp_name is not None:
+                try:
+                    self.client.unlink(tmp_name)
+                except OSError:
+                    pass  # Ignore cleanup errors
+            raise

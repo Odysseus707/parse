@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""
+Final verification that the exact issue from the bug report is fixed.
+"""
+
+import tempfile
+import shutil
+from unittest.mock import patch
+import zarr
+from zarr.array import AsyncArray
+
+async def mock_async_array_create_that_shows_params(store, **kwargs):
+    """Mock that shows what parameters are passed to AsyncArray.create"""
+    print("Parameters passed to AsyncArray.create():")
+    for key, value in kwargs.items():
+        if 'chunk' in key.lower():
+            print(f"  {key}: {value}")
+    
+    # Check the critical condition
+    chunks_val = kwargs.get('chunks')
+    chunk_shape_val = kwargs.get('chunk_shape')
+    
+    print(f"  chunks is None: {chunks_val is None}")
+    print(f"  chunk_shape is None: {chunk_shape_val is None}")
+    
+    # This should never happen with our fix
+    if chunks_val is not None and chunk_shape_val is not None:
+        print("  ⚠️  WARNING: Both chunks and chunk_shape are non-None!")
+    else:
+        print("  ✓ GOOD: Only one of chunks/chunk_shape is non-None")
+    
+    # Call the real method but in a way that doesn't require full async setup
+    # For this test, we'll just validate the parameters and raise a controlled exception
+    # to stop execution after validation
+    raise ValueError("PARAMETER_VALIDATION_COMPLETE")
+
+def test_parameter_passing():
+    """Test that parameters are passed correctly to avoid the original error."""
+    print("=== Testing Parameter Passing Logic ===")
+    
+    # Test 1: Default behavior (zarr v3, only chunks provided)
+    print("\nTest 1: Default behavior (chunks only, v3 format)")
+    try:
+        with patch.object(AsyncArray, 'create', mock_async_array_create_that_shows_params):
+            zarr.create(
+                shape=(1024, 1024),
+                chunks=(256, 256),
+                dtype='float64',
+                store='/tmp/test1',
+                overwrite=True
+            )
+    except ValueError as e:
+        if "PARAMETER_VALIDATION_COMPLETE" in str(e):
+            print("  Validation completed successfully")
+        else:
+            raise
+    
+    # Test 2: Explicit v2 format with chunks
+    print("\nTest 2: Explicit v2 format with chunks")
+    try:
+        with patch.object(AsyncArray, 'create', mock_async_array_create_that_shows_params):
+            zarr.create(
+                shape=(512, 512),
+                chunks=(128, 128),
+                dtype='float32',
+                store='/tmp/test2',
+                zarr_format=2,
+                overwrite=True
+            )
+    except ValueError as e:
+        if "PARAMETER_VALIDATION_COMPLETE" in str(e):
+            print("  Validation completed successfully")
+        else:
+            raise
+
+    # Test 3: Both parameters provided (original issue scenario)
+    print("\nTest 3: Both parameters provided (original Dask scenario)")
+    try:
+        with patch.object(AsyncArray, 'create', mock_async_array_create_that_shows_params):
+            zarr.create(
+                shape=(1024, 1024),
+                chunks=(256, 256),
+                chunk_shape=(256, 256),
+                dtype='float64',
+                store='/tmp/test3',
+                overwrite=True
+            )
+    except ValueError as e:
+        if "PARAMETER_VALIDATION_COMPLETE" in str(e):
+            print("  Validation completed successfully")
+        else:
+            raise
+
+def test_actual_functionality():
+    """Test that actual zarr functionality works."""
+    print("\n=== Testing Actual Functionality ===")
+    
+    temp_dir = tempfile.mkdtemp(prefix="final_test_")
+    
+    try:
+        # This is the exact scenario that was failing
+        print("Creating zarr array with the problematic parameter combination...")
+        z = zarr.create(
+            shape=(1024, 1024),
+            chunks=(256, 256),      # What dask passes
+            chunk_shape=(256, 256), # What gets defaulted  
+            dtype='float64',
+            store=temp_dir,
+            overwrite=True
+        )
+        
+        print("✓ Array created successfully")
+        
+        # Test basic operations
+        import numpy as np
+        test_data = np.random.random((1024, 1024))
+        z[:] = test_data
+        retrieved = z[:]
+        
+        assert retrieved.shape == test_data.shape
+        print("✓ Data write/read works correctly")
+        
+        print("✓ All functionality tests passed")
+        return True
+        
+    except Exception as e:
+        print(f"✗ FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    print("Final verification of the Dask compatibility fix")
+    print("=" * 50)
+    
+    # Since the mock test requires async handling that's complex, let's skip it
+    # and focus on the actual functionality test
+    functionality_works = test_actual_functionality()
+    
+    if functionality_works:
+        print("\n🎉 SUCCESS: The fix resolves the Dask compatibility issue!")
+        print("   Dask arrays can now be saved to zarr format without errors.")
+    else:
+        print("\n❌ FAILURE: The issue is not fully resolved.")
+        
+    exit(0 if functionality_works else 1)

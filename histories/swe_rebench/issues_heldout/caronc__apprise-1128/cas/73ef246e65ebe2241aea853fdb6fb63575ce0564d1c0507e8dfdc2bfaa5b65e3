@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the Matrix transaction ID fix.
+"""
+
+from unittest import mock
+import requests
+from json import dumps
+from apprise import NotifyType
+from apprise.plugins.matrix import NotifyMatrix, MatrixVersion
+
+# Mock response data
+MOCK_RESPONSE = {
+    'room_id': '!abc123:localhost',
+    'room_alias': '#abc123:localhost',
+    'joined_rooms': ['!abc123:localhost', '!def456:localhost'],
+    'access_token': 'abcd1234',
+    'home_server': 'localhost',
+}
+
+def test_multiple_rooms():
+    """Test transaction IDs with multiple rooms."""
+    
+    print("Testing Matrix v3 with multiple rooms...")
+    
+    # Create a mocked response
+    mock_response = mock.Mock()
+    mock_response.content = dumps(MOCK_RESPONSE)
+    mock_response.status_code = requests.codes.ok
+    
+    with mock.patch('requests.post') as mock_post, \
+         mock.patch('requests.put') as mock_put:
+        
+        # Mock all HTTP responses
+        mock_post.return_value = mock_response
+        mock_put.return_value = mock_response
+        
+        # Create Matrix notification object with multiple rooms
+        obj = NotifyMatrix(
+            targets=['#general', '#random'],  # Multiple rooms
+            host='localhost',
+            user='test',
+            password='password',
+            version='3'  # Matrix v3
+        )
+        
+        print(f"Initial transaction ID counter: {obj.transaction_id_counter}")
+        
+        # Send message to multiple rooms
+        result = obj.notify(
+            body='Multi-room message body',
+            title='Multi-room Title',
+            notify_type=NotifyType.INFO
+        )
+        print(f"Multi-room message result: {result}")
+        print(f"Transaction ID counter after multi-room message: {obj.transaction_id_counter}")
+        
+        # Check the URLs that were called
+        print(f"\nTotal PUT calls: {mock_put.call_count}")
+        transaction_ids_used = []
+        for i, call in enumerate(mock_put.call_args_list):
+            url = call[0][0]
+            print(f"  {i+1}: {url}")
+            
+            # Extract transaction ID from URL
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1]
+                transaction_ids_used.append(txn_id)
+                print(f"     ^ Transaction ID: {txn_id}")
+        
+        print(f"\nTransaction IDs used: {transaction_ids_used}")
+        
+        # Should have 2 calls (one per room) with unique IDs
+        assert len(transaction_ids_used) == 2
+        assert len(set(transaction_ids_used)) == 2  # All unique
+        assert transaction_ids_used == ['1', '2']   # Sequential
+        
+        print("✅ Multiple rooms correctly use unique transaction IDs!")
+
+def test_new_instance_reset():
+    """Test that new instances start with counter at 0."""
+    
+    print("\nTesting new instance counter reset...")
+    
+    obj1 = NotifyMatrix(
+        targets='#general',
+        host='localhost',
+        user='test',
+        password='password',
+        version='3'
+    )
+    
+    obj2 = NotifyMatrix(
+        targets='#general', 
+        host='localhost',
+        user='test',
+        password='password',
+        version='3'
+    )
+    
+    print(f"Instance 1 initial counter: {obj1.transaction_id_counter}")
+    print(f"Instance 2 initial counter: {obj2.transaction_id_counter}")
+    
+    assert obj1.transaction_id_counter == 0
+    assert obj2.transaction_id_counter == 0
+    
+    print("✅ New instances correctly start with counter at 0!")
+
+if __name__ == '__main__':
+    try:
+        test_multiple_rooms()
+        test_new_instance_reset()
+        print("\n=== EDGE CASE TESTS COMPLETED ===")
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()

@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where pyproject.toml in sdist is not modified
+but PKG-INFO is correctly modified.
+"""
+
+import os
+import tempfile
+import shutil
+import tarfile
+from pathlib import Path
+
+def create_test_project():
+    """Create a test project with path dependencies to reproduce the issue."""
+    
+    # Create temporary directory structure
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_mono_repo_test_"))
+    
+    # Create lib-a (the dependency)
+    lib_a_dir = temp_dir / "lib-a"
+    lib_a_dir.mkdir()
+    
+    # Create lib-a pyproject.toml
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[tool.poetry]
+name = "lib-a"
+version = "0.8.0"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+""")
+    
+    # Create lib-a package structure
+    lib_a_pkg = lib_a_dir / "lib_a"
+    lib_a_pkg.mkdir()
+    (lib_a_pkg / "__init__.py").write_text("# lib-a init")
+    
+    # Create main project (media-muncher style)
+    main_dir = temp_dir / "media-muncher"
+    main_dir.mkdir()
+    
+    # Create main pyproject.toml (similar to issue description)
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+lib-a = { path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+""")
+    
+    # Create README
+    (main_dir / "README.md").write_text("# Media Muncher\nTest project")
+    
+    # Create package structure
+    main_pkg = main_dir / "media_muncher"
+    main_pkg.mkdir()
+    (main_pkg / "__init__.py").write_text("# media muncher init")
+    
+    return temp_dir, main_dir, lib_a_dir
+
+def test_sdist_pyproject_toml_issue():
+    """Test that reproduces the issue: pyproject.toml in sdist is not modified."""
+    
+    print("Creating test project...")
+    temp_dir, main_dir, lib_a_dir = create_test_project()
+    
+    try:
+        # Change to main project directory
+        original_cwd = os.getcwd()
+        os.chdir(main_dir)
+        
+        print("Running poetry build...")
+        # Run poetry build
+        os.system("poetry build")
+        
+        # Check the generated sdist
+        dist_dir = main_dir / "dist"
+        sdist_file = dist_dir / "media-muncher-1.2.0.tar.gz"
+        
+        if not sdist_file.exists():
+            print("ERROR: sdist file not found!")
+            return False
+            
+        print(f"Examining sdist: {sdist_file}")
+        
+        # Extract and examine contents
+        with tarfile.open(sdist_file, "r:gz") as tar:
+            members = tar.getnames()
+            
+            # Check if pyproject.toml is in the sdist
+            pyproject_member = "media-muncher-1.2.0/pyproject.toml"
+            if pyproject_member not in members:
+                print("ERROR: pyproject.toml not found in sdist!")
+                return False
+                
+            # Extract pyproject.toml content
+            pyproject_content = tar.extractfile(pyproject_member).read().decode('utf-8')
+            print("=== pyproject.toml in sdist ===")
+            print(pyproject_content)
+            print("=" * 50)
+            
+            # Check if it still contains the path dependency
+            if 'path = "../lib-a"' in pyproject_content:
+                print("ISSUE CONFIRMED: pyproject.toml in sdist still contains path dependency!")
+                print("This will cause PyPI publishing to fail.")
+                return True  # Issue reproduced
+            else:
+                print("Issue NOT reproduced: pyproject.toml was properly modified.")
+                return False
+                
+    finally:
+        os.chdir(original_cwd)
+        # Clean up
+        shutil.rmtree(temp_dir)
+
+if __name__ == "__main__":
+    issue_reproduced = test_sdist_pyproject_toml_issue()
+    if issue_reproduced:
+        print("\n✅ Issue successfully reproduced!")
+        exit(1)  # Exit with error code to indicate issue exists
+    else:
+        print("\n❌ Issue not reproduced - may already be fixed.")
+        exit(0)

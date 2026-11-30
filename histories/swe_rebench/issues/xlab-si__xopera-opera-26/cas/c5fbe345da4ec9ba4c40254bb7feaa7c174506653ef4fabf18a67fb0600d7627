@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue where files linked to the main TOSCA yaml 
+are not accessible to the orchestrator when they are in the same folder.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+from opera.parser import tosca
+from opera.error import ParseError
+
+
+def create_test_csar():
+    """Create a test CSAR structure that reproduces the issue."""
+    
+    # Create a temporary directory for our test CSAR
+    test_dir = tempfile.mkdtemp(prefix="opera_test_")
+    print(f"Created test directory: {test_dir}")
+    
+    # Create the main service template
+    service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/create.sh
+          delete: scripts/delete.sh
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+    
+    # Create a script file in the same directory (this should be found)
+    script_content = """#!/bin/bash
+echo "Hello from test script"
+"""
+    
+    # Write files
+    service_file = Path(test_dir) / "service.yaml"
+    script_file = Path(test_dir) / "scripts" / "create.sh"
+    
+    # Create the service file
+    with open(service_file, 'w') as f:
+        f.write(service_content)
+    
+    # Create the scripts directory and script
+    script_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(script_file, 'w') as f:
+        f.write(script_content)
+    script_file.chmod(0o755)  # Make executable
+    
+    # Also create the delete script
+    delete_script = Path(test_dir) / "scripts" / "delete.sh"
+    with open(delete_script, 'w') as f:
+        f.write(script_content)
+    delete_script.chmod(0o755)
+    
+    return test_dir, service_file.name
+
+
+def test_path_resolution():
+    """Test the path resolution issue."""
+    
+    test_dir, service_filename = create_test_csar()
+    
+    try:
+        print(f"\nTesting in directory: {test_dir}")
+        print(f"Service file: {service_filename}")
+        
+        # Change to the test directory to simulate running opera from the CSAR directory
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        print(f"Current working directory: {os.getcwd()}")
+        print(f"Service file path: {service_filename}")
+        print(f"Script file exists: {(Path(test_dir) / 'scripts' / 'create.sh').exists()}")
+        
+        # This should work but currently fails
+        try:
+            print("\nTrying to load the service template...")
+            ast = tosca.load(Path.cwd(), PurePath(service_filename))
+            print("SUCCESS: Service template loaded successfully!")
+            
+            # Try to get template
+            template = ast.get_template({})
+            print("SUCCESS: Template retrieved successfully!")
+            
+        except ParseError as e:
+            print(f"ERROR: {e}")
+            print("This demonstrates the reported issue!")
+            return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {e}")
+            return False
+            
+    finally:
+        # Clean up
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir)
+        print(f"\nCleaned up test directory: {test_dir}")
+    
+    return True
+
+
+if __name__ == "__main__":
+    print("Reproducing the TOSCA file path resolution issue...")
+    success = test_path_resolution()
+    if success:
+        print("\nTest completed successfully!")
+    else:
+        print("\nTest demonstrated the issue!")

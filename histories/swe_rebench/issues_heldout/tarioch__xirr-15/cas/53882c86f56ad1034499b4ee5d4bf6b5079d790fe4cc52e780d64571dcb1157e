@@ -1,0 +1,69 @@
+edit r7/src/xirr/math.py
+-     result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        result = scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), -0.999999999999999, 1e20)
++     result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        # Check if brentq can work with the standard bounds
+        func = lambda r: xnpv(valuesPerDate, r)
+        a, b = -0.999999999999999, 1e20
+        try:
+            fa, fb = func(a), func(b)
+            if fa * fb < 0:  # Different signs - brentq will work
+                result = scipy.optimize.brentq(func, a, b)
+            else:
+                # Same signs - no root in this interval, try to find approximate solution
+                # Try to expand search range to find sign change
+                expanded_a, expanded_b = a, b
+                # Try expanding to the left first
+                while fa > 0 and expanded_a > -1.0:
+                    expanded_a *= 10  # Move further negative (but stay > -1)
+                    if expanded_a <= -1.0:
+                        expanded_a = -0.999999999999999999  # Stay just above -1
+                    try:
+                        fa_new = func(expanded_a)
+                        if fa_new < 0:  # Found sign change
+                            result = scipy.optimize.brentq(func, expanded_a, a)
+                            break
+                        fa = fa_new
+                    except:
+                        break
+                
+                # If still no result, try expanding to the right
+                if result is None:
+                    while fb > 0 and expanded_b < 1e50:
+                        expanded_b *= 10
+                        try:
+                            fb_new = func(expanded_b)
+                            if fb_new < 0:  # Found sign change
+                                result = scipy.optimize.brentq(func, b, expanded_b)
+                                break
+                            fb = fb_new
+                        except:
+                            break
+                
+                # If still no sign change found, return None or find best approximation
+                if result is None:
+                    # As last resort, try to minimize |NPV| 
+                    try:
+                        from scipy.optimize import minimize_scalar
+                        def abs_npv(rate):
+                            try:
+                                return abs(func(rate))
+                            except:
+                                return 1e10
+                        
+                        opt_result = minimize_scalar(abs_npv, bounds=(-0.99, 1000), method='bounded')
+                        if opt_result.success and opt_result.fun < 1e-6:  # Very close to zero
+                            result = opt_result.x
+                        # If not close enough to zero, we might not have a meaningful XIRR
+                    except:
+                        pass
+                        
+        except Exception:
+            # If we can't even evaluate the function at bounds, return None
+            pass

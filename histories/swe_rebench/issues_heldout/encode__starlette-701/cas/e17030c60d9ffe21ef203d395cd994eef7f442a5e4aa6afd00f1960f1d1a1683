@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+from starlette.datastructures import URLPath
+
+def ok(request):
+    return PlainTextResponse("ok")
+
+# Recreate the failing test scenario
+users = Router([Route("/{username}", ok, name="user")])
+mounted = Router([Mount("/{subpath}/users", users, name="users")])
+
+print("=== Manual simulation of url_path_for ===")
+
+# Step 1: Get the mount
+mount = mounted.routes[0]
+print(f"Mount path_format: {mount.path_format}")
+
+# Step 2: Simulate original buggy behavior vs fixed behavior
+path_params = {"subpath": "test", "username": "tom"}
+print(f"Original path_params: {path_params}")
+
+# Original buggy approach (what was happening):
+print("\n--- Original buggy approach ---")
+original_path_params = dict(path_params)
+original_path_params["path"] = ""  # This was the bug
+from starlette.routing import replace_params
+path_buggy, remaining_params_buggy = replace_params(
+    mount.path_format, mount.param_convertors, original_path_params
+)
+print(f"path (buggy): {path_buggy}")
+print(f"remaining_params (buggy): {remaining_params_buggy}")
+
+# Fixed approach (separate params for path generation vs child params):
+print("\n--- Fixed approach ---")
+path_params_for_generation = dict(path_params)
+path_params_for_generation["path"] = ""
+path_fixed, remaining_params_fixed = replace_params(
+    mount.path_format, mount.param_convertors, path_params_for_generation
+)
+print(f"path (fixed): {path_fixed}")
+print(f"remaining_params (fixed): {remaining_params_fixed}")
+
+# What gets passed to child in each case:
+print(f"\nChild gets (buggy): {remaining_params_buggy}")
+print(f"Child gets (fixed): {path_params}")  # Original params
+
+# Simulate child call:
+print("\n--- Child route simulation ---")
+try:
+    # What child returns with remaining_params_buggy (username=Tom)
+    child_result1 = users.routes[0].url_path_for("user", **remaining_params_buggy)
+    print(f"Child result with remaining_params: {child_result1}")
+    print(f"String repr: {str(child_result1)}")
+except Exception as e:
+    print(f"Child failed with remaining_params: {e}")
+
+try:
+    # What child returns with original path_params (subpath=test, username=tom)  
+    child_result2 = users.routes[0].url_path_for("user", **path_params)
+    print(f"Child result with original params: {child_result2}")
+    print(f"String repr: {str(child_result2)}")
+except Exception as e:
+    print(f"Child failed with original params: {e}")
+
+# Final concatenation:
+print(f"\n--- Final concatenation ---")
+print(f"Mount path: {path_fixed}")
+print(f"Child path (remaining): {str(child_result1) if 'child_result1' in locals() else 'N/A'}")
+print(f"Child path (original): {str(child_result2) if 'child_result2' in locals() else 'N/A'}")
+
+final1 = path_fixed.rstrip("/") + str(child_result1) if 'child_result1' in locals() else "N/A"
+final2 = path_fixed.rstrip("/") + str(child_result2) if 'child_result2' in locals() else "N/A"
+
+print(f"Final concat (remaining): {final1}")
+print(f"Final concat (original): {final2}")
+
+# Test actual url_path_for:
+print("\n--- Actual url_path_for call ---")
+try:
+    actual_result = mounted.url_path_for("users:user", subpath="test", username="tom")
+    print(f"Actual result: {actual_result}")
+except Exception as e:
+    print(f"Actual call failed: {e}")

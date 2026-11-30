@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Test edge cases and numerical issues in validation intervals.
+"""
+
+import numpy as np
+from scipy.stats import chi2
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def complex_objective(offset=0):
+    """A more complex objective function to test numerical issues."""
+    def f(x):
+        # Make it more challenging with multiple local minima
+        return np.sum((x - offset)**4 + 0.1*(x - offset)**2 + np.sin(x)*0.01)
+    
+    return pypesto.Objective(fun=f)
+
+
+def test_numerical_edge_cases():
+    """Test edge cases that might reveal issues."""
+    
+    print("=== Testing Numerical Edge Cases ===")
+    
+    lb = np.array([-10, -10])
+    ub = np.array([10, 10])
+    
+    # Create training and validation data with different characteristics
+    problem_training_data = pypesto.Problem(
+        complex_objective(0),  # Training data centered at 0
+        lb, ub)
+
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            complex_objective(0),    # Training 
+            complex_objective(5)     # Validation centered far away
+        ]),
+        lb, ub)
+
+    # Fit training data
+    result_training_data = optimize.minimize(problem_training_data, n_starts=10)
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0]
+    fval_opt_train = result_training_data.optimize_result.get_for_key('fval')[0]
+    
+    print(f"x_opt (training): {x_opt_train}")
+    print(f"fval_opt (training): {fval_opt_train}")
+
+    # Fit all data
+    result_all_data = optimize.minimize(problem_all_data, n_starts=10)
+    x_opt_all = result_all_data.optimize_result.get_for_key('x')[0]
+    fval_opt_all = result_all_data.optimize_result.get_for_key('fval')[0]
+    
+    print(f"x_opt (all data): {x_opt_all}")
+    print(f"fval_opt (all data): {fval_opt_all}")
+
+    # Check the validation calculation
+    print("\n--- Validation calculation details ---")
+    
+    nllh_new = fval_opt_all
+    print(f"nllh_new (optimal fit on full data): {nllh_new}")
+    
+    x_train_on_full = problem_all_data.get_reduced_vector(x_opt_train)
+    nllh_old = problem_all_data.objective(x_train_on_full)
+    print(f"nllh_old (training optimum on full data): {nllh_old}")
+    
+    diff = nllh_new - nllh_old
+    print(f"Difference (nllh_new - nllh_old): {diff}")
+    
+    if diff > 0:
+        print("WARNING: nllh_new > nllh_old - this shouldn't happen!")
+        significance = chi2.sf(2*diff, 1)
+        print(f"Significance: {significance}")
+    else:
+        significance = chi2.sf(2*diff, 1)
+        print(f"Significance: {significance} (should be 1.0)")
+    
+    # Test with validation function
+    sig_from_func = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Significance from function: {sig_from_func}")
+
+
+def test_large_deviations_manually():
+    """Manually test what should happen with large deviations."""
+    
+    print("\n=== Manual test of large deviations ===")
+    
+    # Simple quadratic case
+    lb = np.array([-20])
+    ub = np.array([20])
+
+    problem_training_data = pypesto.Problem(
+        pypesto.Objective(fun=lambda x: np.sum(x**2)),  # min at 0
+        lb, ub)
+
+    # Validation data that strongly prefers a different value
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            pypesto.Objective(fun=lambda x: np.sum(x**2)),           # Training: min at 0
+            pypesto.Objective(fun=lambda x: np.sum((x-10)**2))       # Validation: min at 10
+        ]),
+        lb, ub)
+
+    # Optimal fits
+    result_training_data = optimize.minimize(problem_training_data, n_starts=5)
+    result_all_data = optimize.minimize(problem_all_data, n_starts=5)
+    
+    x_opt_train = result_training_data.optimize_result.get_for_key('x')[0][0]
+    x_opt_all = result_all_data.optimize_result.get_for_key('x')[0][0]
+    
+    print(f"Training optimum: {x_opt_train}")
+    print(f"All data optimum: {x_opt_all}")
+    
+    # Test validation significance
+    nllh_new = result_all_data.optimize_result.get_for_key('fval')[0]
+    nllh_old = problem_all_data.objective(np.array([x_opt_train]))
+    
+    print(f"nllh_new: {nllh_new}")
+    print(f"nllh_old: {nllh_old}")
+    print(f"difference: {nllh_new - nllh_old}")
+    
+    significance = profile.validation_profile_significance(
+        problem_all_data,
+        result_training_data,
+        result_all_data
+    )
+    print(f"Significance: {significance}")
+    
+    # Now test with increasingly bad training parameters
+    print("\nTesting with deviated parameters:")
+    test_values = [0, 1, 2, 5, 10, 15, 20]
+    
+    for val in test_values:
+        class FakeResult:
+            class OptimizeResult:
+                def get_for_key(self, key):
+                    if key == 'x':
+                        return [np.array([val])]
+                    elif key == 'fval': 
+                        return [val**2]  # Training objective
+            optimize_result = OptimizeResult()
+        
+        fake_result = FakeResult()
+        nllh_bad = problem_all_data.objective(np.array([val]))
+        diff_bad = nllh_new - nllh_bad
+        manual_sig = chi2.sf(2*diff_bad, 1)
+        
+        try:
+            func_sig = profile.validation_profile_significance(
+                problem_all_data,
+                fake_result,
+                result_all_data
+            )
+            print(f"x={val:2d}: nllh={nllh_bad:4.0f}, diff={diff_bad:5.1f}, manual_sig={manual_sig:.2e}, func_sig={func_sig:.2e}")
+        except Exception as e:
+            print(f"x={val:2d}: Error - {e}")
+
+
+if __name__ == "__main__":
+    test_numerical_edge_cases()
+    test_large_deviations_manually()

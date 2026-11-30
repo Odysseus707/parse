@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Final verification test that replicates the exact scenario from the issue description.
+"""
+
+import tempfile
+import csv
+import zipfile
+import os
+from backend.api.views.download.writer import CsvWriter
+from backend.api.views.download.data import Record
+
+
+def test_exact_issue_scenario():
+    """
+    Test the exact scenario described in the issue:
+    - DocumentClassification project
+    - JSON data with {"text":"...", "hidden":"..."} format
+    - Multiple labeled sentences
+    - Export as CSV should not repeat metadata columns
+    """
+    
+    print("=== Final Verification: Exact Issue Scenario ===")
+    print("Issue: Metadata column repeated when exported as csv")
+    print("Input format: {'text':'...', 'hidden':'...'}")
+    print("Expected: Metadata column appears once per row")
+    print("Previous bug: Metadata column repeated N times per row (N = number of records)")
+    
+    # Create temporary directory
+    tmpdir = tempfile.mkdtemp()
+    
+    # Simulate the exact scenario: 10 labeled sentences with "hidden" metadata
+    records = []
+    for i in range(10):
+        record = Record(
+            id=i+1,
+            data=f"This is sentence {i+1}",
+            label=[f"label_{i % 3}"],  # Cycle through 3 labels
+            user="test_user",
+            metadata={"hidden": f"The METADATA for sentence {i+1}"}
+        )
+        records.append(record)
+    
+    print(f"\nCreated {len(records)} test records with identical metadata key 'hidden'")
+    
+    # Test the header creation (this was the buggy part)
+    writer = CsvWriter(tmpdir)
+    header = list(writer.create_header(records))
+    
+    print(f"Generated header: {header}")
+    
+    # Verify header correctness
+    expected_header = ['id', 'data', 'label', 'hidden']
+    hidden_count = header.count('hidden')
+    
+    print(f"Number of 'hidden' columns in header: {hidden_count}")
+    print(f"Expected 'hidden' columns: 1")
+    
+    if header == expected_header and hidden_count == 1:
+        print("✅ Header generation: CORRECT")
+        header_ok = True
+    else:
+        print("❌ Header generation: FAILED")
+        header_ok = False
+    
+    # Test full CSV export process
+    print("\n--- Testing Full CSV Export Process ---")
+    zip_file_path = writer.write(iter(records))
+    print(f"Created ZIP file: {zip_file_path}")
+    
+    # Extract and examine CSV content
+    with zipfile.ZipFile(zip_file_path, 'r') as zip_ref:
+        zip_ref.extractall(tmpdir)
+    
+    # Find CSV file
+    csv_files = [f for f in os.listdir(tmpdir) if f.endswith('.csv')]
+    csv_file_path = os.path.join(tmpdir, csv_files[0])
+    
+    # Read CSV and verify structure
+    with open(csv_file_path, 'r', encoding='utf-8') as csvfile:
+        reader = csv.reader(csvfile)
+        rows = list(reader)
+    
+    print(f"CSV has {len(rows)} rows (1 header + {len(rows)-1} data rows)")
+    
+    # Check header row
+    csv_header = rows[0]
+    print(f"CSV header: {csv_header}")
+    
+    # Check first few data rows structure
+    print("First 3 data rows:")
+    for i in range(1, min(4, len(rows))):
+        print(f"  Row {i}: {rows[i]} (length: {len(rows[i])})")
+    
+    # Verify each row has the same number of columns as header
+    header_cols = len(csv_header)
+    rows_ok = True
+    for i, row in enumerate(rows):
+        if len(row) != header_cols:
+            print(f"❌ Row {i} has {len(row)} columns, expected {header_cols}")
+            rows_ok = False
+    
+    if rows_ok:
+        print(f"✅ All {len(rows)} rows have consistent column count ({header_cols})")
+    
+    # Verify no repeated values in header
+    unique_header_items = len(set(csv_header))
+    total_header_items = len(csv_header)
+    
+    if unique_header_items == total_header_items:
+        print("✅ No duplicate column names in header")
+        duplicates_ok = True
+    else:
+        print(f"❌ Found duplicate column names in header: {total_header_items - unique_header_items} duplicates")
+        duplicates_ok = False
+    
+    # Clean up
+    os.remove(zip_file_path)
+    os.remove(csv_file_path)
+    os.rmdir(tmpdir)
+    
+    # Final verdict
+    overall_success = header_ok and rows_ok and duplicates_ok
+    
+    print(f"\n=== FINAL RESULT ===")
+    if overall_success:
+        print("🎉 SUCCESS: Issue has been FIXED!")
+        print("   - Metadata columns no longer repeat in CSV export")
+        print("   - Header contains unique column names only")
+        print("   - CSV structure is consistent and correct")
+    else:
+        print("❌ FAILURE: Issue persists or new problems introduced")
+    
+    return overall_success
+
+
+if __name__ == "__main__":
+    success = test_exact_issue_scenario()
+    exit(0 if success else 1)

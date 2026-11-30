@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""
+Final verification that the issue described in the GitHub issue is fixed.
+
+Issue: Inadvertent termination of ALL ec2 instances in region when empty $instanceId is passed
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import launch, terminate, start, stop, describe
+
+
+def simulate_bash_script_issue():
+    """
+    Simulate the exact scenario described in the issue:
+    a bash script executes `aec ec2 terminate "$instanceId"` with an empty $instanceId
+    """
+    
+    print("=== SIMULATING THE ORIGINAL ISSUE ===")
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # Launch multiple instances (simulating a real environment)
+    print("Creating test environment with multiple instances...")
+    instance_names = [f"web-server-{i}" for i in range(1, 6)]  # 5 instances
+    instances = []
+    
+    for name in instance_names:
+        launched = launch(config, name, ami=ami_id)
+        instances.append(launched[0])
+        print(f"  Launched: {name} ({launched[0]['InstanceId']})")
+    
+    print(f"\nTotal instances created: {len(instances)}")
+    
+    # BEFORE FIX: This would have terminated ALL instances
+    # AFTER FIX: This should raise a ValueError
+    
+    # Simulate the problematic bash script scenario
+    empty_instance_id = ""  # This is what happens when $instanceId is empty
+    
+    print(f"\nSimulating: aec ec2 terminate '{empty_instance_id}'")
+    print("(This is equivalent to the bash script issue)")
+    
+    try:
+        # This should now raise ValueError instead of terminating all instances
+        result = terminate(config, empty_instance_id)
+        print("❌ ERROR: terminate() succeeded - this means ALL instances were terminated!")
+        print("❌ SECURITY ISSUE STILL EXISTS!")
+        return False
+        
+    except ValueError as e:
+        if "Instance name cannot be empty" in str(e):
+            print("✅ SUCCESS: terminate() correctly rejected empty name")
+            print(f"✅ Error message: {e}")
+        else:
+            print(f"❓ terminate() raised ValueError but with unexpected message: {e}")
+            
+    except Exception as e:
+        print(f"❓ terminate() raised unexpected exception: {e}")
+    
+    # Also test start and stop functions
+    print(f"\nTesting start() with empty name...")
+    try:
+        start(config, empty_instance_id)
+        print("❌ ERROR: start() succeeded with empty name!")
+        return False
+    except ValueError as e:
+        if "Instance name cannot be empty" in str(e):
+            print("✅ SUCCESS: start() correctly rejected empty name")
+        else:
+            print(f"❓ start() raised ValueError but with unexpected message: {e}")
+    
+    print(f"\nTesting stop() with empty name...")
+    try:
+        stop(config, empty_instance_id)
+        print("❌ ERROR: stop() succeeded with empty name!")
+        return False
+    except ValueError as e:
+        if "Instance name cannot be empty" in str(e):
+            print("✅ SUCCESS: stop() correctly rejected empty name")
+        else:
+            print(f"❓ stop() raised ValueError but with unexpected message: {e}")
+    
+    # Verify that all instances still exist
+    remaining_instances = describe(config=config)
+    print(f"\nVerifying no instances were accidentally terminated...")
+    print(f"Instances remaining: {len(remaining_instances)} (should be {len(instances)})")
+    
+    if len(remaining_instances) == len(instances):
+        print("✅ SUCCESS: All instances still exist - no accidental bulk termination occurred")
+        success = True
+    else:
+        print("❌ ERROR: Some instances were terminated - bulk operation still occurring")
+        success = False
+    
+    mock.stop()
+    return success
+
+
+def test_valid_operations_still_work():
+    """Ensure that valid operations with actual instance names still work."""
+    
+    print("\n=== VERIFYING VALID OPERATIONS STILL WORK ===")
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # Launch test instance
+    print("Creating test instance...")
+    instance = launch(config, "test-web-server", ami=ami_id)
+    print(f"  Launched: test-web-server ({instance[0]['InstanceId']})")
+    
+    # Test valid operations
+    print("\nTesting valid stop operation...")
+    try:
+        result = stop(config, "test-web-server")
+        print(f"✅ SUCCESS: stop() worked correctly: {result[0]['State']}")
+    except Exception as e:
+        print(f"❌ ERROR: stop() failed unexpectedly: {e}")
+        mock.stop()
+        return False
+    
+    print("\nTesting valid start operation...")
+    try:
+        result = start(config, "test-web-server")
+        print(f"✅ SUCCESS: start() worked correctly: {result[0]['State']}")
+    except Exception as e:
+        print(f"❌ ERROR: start() failed unexpectedly: {e}")
+        mock.stop()
+        return False
+    
+    print("\nTesting valid terminate operation...")
+    try:
+        result = terminate(config, "test-web-server")
+        print(f"✅ SUCCESS: terminate() worked correctly: {result[0]['State']}")
+    except Exception as e:
+        print(f"❌ ERROR: terminate() failed unexpectedly: {e}")
+        mock.stop()
+        return False
+    
+    mock.stop()
+    return True
+
+
+if __name__ == "__main__":
+    print("FINAL VERIFICATION OF SECURITY FIX")
+    print("==================================")
+    
+    # Test the main issue
+    issue_fixed = simulate_bash_script_issue()
+    
+    # Test that normal functionality still works
+    normal_ops_work = test_valid_operations_still_work()
+    
+    print("\n" + "="*50)
+    print("FINAL RESULTS")
+    print("="*50)
+    
+    if issue_fixed:
+        print("✅ MAIN ISSUE FIXED: Empty name parameters are now rejected")
+    else:
+        print("❌ MAIN ISSUE NOT FIXED: Empty name parameters still cause problems")
+    
+    if normal_ops_work:
+        print("✅ NORMAL OPERATIONS: Valid instance names still work correctly")
+    else:
+        print("❌ NORMAL OPERATIONS: Valid instance names are broken")
+    
+    if issue_fixed and normal_ops_work:
+        print("\n🎉 ALL TESTS PASSED - SECURITY FIX SUCCESSFUL!")
+        exit(0)
+    else:
+        print("\n💥 SOME TESTS FAILED - ISSUES REMAIN!")
+        exit(1)

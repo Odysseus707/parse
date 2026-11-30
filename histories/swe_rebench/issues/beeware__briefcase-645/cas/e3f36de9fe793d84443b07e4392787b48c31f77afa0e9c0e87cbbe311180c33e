@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for artifact accumulation issue.
+"""
+
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+import sys
+
+# Add src to path
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command to verify the fix"""
+    
+    platform = 'linux'
+    output_format = 'appimage'
+    
+    def __init__(self, base_path, app_packages_path):
+        # Initialize with required parameters
+        self.base_path = Path(base_path)
+        self.platform_path = self.base_path / 'platform'
+        self._app_packages_path = Path(app_packages_path)
+        
+        # Mock external services
+        self.subprocess = MagicMock()
+        self.shutil = MagicMock()
+        self.os = os
+        self.shutil.rmtree = lambda path: print(f"Would remove directory: {path}")
+        
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+        
+    def app_packages_path(self, app):
+        return self._app_packages_path
+        
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.{packaging_format}'
+    
+    def verify_tools(self):
+        pass
+
+
+def test_clean_dependencies_disabled_by_default():
+    """Test that clean_dependencies is disabled by default (normal create behavior)"""
+    print("=== Test 1: Default behavior (no cleaning) ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        app_packages_path = base_path / "app_packages"
+        app_packages_path.mkdir()
+        
+        command = TestCreateCommand(base_path, app_packages_path)
+        
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        # Call without clean_dependencies (default behavior)
+        command.install_app_dependencies(app)
+        
+        # Verify shutil.rmtree was NOT called
+        command.shutil.rmtree.assert_not_called()
+        print("✅ Default behavior preserved - no cleaning")
+
+
+def test_clean_dependencies_enabled():
+    """Test that clean_dependencies works when enabled"""
+    print("\n=== Test 2: Clean dependencies enabled ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        app_packages_path = base_path / "app_packages"
+        app_packages_path.mkdir()
+        
+        # Create some fake old artifacts
+        (app_packages_path / "old_stuff.dist-info").mkdir()
+        (app_packages_path / "old_module.so").touch()
+        
+        command = TestCreateCommand(base_path, app_packages_path)
+        
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        # Call with clean_dependencies=True
+        command.install_app_dependencies(app, clean_dependencies=True)
+        
+        # Verify shutil.rmtree WAS called
+        command.shutil.rmtree.assert_called_once_with(app_packages_path)
+        print("✅ Cleaning behavior works - rmtree called")
+
+
+def test_clean_dependencies_with_nonexistent_directory():
+    """Test that clean_dependencies handles nonexistent directory gracefully"""
+    print("\n=== Test 3: Clean nonexistent directory ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        # Note: NOT creating app_packages_path directory
+        
+        app_packages_path = base_path / "app_packages"
+        command = TestCreateCommand(base_path, app_packages_path)
+        
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/testapp'],
+            requires=['requests']
+        )
+        
+        # Call with clean_dependencies=True on nonexistent directory
+        command.install_app_dependencies(app, clean_dependencies=True)
+        
+        # Should handle gracefully (no exception)
+        print("✅ Handles nonexistent directory gracefully")
+
+
+def test_no_requirements_no_cleaning():
+    """Test that no cleaning happens when there are no requirements"""
+    print("\n=== Test 4: No requirements ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        app_packages_path = base_path / "app_packages"
+        app_packages_path.mkdir()
+        
+        command = TestCreateCommand(base_path, app_packages_path)
+        
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/testapp'],
+            requires=[]  # Empty requirements
+        )
+        
+        # Call with clean_dependencies=True but no requirements
+        command.install_app_dependencies(app, clean_dependencies=True)
+        
+        # Should not attempt cleaning when no requirements
+        command.shutil.rmtree.assert_not_called()
+        print("✅ No cleaning when no requirements")
+
+
+if __name__ == "__main__":
+    test_clean_dependencies_disabled_by_default()
+    test_clean_dependencies_enabled()
+    test_clean_dependencies_with_nonexistent_directory()
+    test_no_requirements_no_cleaning()
+    print("\n🎉 All tests passed!")

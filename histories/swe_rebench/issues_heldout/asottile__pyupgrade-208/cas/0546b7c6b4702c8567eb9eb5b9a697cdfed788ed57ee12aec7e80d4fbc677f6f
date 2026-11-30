@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+
+"""Test edge cases for the six iterator fix."""
+
+import tempfile
+import os
+import subprocess
+import sys
+
+def test_case(code, description, should_pass=True):
+    """Test a specific case and return whether it behaves as expected."""
+    print(f"\n=== Testing: {description} ===")
+    print(f"Original code:\n{code}")
+    
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
+        f.write(code)
+        temp_file = f.name
+    
+    try:
+        # Run pyupgrade
+        result = subprocess.run([
+            sys.executable, '-m', 'pyupgrade', '--py36-plus', temp_file
+        ], capture_output=True, text=True, cwd='/workspace/asottile__pyupgrade__1.24')
+        
+        # Read the result
+        with open(temp_file, 'r') as f:
+            converted_code = f.read()
+        
+        print(f"Converted code:\n{converted_code}")
+        
+        # Try to run the converted code if it should pass
+        if should_pass:
+            try:
+                exec_result = subprocess.run([
+                    sys.executable, temp_file
+                ], capture_output=True, text=True, timeout=5)
+                
+                if exec_result.returncode == 0:
+                    print("✓ Execution successful")
+                    print(f"Output: {exec_result.stdout.strip()}")
+                    return True
+                else:
+                    print("✗ Execution failed")
+                    print(f"Error: {exec_result.stderr}")
+                    return False
+            except subprocess.TimeoutExpired:
+                print("⚠ Execution timed out (probably infinite loop)")
+                return False
+            except Exception as e:
+                print(f"✗ Execution error: {e}")
+                return False
+        else:
+            # For cases that should fail, just check conversion happened
+            return True
+            
+    finally:
+        os.unlink(temp_file)
+
+def main():
+    """Run edge case tests."""
+    print("Testing edge cases for six iterator functions")
+    
+    # Edge cases
+    test_cases = [
+        # from import cases
+        ('from six import itervalues\nprint(next(itervalues({1: 2})))\n', 'from import next(itervalues)', True),
+        
+        # Multiple arguments (should not happen in practice, but let's be safe)
+        ('import six\nprint(next(six.itervalues({1: 2}), "default"))\n', 'next with default', True),
+        
+        # Nested calls
+        ('import six\nprint(next(next(six.itervalues([{1: 2}])))\n', 'nested next calls', False),  # This will fail anyway
+        
+        # Attribute access (not six.itervalues but obj.itervalues)
+        ('class A:\n    def itervalues(self):\n        return iter([1,2,3])\na = A()\nprint(next(a.itervalues()))\n', 'attribute itervalues', True),
+        
+        # Method chaining
+        ('import six\nresult = next(six.itervalues({1: 2}))\nprint(result)\n', 'assigned result', True),
+        
+        # List comprehension with next (this should not be affected)
+        ('import six\nresults = [next(six.itervalues(d)) for d in [{1: 2}, {3: 4}]]\nprint(results)\n', 'in comprehension', True),
+    ]
+    
+    results = []
+    for code, description, should_pass in test_cases:
+        try:
+            result = test_case(code, description, should_pass)
+            results.append((description, result))
+        except Exception as e:
+            print(f"✗ Test failed with exception: {e}")
+            results.append((description, False))
+    
+    print("\n" + "="*50)
+    print("EDGE CASE SUMMARY:")
+    for description, result in results:
+        status = "PASS" if result else "FAIL"
+        print(f"{status}: {description}")
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario described in the issue:
+"Session cookie should use root path. The session cookie currently uses '/'.
+It should really use the ASGI root path instead, in case the application is submounted."
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def homepage(request):
+    # Simulate using the session
+    visits = request.session.get("visits", 0)
+    request.session["visits"] = visits + 1
+    return JSONResponse({"visits": request.session["visits"]})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/", homepage)
+    return app
+
+
+def test_issue_scenario():
+    """Test the exact issue scenario: submounted application should use root_path for session cookies"""
+    print("=== Testing Issue Scenario: Submounted Application Session Cookies ===")
+    
+    # Create app with session middleware
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
+    
+    # Simulate submounting by setting root_path (this is what happens when app is mounted at a subpath)
+    client = TestClient(app, root_path="/myapp")
+    
+    # Make a request that uses sessions
+    response = client.get("/")
+    print(f"Response status: {response.status_code}")
+    print(f"Response body: {response.json()}")
+    
+    # Check that the session cookie uses the correct path
+    assert "set-cookie" in response.headers, "No Set-Cookie header found"
+    
+    set_cookie = response.headers["set-cookie"]
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract the path from the cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    assert path_match is not None, "Could not find path in Set-Cookie header"
+    
+    cookie_path = path_match.group(1)
+    print(f"Extracted cookie path: {cookie_path}")
+    
+    # The key assertion: cookie path should match the root_path
+    expected_path = "/myapp"
+    assert cookie_path == expected_path, f"Expected cookie path '{expected_path}', but got '{cookie_path}'"
+    
+    print(f"✅ SUCCESS: Session cookie correctly uses root_path '{expected_path}' instead of hardcoded '/'")
+    
+    # Test that the session actually works across requests
+    print("\n--- Testing session persistence ---")
+    session_cookie = response.cookies["session"]
+    
+    # Make another request with the session cookie
+    response2 = client.get("/", cookies={"session": session_cookie})
+    print(f"Second request response: {response2.json()}")
+    
+    # Should show incremented visit count
+    assert response2.json()["visits"] == 2, "Session not persisted correctly"
+    print("✅ Session persistence works correctly with root_path")
+    
+
+def test_backward_compatibility():
+    """Ensure apps without submounting still work as before"""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret-key")
+    
+    # Standard usage without root_path
+    client = TestClient(app)
+    response = client.get("/")
+    
+    set_cookie = response.headers["set-cookie"]
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    cookie_path = path_match.group(1)
+    
+    # Should default to '/' for backward compatibility
+    assert cookie_path == "/", f"Expected default path '/', but got '{cookie_path}'"
+    print("✅ Backward compatibility maintained: default path is '/'")
+
+
+if __name__ == "__main__":
+    print("Testing the session cookie root_path issue fix...\n")
+    
+    try:
+        test_issue_scenario()
+        test_backward_compatibility()
+        
+        print("\n🎉 ALL TESTS PASSED!")
+        print("✅ Issue fixed: Session cookies now use ASGI root_path")
+        print("✅ Backward compatibility maintained")
+        
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        raise

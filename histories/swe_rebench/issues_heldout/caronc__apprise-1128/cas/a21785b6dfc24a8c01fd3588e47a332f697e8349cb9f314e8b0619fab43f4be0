@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for Matrix v3 transaction ID issue.
+
+This script demonstrates that when sending multiple messages using the same
+Matrix session, all messages after the first are rejected as duplicates
+because they use the same transaction ID (0).
+"""
+
+import sys
+from unittest import mock
+import requests
+from json import dumps
+
+# Add the apprise module to the path
+sys.path.insert(0, '/workspace/caronc__apprise__1.8')
+
+from apprise import Apprise, NotifyType
+
+# Mock response for successful Matrix API calls
+MATRIX_GOOD_RESPONSE = dumps({
+    'room_id': '!abc123:localhost',
+    'room_alias': '#abc123:localhost',
+    'joined_rooms': ['!abc123:localhost', '!def456:localhost'],
+    'access_token': 'abcd1234',
+    'home_server': 'localhost',
+})
+
+def test_transaction_id_issue():
+    """Test that demonstrates the transaction ID duplication issue."""
+    
+    print("Testing Matrix v3 transaction ID issue...")
+    
+    # Prepare mock responses
+    response = mock.Mock()
+    response.status_code = requests.codes.ok
+    response.content = MATRIX_GOOD_RESPONSE.encode('utf-8')
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def track_put(url, *args, **kwargs):
+        called_urls.append(('PUT', url))
+        return response
+    
+    def track_post(url, *args, **kwargs):
+        called_urls.append(('POST', url))
+        return response
+    
+    # Mock the HTTP requests
+    with mock.patch('requests.put', side_effect=track_put), \
+         mock.patch('requests.post', side_effect=track_post):
+        
+        # Create Matrix notification object
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#general?v=3')
+        assert obj is not None
+        
+        print(f"Created Matrix object with version: {obj.version}")
+        
+        # Send first message
+        print("\nSending first message...")
+        result1 = obj.notify(body='First message', title='Test Title')
+        print(f"First message result: {result1}")
+        
+        # Send second message (this should use a different transaction ID)
+        print("\nSending second message...")
+        result2 = obj.notify(body='Second message', title='Test Title')  
+        print(f"Second message result: {result2}")
+        
+        # Show the URLs that were called
+        print("\nCalled URLs:")
+        for i, (method, url) in enumerate(called_urls, 1):
+            print(f"  {i}. {method} {url}")
+            
+        # Check for transaction IDs in the URLs
+        txn_ids = []
+        for method, url in called_urls:
+            if 'send/m.room.message/' in url:
+                # Extract transaction ID
+                parts = url.split('/')
+                txn_id = parts[-1]
+                txn_ids.append(txn_id)
+                print(f"    Transaction ID: {txn_id}")
+                
+        print(f"\nTransaction IDs used: {txn_ids}")
+        
+        # The issue: all transaction IDs are the same (0)
+        if len(set(txn_ids)) == 1:
+            print("❌ ISSUE CONFIRMED: All messages use the same transaction ID!")
+            print("   Subsequent messages will be rejected as duplicates by Matrix server.")
+            return False
+        else:
+            print("✅ FIXED: Each message uses a unique transaction ID.")
+            return True
+
+if __name__ == '__main__':
+    success = test_transaction_id_issue()
+    sys.exit(0 if success else 1)

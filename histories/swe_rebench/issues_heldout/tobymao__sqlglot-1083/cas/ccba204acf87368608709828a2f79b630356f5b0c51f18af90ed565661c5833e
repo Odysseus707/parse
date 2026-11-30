@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive final test to validate the fix addresses all aspects of the issue.
+"""
+
+import sqlglot
+from sqlglot.dialects import Dialect
+from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.dialects.hive import Hive
+from sqlglot.dialects.postgres import Postgres
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect as BaseDialect
+from sqlglot.generator import Generator
+from sqlglot.tokens import Tokenizer, TokenType
+
+
+class MyCustomDialect(BaseDialect):
+    """A custom dialect for testing"""
+    class Tokenizer(Tokenizer):
+        QUOTES = ["'", '"']
+        IDENTIFIERS = ["`"]
+
+    class Generator(Generator):
+        TRANSFORMS = {exp.Array: lambda self, e: f"ARRAY[{self.expressions(e)}]"}
+        
+        TYPE_MAPPING = {
+            exp.DataType.Type.INT: "INTEGER",
+        }
+
+
+def test_all_dialect_forms():
+    """Test that all forms of dialect specification work"""
+    print("Testing all dialect forms...")
+    
+    sql = "SELECT ARRAY[1, 2, 3], CAST(42 AS INT)"
+    expected_results = []  # Store results to compare consistency
+    
+    # 1. String dialects (original functionality)
+    try:
+        result1 = sqlglot.transpile(sql, read="duckdb", write="postgres")
+        print(f"✓ String dialects: {result1[0]}")
+        expected_results.append(result1[0])
+    except Exception as e:
+        print(f"✗ String dialects failed: {e}")
+        return False
+    
+    # 2. Dialect classes
+    try:
+        result2 = sqlglot.transpile(sql, read=DuckDB, write=Postgres)
+        print(f"✓ Dialect classes: {result2[0]}")
+        expected_results.append(result2[0])
+    except Exception as e:
+        print(f"✗ Dialect classes failed: {e}")
+        return False
+    
+    # 3. Dialect instances (the main fix)
+    try:
+        duckdb_instance = DuckDB()
+        postgres_instance = Postgres()
+        result3 = sqlglot.transpile(sql, read=duckdb_instance, write=postgres_instance)
+        print(f"✓ Dialect instances: {result3[0]}")
+        expected_results.append(result3[0])
+    except Exception as e:
+        print(f"✗ Dialect instances failed: {e}")
+        return False
+    
+    # 4. Mixed forms
+    try:
+        hive_instance = Hive()
+        result4 = sqlglot.transpile(sql, read="duckdb", write=hive_instance)
+        print(f"✓ Mixed (string->instance): {result4[0]}")
+        
+        result5 = sqlglot.transpile(sql, read=duckdb_instance, write="hive")
+        print(f"✓ Mixed (instance->string): {result5[0]}")
+    except Exception as e:
+        print(f"✗ Mixed forms failed: {e}")
+        return False
+    
+    print("✓ All dialect forms work correctly!")
+    return True
+
+
+def test_custom_dialect_usage():
+    """Test custom dialect instances as mentioned in the issue"""
+    print("\nTesting custom dialect usage (main issue requirement)...")
+    
+    try:
+        # Create custom dialect instance
+        custom_dialect = MyCustomDialect()
+        
+        # Test that we can use custom dialect instances for transpilation
+        sql = "SELECT ARRAY[1, 2, 3], CAST(42 AS INT)"
+        
+        # Custom as target
+        result1 = sqlglot.transpile(sql, read="postgres", write=custom_dialect)
+        print(f"✓ Custom dialect as target: {result1[0]}")
+        
+        # Custom as source
+        result2 = sqlglot.transpile(sql, read=custom_dialect, write="postgres")
+        print(f"✓ Custom dialect as source: {result2[0]}")
+        
+        print("✓ Custom dialect instances work for transpilation!")
+        return True
+    except Exception as e:
+        print(f"✗ Custom dialect usage failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_parse_function():
+    """Test that parse function also works with instances"""
+    print("\nTesting parse function with dialect instances...")
+    
+    try:
+        duckdb_instance = DuckDB()
+        sql = "SELECT ARRAY[1, 2, 3]"
+        
+        # Parse with instance
+        result = sqlglot.parse(sql, read=duckdb_instance)
+        print(f"✓ Parse with dialect instance: {result[0]}")
+        
+        # Compare with string version
+        result2 = sqlglot.parse(sql, read="duckdb")
+        print(f"✓ Parse with string dialect: {result2[0]}")
+        
+        # They should produce equivalent ASTs
+        if str(result[0]) == str(result2[0]):
+            print("✓ Parse results are consistent!")
+            return True
+        else:
+            print("✗ Parse results differ!")
+            return False
+    except Exception as e:
+        print(f"✗ Parse function test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_backwards_compatibility():
+    """Ensure backwards compatibility with existing code"""
+    print("\nTesting backwards compatibility...")
+    
+    # Test examples from the README still work
+    test_cases = [
+        ('SELECT EPOCH_MS(1618088028295)', 'duckdb', 'hive'),
+        ("SELECT STRFTIME(x, '%y-%-m-%S')", 'duckdb', 'hive'),
+        ('SELECT 1', 'mysql', 'postgres'),
+    ]
+    
+    try:
+        for sql, read, write in test_cases:
+            result = sqlglot.transpile(sql, read=read, write=write)
+            print(f"✓ {read}->{write}: {sql[:20]}... -> {result[0][:30]}...")
+        
+        print("✓ Backwards compatibility maintained!")
+        return True
+    except Exception as e:
+        print(f"✗ Backwards compatibility test failed: {e}")
+        return False
+
+
+def test_error_handling():
+    """Test that error handling still works properly"""
+    print("\nTesting error handling...")
+    
+    # Test invalid dialect still raises proper error
+    try:
+        sqlglot.transpile("SELECT 1", read="nonexistent_dialect")
+        print("✗ Should have raised error for invalid dialect")
+        return False
+    except ValueError as e:
+        if "Unknown dialect" in str(e):
+            print(f"✓ Proper error handling: {e}")
+            return True
+        else:
+            print(f"✗ Wrong error message: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ Unexpected error type: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Final Comprehensive Test")
+    print("=" * 60)
+    print("This test validates that the issue has been completely resolved.")
+    print("Issue: Unable to use Dialect instances as read/write arguments")
+    print("=" * 60)
+    
+    tests = [
+        test_all_dialect_forms,
+        test_custom_dialect_usage,
+        test_parse_function,
+        test_backwards_compatibility,
+        test_error_handling,
+    ]
+    
+    results = []
+    for test in tests:
+        results.append(test())
+    
+    print("\n" + "=" * 60)
+    print("FINAL RESULTS:")
+    test_names = [
+        "All dialect forms work",
+        "Custom dialect usage", 
+        "Parse function works",
+        "Backwards compatibility",
+        "Error handling intact"
+    ]
+    
+    for name, result in zip(test_names, results):
+        status = "PASS" if result else "FAIL"
+        print(f"  {name}: {status}")
+    
+    if all(results):
+        print("\n🎉 SUCCESS: All tests passed!")
+        print("✅ The issue has been completely resolved!")
+        print("✅ Dialect instances now work as read/write arguments!")
+        print("✅ Custom dialects can be used for transpilation!")
+        print("✅ Backwards compatibility is maintained!")
+        exit(0)
+    else:
+        print("\n❌ FAILURE: Some tests failed!")
+        exit(1)

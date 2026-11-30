@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Test edge cases for LUT Descriptor fix."""
+
+from pydicom.dataset import Dataset
+from pydicom.filewriter import write_dataset, write_numbers
+from pydicom.filebase import DicomBytesIO
+from pydicom.dataelem import DataElement
+from pydicom.valuerep import VR
+
+
+def test_edge_cases():
+    """Test various edge cases."""
+    print("Testing edge cases for LUT Descriptor fix...")
+    
+    test_cases = [
+        # (description, tag, vr, values, should_work)
+        ("LUT Descriptor with 3 values", 0x00283002, VR.SS, [32768, 0, 16], True),
+        ("LUT Descriptor with 2 values (should use normal path)", 0x00283002, VR.SS, [32768, 0], True),
+        ("LUT Descriptor with 1 value (should use normal path)", 0x00283002, VR.SS, [32768], True),
+        ("Non-LUT element with 3 values", 0x00280104, VR.SS, [32767, 0, 16], True),  # Last two within range
+        ("Non-LUT element with invalid SS", 0x00280104, VR.SS, [32768, 0, 16], False),  # Should fail
+        ("Different LUT tag", 0x00281101, VR.SS, [32768, 0, 16], False),  # Should fail (this is normal SS validation)
+    ]
+    
+    results = []
+    
+    for desc, tag, vr, values, should_work in test_cases:
+        print(f"\n  Testing: {desc}")
+        print(f"    Tag: 0x{tag:08x}, VR: {vr}, Values: {values}")
+        
+        try:
+            elem = DataElement(tag, vr, values)
+            buffer = DicomBytesIO()
+            buffer.is_little_endian = True
+            
+            # Test write_numbers directly
+            struct_format = "h" if vr == VR.SS else "H"
+            write_numbers(buffer, elem, struct_format)
+            
+            success = True
+            print(f"    Result: SUCCESS")
+        except Exception as e:
+            success = False
+            print(f"    Result: FAILED - {type(e).__name__}")
+        
+        expected = should_work
+        if success == expected:
+            print(f"    Status: PASS")
+            results.append(True)
+        else:
+            print(f"    Status: FAIL - Expected {'success' if expected else 'failure'}")
+            results.append(False)
+    
+    return all(results)
+
+
+def test_full_dataset_writes():
+    """Test full dataset writing with various scenarios."""
+    print("\n\nTesting full dataset writes...")
+    
+    scenarios = [
+        ("Multiple LUT descriptors", [
+            (0x00281101, VR.SS, [32768, -1000, 16]),  # Palette LUT (should fail)
+            (0x00283002, VR.SS, [32768, 0, 16]),      # Main LUT (should succeed)
+        ]),
+        ("Mixed elements", [
+            (0x00283002, VR.SS, [65535, 32767, 16]),   # LUT Descriptor
+            (0x00280104, VR.SS, [32767]),              # Normal SS (valid)
+        ])
+    ]
+    
+    for scenario_name, elements in scenarios:
+        print(f"\n  Scenario: {scenario_name}")
+        
+        ds = Dataset()
+        ds.is_little_endian = True
+        ds.is_implicit_VR = False
+        ds.PixelRepresentation = 1
+        
+        should_fail = False
+        for tag, vr, values in elements:
+            ds.add_new(tag, vr, values)
+            # Check if this should cause a failure
+            if tag != 0x00283002 and vr == VR.SS:
+                # Check if any value exceeds SS range
+                if isinstance(values, list):
+                    for val in values:
+                        if val < -32768 or val > 32767:
+                            should_fail = True
+                elif values < -32768 or values > 32767:
+                    should_fail = True
+        
+        buffer = DicomBytesIO()
+        buffer.is_little_endian = True
+        buffer.is_implicit_VR = False
+        
+        try:
+            write_dataset(buffer, ds)
+            if should_fail:
+                print(f"    Result: UNEXPECTED SUCCESS (should have failed)")
+                return False
+            else:
+                print(f"    Result: SUCCESS")
+        except Exception as e:
+            if should_fail:
+                print(f"    Result: EXPECTED FAILURE - {type(e).__name__}")
+            else:
+                print(f"    Result: UNEXPECTED FAILURE - {e}")
+                return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    result1 = test_edge_cases()
+    result2 = test_full_dataset_writes()
+    
+    if result1 and result2:
+        print("\n\n🎉 All edge case tests PASSED!")
+    else:
+        print("\n\n❌ Some edge case tests FAILED!")

@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""
+Test the integration of the new validation with the existing system.
+"""
+
+import pandas as pd
+import sys
+from unittest.mock import Mock
+import synapseclient
+
+# Add the current directory to the path so we can import genie modules
+sys.path.insert(0, '/workspace/Sage-Bionetworks__Genie__13.0')
+
+from genie_registry.clinical import Clinical
+
+def test_integration():
+    """Test that the new validation integrates properly"""
+    
+    print("=== Testing Integration ===")
+    
+    # Create mock synapse client
+    syn = Mock(spec=synapseclient.Synapse)
+    
+    # Create clinical instance
+    clin_class = Clinical(syn, "SAGE")
+    
+    # Mock synapse queries for mappings
+    def mock_table_query(query):
+        mock_table = Mock()
+        if "syn7434222" in query:  # sex mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 99],
+                'CBIO_LABEL': ['Male', 'Female', 'Unknown'],
+                'DESCRIPTION': ['Male', 'Female', 'Not coded']
+            })
+        elif "syn7434236" in query:  # race mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn7434242" in query:  # ethnicity mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        elif "syn7434273" in query:  # sample type mapping
+            mock_table.asDataFrame.return_value = pd.DataFrame({
+                'CODE': [1, 2, 3, 4, 99],
+                'CBIO_LABEL': ['Test', 'Why', 'foo', 'Me', 'Unknown'],
+                'DESCRIPTION': ['non', 'asdf', 'asdf', 'asdff', 'asdfasdf']
+            })
+        else:
+            mock_table.asDataFrame.return_value = pd.DataFrame()
+        return mock_table
+    
+    syn.tableQuery.side_effect = mock_table_query
+    
+    # Test case that should now fail with our new validation
+    test_df = pd.DataFrame({
+        'PATIENT_ID': ['PT1', 'PT2'],
+        'SAMPLE_ID': ['PT1-SAMPLE', 'PT2-SAMPLE'],  # Fixed format to avoid PATIENT_ID error
+        'AGE_AT_SEQ_REPORT': [10000, 10000],
+        'ONCOTREE_CODE': ['AMPCA', 'AMPCA'],
+        'SAMPLE_TYPE': [1, 1],
+        'SEQ_ASSAY_ID': ['SAGE-1', 'SAGE-1'],
+        'SEQ_DATE': ['Jan-2013', 'Jan-2013'],
+        'YEAR_DEATH': ['Unknown', 'Not Collected'],  # Violates requirement
+        'INT_DOD': ['Unknown', 'Not Collected'],     # Violates requirement
+        'DEAD': [False, False],  # Patients are alive
+        'YEAR_CONTACT': [1990, 1990],
+        'INT_CONTACT': [1000, 1000],
+        'BIRTH_YEAR': [1980, 1980],
+        'SEX': [1, 2],
+        'PRIMARY_RACE': [1, 1],
+        'SECONDARY_RACE': [1, 1],
+        'TERTIARY_RACE': [1, 1],
+        'ETHNICITY': [1, 1]
+    })
+    
+    print("Testing case that violates the new requirement:")
+    print(f"DEAD: {test_df['DEAD'].tolist()}")
+    print(f"YEAR_DEATH: {test_df['YEAR_DEATH'].tolist()}")
+    print(f"INT_DOD: {test_df['INT_DOD'].tolist()}")
+    print("ISSUE: Alive patients (DEAD=False) have 'Unknown'/'Not Collected' instead of 'Not Applicable'")
+    print()
+    
+    # Mock the oncotree link
+    oncotree_link = "http://oncotree.mskcc.org/api/tumorTypes/tree?version=oncotree_2017_06_21"
+    
+    try:
+        # Call the main validation - it should now catch our violation
+        error_message = clin_class._validate(test_df, oncotree_link)
+        
+        print("Full validation result:")
+        if isinstance(error_message, tuple):
+            # Handle the case where it returns a tuple
+            print(f"Result type: {type(error_message)}")
+            for i, msg in enumerate(error_message):
+                print(f"Message {i}: {repr(msg)}")
+                if "Not Applicable" in str(msg):
+                    print("✓ Found our new validation error in the result!")
+        else:
+            print(f"Result: {repr(error_message)}")
+            if "Not Applicable" in error_message:
+                print("✓ Found our new validation error in the result!")
+            else:
+                print("? Our new validation error not found")
+                
+    except Exception as e:
+        print(f"Error during validation: {e}")
+        import traceback
+        traceback.print_exc()
+
+    print("\n" + "="*50 + "\n")
+
+    # Test case that should pass
+    valid_df = pd.DataFrame({
+        'PATIENT_ID': ['PT1', 'PT2'],
+        'SAMPLE_ID': ['PT1-SAMPLE', 'PT2-SAMPLE'],
+        'AGE_AT_SEQ_REPORT': [10000, 10000],
+        'ONCOTREE_CODE': ['AMPCA', 'AMPCA'],
+        'SAMPLE_TYPE': [1, 1],
+        'SEQ_ASSAY_ID': ['SAGE-1', 'SAGE-1'],
+        'SEQ_DATE': ['Jan-2013', 'Jan-2013'],
+        'YEAR_DEATH': ['Not Applicable', 1990],  # Correct: alive gets NA, dead gets year
+        'INT_DOD': ['Not Applicable', 1000],     # Correct: alive gets NA, dead gets interval
+        'DEAD': [False, True],  # Mixed case
+        'YEAR_CONTACT': [1990, 1990],
+        'INT_CONTACT': [1000, 1000],
+        'BIRTH_YEAR': [1980, 1980],
+        'SEX': [1, 2],
+        'PRIMARY_RACE': [1, 1],
+        'SECONDARY_RACE': [1, 1],
+        'TERTIARY_RACE': [1, 1],
+        'ETHNICITY': [1, 1]
+    })
+    
+    print("Testing valid case:")
+    print(f"DEAD: {valid_df['DEAD'].tolist()}")
+    print(f"YEAR_DEATH: {valid_df['YEAR_DEATH'].tolist()}")
+    print(f"INT_DOD: {valid_df['INT_DOD'].tolist()}")
+    print("CORRECT: Alive patient has 'Not Applicable', Dead patient has actual values")
+    print()
+    
+    try:
+        error_message = clin_class._validate(valid_df, oncotree_link)
+        print("Full validation result for valid case:")
+        if isinstance(error_message, tuple):
+            print(f"Result type: {type(error_message)}")
+            # Check if our specific error is NOT in the result
+            has_our_error = False
+            for msg in error_message:
+                if "When DEAD is False" in str(msg) and "Not Applicable" in str(msg):
+                    has_our_error = True
+                    break
+            if has_our_error:
+                print("✗ Valid case incorrectly failed our validation")
+            else:
+                print("✓ Valid case correctly passed our validation")
+        else:
+            if "When DEAD is False" in error_message and "Not Applicable" in error_message:
+                print("✗ Valid case incorrectly failed our validation")
+            else:
+                print("✓ Valid case correctly passed our validation")
+    except Exception as e:
+        print(f"Error during validation: {e}")
+
+if __name__ == "__main__":
+    test_integration()

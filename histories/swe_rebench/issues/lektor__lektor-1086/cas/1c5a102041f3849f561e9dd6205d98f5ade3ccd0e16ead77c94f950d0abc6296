@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Test that legitimate legacy plugin compatibility still works.
+"""
+
+from lektor.pluginsystem import Plugin, PluginController
+from lektor.environment import Environment
+from lektor.project import Project
+import tempfile
+import os
+import warnings
+
+
+class LegacyPlugin(Plugin):
+    """Legacy plugin that doesn't accept **extra parameters."""
+    name = "Legacy Plugin"
+    description = "Doesn't accept **extra"
+    
+    def on_test_event(self):
+        """Legacy style hook - no extra parameters."""
+        return "legacy result"
+
+
+def test_legacy_compatibility():
+    """Test that legacy plugins still work with deprecation warning."""
+    print("Testing legacy plugin compatibility...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("legacy", LegacyPlugin)
+        
+        # This should work but produce a deprecation warning
+        print("Emitting 'test-event' with legacy plugin...")
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = plugin_controller.emit("test-event", some_param="value")
+            
+            print(f"Result: {result}")
+            
+            # Check that we got the expected result
+            assert result == {"legacy": "legacy result"}
+            
+            # Check that we got a deprecation warning
+            assert len(w) == 1
+            assert issubclass(w[0].category, DeprecationWarning)
+            assert "does not accept extra_flags" in str(w[0].message)
+            print("SUCCESS: Legacy compatibility works with deprecation warning!")
+
+
+def test_genuine_signature_error():
+    """Test that genuine signature errors are handled correctly."""
+    print("\nTesting genuine signature error handling...")
+    
+    class BrokenPlugin(Plugin):
+        name = "Broken Plugin"
+        description = "Has wrong signature"
+        
+        def on_test_event(self, required_param):
+            return "should not reach here"
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        project_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(project_file, 'w') as f:
+            f.write('[project]\nname = Test Project\n')
+        
+        project = Project.from_file(project_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin("broken", BrokenPlugin)
+        
+        # This should raise the signature error, not be silently ignored
+        print("Emitting 'test-event' with broken plugin...")
+        try:
+            result = plugin_controller.emit("test-event")
+            print(f"ERROR: Should have raised TypeError but got result: {result}")
+            return False
+        except TypeError as e:
+            if "required_param" in str(e):
+                print(f"SUCCESS: Genuine signature error properly raised: {e}")
+                return True
+            else:
+                print(f"ERROR: Wrong TypeError raised: {e}")
+                return False
+
+
+if __name__ == "__main__":
+    try:
+        test_legacy_compatibility()
+        success = test_genuine_signature_error()
+        if success:
+            print("\nAll compatibility tests passed!")
+            exit(0)
+        else:
+            print("\nCompatibility test failed!")
+            exit(1)
+    except Exception as e:
+        print(f"Test failed with exception: {e}")
+        exit(1)

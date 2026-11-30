@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+
+"""
+Detailed script to reproduce the parameter ordering issue in fmin_smac.
+"""
+
+import tempfile
+import os
+import shutil
+import numpy as np
+from smac.facade.func_facade import fmin_smac
+
+
+def identity_function(x):
+    """Function that simply returns the input values to track parameter mapping."""
+    # Print the received parameters to see how they're mapped
+    print(f"Function called with x = {x}")
+    return sum(xi**2 for xi in x)  # Still return a value for optimization
+
+
+def main():
+    print("Testing parameter ordering issue in detail...")
+    
+    # Test case with 11 parameters as described in the issue
+    x0 = [0.5, 20, 0.7, 0.15, 10, 0.5, 1.0, 0.1, 0.25, 1.0, 0.5]
+    bounds = [(0, 1), (5, 25), (0.1, 2.0), (0.0, 1.5), (2, 20), (0, 1), 
+              (1, 1.3), (0.001, 1), (0.001, 2), (0.05, 9), (0.2, 0.8)]
+    
+    print("Original x0 values:")
+    for i, val in enumerate(x0):
+        print(f"  x{i+1}_expected = {val}")
+    
+    # Create temporary directory for SMAC output
+    temp_dir = tempfile.mkdtemp()
+    print(f"\nUsing temporary directory: {temp_dir}")
+    
+    try:
+        # Run fmin_smac with just 1 iteration to see initial configuration
+        x, cost, smac = fmin_smac(func=identity_function,
+                                  x0=x0,
+                                  bounds=bounds,
+                                  maxfun=1,  # Just one evaluation to see initial mapping
+                                  rng=3)
+        
+        print(f"\nReturned x array: {x}")
+        print(f"This should match the original x0 if no optimization occurred")
+        
+        # Check if the returned array matches expected mapping
+        print("\nComparison of expected vs actual parameter values:")
+        for i in range(len(x0)):
+            expected = x0[i]
+            actual = x[i]
+            print(f"  Parameter {i+1}: expected={expected}, actual={actual}, match={expected==actual}")
+            
+        # Check the incumbent configuration directly
+        incumbent = smac.solver.incumbent
+        print(f"\nDirect incumbent configuration:")
+        # Sort the keys to show the actual storage order
+        sorted_keys = sorted(incumbent.keys())
+        print(f"Keys in alphabetical order: {sorted_keys}")
+        
+        # Show values according to how they're actually stored
+        print("Values in alphabetical key order:")
+        for key in sorted_keys:
+            print(f"  {key}: {incumbent[key]}")
+            
+        # Show how the func_facade extracts them (this is the bug!)
+        print("\nHow func_facade currently extracts values (BUGGY):")
+        extracted_values = [incumbent['x%d' % (idx + 1)] for idx in range(len(bounds))]
+        for i, val in enumerate(extracted_values):
+            print(f"  x{i+1}_extracted = {val}")
+            
+        # Compare with expected
+        print("\nComparison - Expected vs Extracted:")
+        all_correct = True
+        for i in range(len(x0)):
+            expected = x0[i]
+            extracted = extracted_values[i]
+            is_correct = abs(expected - extracted) < 1e-10
+            if not is_correct:
+                all_correct = False
+            print(f"  Parameter {i+1}: expected={expected}, extracted={extracted}, correct={is_correct}")
+            
+        if all_correct:
+            print("\n✓ No issue detected - parameters correctly mapped")
+        else:
+            print("\n✗ ISSUE DETECTED - parameters incorrectly mapped!")
+            
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

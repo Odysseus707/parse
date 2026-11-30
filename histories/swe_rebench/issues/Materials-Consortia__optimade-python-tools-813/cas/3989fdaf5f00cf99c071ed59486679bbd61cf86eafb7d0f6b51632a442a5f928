@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the ParserError HTTP status code issue.
+
+This script demonstrates that ParserError exceptions currently return 
+500 Internal Server Error instead of 400 Bad Request.
+"""
+
+import sys
+import os
+
+# Add the current directory to Python path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from fastapi.testclient import TestClient
+from optimade.server.main import app
+from optimade.filterparser import LarkParser, ParserError
+
+def test_direct_parser_error():
+    """Test that ParserError is raised for malformed filters"""
+    print("=== Testing Direct Parser Error ===")
+    parser = LarkParser(version=(1, 0, 0))
+    
+    try:
+        result = parser.parse('number=0.0.1')
+        print('ERROR: Should have raised ParserError')
+        return False
+    except ParserError as e:
+        print(f'SUCCESS: Caught ParserError: {str(e)}')
+        print(f'Exception type: {type(e)}')
+        return True
+    except Exception as e:
+        print(f'ERROR: Caught unexpected exception: {str(e)}')
+        return False
+
+def test_server_response():
+    """Test that the server returns 500 instead of 400 for ParserError"""
+    print("\n=== Testing Server Response ===")
+    
+    # Create test client
+    client = TestClient(app)
+    
+    # Test with a malformed filter that should cause ParserError
+    response = client.get('/structures?filter=number=0.0.1')
+    
+    print(f'Response status code: {response.status_code}')
+    print(f'Response JSON: {response.json()}')
+    
+    if response.status_code == 500:
+        print('CONFIRMED: Server returns 500 for ParserError (this is the bug)')
+        return True
+    elif response.status_code == 400:
+        print('FIXED: Server correctly returns 400 for ParserError')
+        return True
+    else:
+        print(f'UNEXPECTED: Server returns {response.status_code}')
+        return False
+
+def test_other_bad_filters():
+    """Test other malformed filters that should trigger ParserError"""
+    print("\n=== Testing Other Malformed Filters ===")
+    
+    bad_filters = [
+        '0_kvak IS KNOWN',  # starts with a number
+        '"foo bar" IS KNOWN',  # contains space; contains quotes
+        'BadLuck IS KNOWN',  # contains upper-case letters
+        'number=1.234D12',  # invalid scientific notation
+        'number=.e1',  # invalid exponent
+        'number= -.E1',  # invalid exponent
+        'number=+.E2',  # invalid exponent
+        'number=1.23E+++',  # invalid exponent
+        'number=+-123',  # invalid sign
+    ]
+    
+    parser = LarkParser(version=(1, 0, 0))
+    
+    for bad_filter in bad_filters:
+        try:
+            parser.parse(bad_filter)
+            print(f'WARNING: Filter "{bad_filter}" parsed successfully (unexpected)')
+        except ParserError as e:
+            print(f'SUCCESS: Filter "{bad_filter}" correctly raises ParserError')
+        except Exception as e:
+            print(f'OTHER: Filter "{bad_filter}" raises {type(e).__name__}: {str(e)}')
+
+if __name__ == "__main__":
+    print("Reproducing ParserError HTTP status code issue...")
+    
+    success1 = test_direct_parser_error()
+    success2 = test_server_response()
+    test_other_bad_filters()
+    
+    if success1 and success2:
+        print("\n=== ISSUE REPRODUCTION COMPLETE ===")
+        print("ParserError is confirmed to cause 500 status codes instead of 400")
+    else:
+        print("\n=== ISSUE REPRODUCTION FAILED ===")
+        sys.exit(1)

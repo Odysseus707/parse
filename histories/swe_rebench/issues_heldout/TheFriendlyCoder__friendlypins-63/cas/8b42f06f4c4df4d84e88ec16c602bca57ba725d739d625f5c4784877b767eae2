@@ -1,0 +1,139 @@
+#!/usr/bin/env python
+"""Final validation comparing old vs new behavior"""
+
+import mock
+from friendlypins.utils.console_actions import download_thumbnails
+
+
+def simulate_old_behavior(num_pins=3):
+    """Simulate what the old behavior would have done"""
+    print("=== SIMULATING OLD BEHAVIOR ===")
+    print(f"Downloading {num_pins} pins with old behavior:")
+    
+    pin_ids = [f"{1000+i}" for i in range(num_pins)]
+    delete_calls = [f"pins/{pin_id}" for pin_id in pin_ids]
+    
+    print(f"Would make {len(delete_calls)} delete calls:")
+    for call in delete_calls:
+        print(f"  DELETE {call}")
+    
+    return len(delete_calls)
+
+
+def test_new_behavior(num_pins=3):
+    """Test the new behavior"""
+    print("\n=== TESTING NEW BEHAVIOR ===")
+    print(f"Downloading {num_pins} pins with new behavior:")
+    
+    with mock.patch("friendlypins.utils.console_actions.os") as mock_os, \
+         mock.patch("friendlypins.utils.console_actions.open") as mock_open, \
+         mock.patch("friendlypins.utils.console_actions.requests") as mock_requests, \
+         mock.patch("friendlypins.api.RestIO") as mock_rest_io:
+        
+        # Setup mock data
+        expected_user_data = {
+            'data': {
+                'url': 'https://www.pinterest.com/MyUserName/',
+                'first_name': "John",
+                'last_name': "Doe", 
+                'id': "12345678"
+            }
+        }
+
+        expected_board_name = "TestBoard"
+        expected_board_id = "6789"
+        expected_board_data = {
+            "data": [{
+                "id": expected_board_id,
+                "name": expected_board_name,
+                "url": "https://www.pinterest.ca/MyName/TestBoard/",
+                "counts": {
+                    "pins": num_pins
+                }
+            }]
+        }
+
+        # Generate pin data
+        expected_pin_data_list = []
+        for i in range(num_pins):
+            expected_pin_data_list.append({
+                "id": f"{1000+i}",
+                "url": f"https://www.pinterest.ca/MyName/Pin{i}/",
+                "note": f"Pin {i} description",
+                "link": f"http://www.site{i}.com",
+                "media": {"type": "image"},
+                "image": {
+                    "original": {
+                        "url": f"https://i.pinimg.com/originals/test/{i}.jpg",
+                        "width": "800",
+                        "height": "600"
+                    }
+                }
+            })
+        
+        expected_pin_data = {
+            "data": expected_pin_data_list,
+            "page": {"cursor": None}
+        }
+
+        # Setup mocks
+        mock_response = mock.MagicMock()
+        mock_response.get_pages.side_effect = [
+            [expected_board_data],
+            [expected_pin_data]
+        ]
+        mock_response.get.side_effect = [expected_user_data]
+        mock_rest_io.return_value = mock_response
+        
+        mock_os.path.exists.return_value = False
+        mock_requests.get.return_value.status_code = 200
+        mock_requests.get.return_value.iter_content.return_value = [b'data']
+
+        # Call with delete=True
+        result = download_thumbnails("fake_token", expected_board_name, "/tmp", True)
+        
+        print(f"Function result: {result}")
+        print(f"Actual delete calls made: {mock_response.delete.call_count}")
+        
+        delete_calls = mock_response.delete.call_args_list
+        for i, call in enumerate(delete_calls):
+            print(f"  DELETE {call[0][0]}")
+            
+        expected_call = mock.call(f'boards/{expected_board_id}')
+        success = (mock_response.delete.call_count == 1 and 
+                  expected_call in delete_calls)
+                  
+        if success:
+            print("✅ New behavior correctly implemented!")
+        else:
+            print("❌ New behavior not working correctly!")
+            
+        return mock_response.delete.call_count, success
+
+
+def main():
+    """Run the comparison"""
+    num_pins = 5  # Test with 5 pins
+    
+    old_count = simulate_old_behavior(num_pins)
+    new_count, success = test_new_behavior(num_pins)
+    
+    print(f"\n=== COMPARISON RESULTS ===")
+    print(f"Old behavior: {old_count} delete calls (individual pins)")
+    print(f"New behavior: {new_count} delete call (entire board)")
+    print(f"Improvement: {old_count} → {new_count} ({old_count - new_count} fewer calls)")
+    
+    efficiency_gain = ((old_count - new_count) / old_count) * 100 if old_count > 0 else 0
+    print(f"Efficiency gain: {efficiency_gain:.1f}% reduction in API calls")
+    
+    if success and new_count == 1:
+        print("\n🎉 SUCCESS: Requirement fully satisfied!")
+        print("✅ The -d option now deletes the board once complete")
+        print("✅ More efficient than deleting individual pins")
+        print("✅ Backward compatible (same flag, different behavior)")
+    else:
+        print("\n💥 FAILURE: Implementation does not meet requirements")
+
+
+if __name__ == "__main__":
+    main()

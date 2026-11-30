@@ -1,0 +1,208 @@
+edit r1/poetry_plugin_mono_repo_deps/plugin.py
+- class MonoRepoDepsPlugin(ApplicationPlugin):
+    def __init__(self) -> None:
+        super().__init__()
+
+    def activate(self, application: Application) -> None:
+        self._application = application
+        dispatcher = application.event_dispatcher
+        if dispatcher is not None:
+            dispatcher.add_listener(COMMAND, self.handle_command)
+        else:  # pragma: no cover
+            pass
+
+    def handle_command(self, event: Event, _event_name: str, _dispatcher: EventDispatcher) -> None:
+        try:
+            poetry = self._application.poetry
+        except RuntimeError:
+            # should only happen if poetry runs outside poetry folder structure
+            # as we modify poetry lock files, the plugin can only work in poetry folders
+            # and is only relevant for commands that work in poetry folders
+            # thus, either the command is not relevant
+            # or, the command would fail itself
+            return
+
+        config = load_config(poetry)
+
+        event = cast(ConsoleEvent, event)  # because we listen to COMMANDs
+        io = event.io
+        if config is None:  # pragma: no cover
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies by named dependencies as no tool configuration section "
+                    "found.</debug>"
+                )
+            return
+        command = event.command
+        if command.name not in config.commands:
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies with named dependencies for command "
+                    f"{command.name}.</debug>"
+                )
+            return
+
+        if io.is_debug():  # pragma: no cover
+            io.write_line("<debug>Replacing path dependencies with named dependencies.</debug>")
+
+        # for build
+        self.update_locked_repository(io, config)
+        # for export
+        self.update_lock_data(config)
+        return None
+
+    def update_locked_repository(self, io: IO, config: Config) -> None:
+        """Updates the lockers locked repository, necessary for commands like `build`"""
+        constraint = config.constraint
+        poetry = self._application.poetry
+        locked_repository = poetry._locker.locked_repository()
+        
+        # For build commands, also modify pyproject.toml temporarily
+        backup_path, original_content = None, None
+        # Temporarily disable restoration to test if timing is the issue
+        try:
+            # Modify pyproject.toml for build commands
+            backup_path, original_content = modify_pyproject_toml(config, poetry, locked_repository)
+            
+            # Update locked repository dependencies (existing logic)
+            for name in poetry.package.dependency_group_names():
+                group = poetry.package.dependency_group(name)
+                for dep in group.dependencies:
+                    if is_to_be_replaced_dependency(config, dep):
+                        name = dep.name
+                        # get the locked package to retrieve the current version
+                        package = find_package(locked_repository, name)
+                        if package is not None:
+                            new = create_named_dependency(constraint, dep, package)
+                            # new = Dependency(name, version or "*", extras=dep.extras)
+                            io.write_line(
+                                f"# Replacing path dependency {dep.to_pep_508()} in group "
+                                f"{group.name} with {new.to_pep_508()}"
+                            )
+                            group.remove_dependency(name)
+                            group.add_dependency(new)
+                        else:  # pragma: no cover
+                            io.write_error_line(f"Failed to find version for path dependency {name}")
+        except Exception as e:
+            # Restore on error
+            restore_pyproject_toml(backup_path, original_content)
+            raise
+        # Note: Not restoring here - this is a test to see if timing is the issue
+        # The restoration should happen after the build completes
+
+    def update_lock_data(self, config: Config) -> None:
+        """Updates the lockers internal lock data, necessary for commands like `export`"""
+        poetry = self._application.poetry
+        locked_packages = cast(List[Dict[str, Any]], poetry._locker.lock_data["package"])
+        for info in locked_packages:
+            if is_to_be_replaced_package_lock(config, info):
+                modify_locked_package_to_named(config, info, locked_packages)
++ class MonoRepoDepsPlugin(ApplicationPlugin):
+    def __init__(self) -> None:
+        super().__init__()
+        self._pending_restorations: list[tuple[Path, str]] = []
+
+    def activate(self, application: Application) -> None:
+        self._application = application
+        dispatcher = application.event_dispatcher
+        if dispatcher is not None:
+            dispatcher.add_listener(COMMAND, self.handle_command)
+        else:  # pragma: no cover
+            pass
+
+    def handle_command(self, event: Event, _event_name: str, _dispatcher: EventDispatcher) -> None:
+        try:
+            poetry = self._application.poetry
+        except RuntimeError:
+            # should only happen if poetry runs outside poetry folder structure
+            # as we modify poetry lock files, the plugin can only work in poetry folders
+            # and is only relevant for commands that work in poetry folders
+            # thus, either the command is not relevant
+            # or, the command would fail itself
+            return
+
+        config = load_config(poetry)
+
+        event = cast(ConsoleEvent, event)  # because we listen to COMMANDs
+        io = event.io
+        if config is None:  # pragma: no cover
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies by named dependencies as no tool configuration section "
+                    "found.</debug>"
+                )
+            return
+        command = event.command
+        if command.name not in config.commands:
+            if io.is_debug():  # pragma: no cover
+                io.write_line(
+                    "<debug>Not replacing path dependencies with named dependencies for command "
+                    f"{command.name}.</debug>"
+                )
+            return
+
+        if io.is_debug():  # pragma: no cover
+            io.write_line("<debug>Replacing path dependencies with named dependencies.</debug>")
+
+        # for build
+        self.update_locked_repository(io, config)
+        # for export
+        self.update_lock_data(config)
+        
+        # For build commands, defer restoration until next command
+        if command.name == "build":
+            # Don't restore immediately - let the build use the modified pyproject.toml
+            # Restoration will happen in the next command execution or plugin cleanup
+            pass
+        else:
+            # For non-build commands, restore immediately if needed
+            self._perform_pending_restorations()
+        
+        return None
+
+    def _perform_pending_restorations(self) -> None:
+        """Perform any pending pyproject.toml restorations."""
+        for backup_path, original_content in self._pending_restorations:
+            restore_pyproject_toml(backup_path, original_content)
+        self._pending_restorations.clear()
+
+    def update_locked_repository(self, io: IO, config: Config) -> None:
+        """Updates the lockers locked repository, necessary for commands like `build`"""
+        constraint = config.constraint
+        poetry = self._application.poetry
+        locked_repository = poetry._locker.locked_repository()
+        
+        # For build commands, also modify pyproject.toml temporarily
+        backup_path, original_content = modify_pyproject_toml(config, poetry, locked_repository)
+        
+        # Store restoration info for later (except for build commands which need the modification during build)
+        if backup_path is not None and original_content is not None:
+            self._pending_restorations.append((backup_path, original_content))
+        
+        # Update locked repository dependencies (existing logic)
+        for name in poetry.package.dependency_group_names():
+            group = poetry.package.dependency_group(name)
+            for dep in group.dependencies:
+                if is_to_be_replaced_dependency(config, dep):
+                    name = dep.name
+                    # get the locked package to retrieve the current version
+                    package = find_package(locked_repository, name)
+                    if package is not None:
+                        new = create_named_dependency(constraint, dep, package)
+                        # new = Dependency(name, version or "*", extras=dep.extras)
+                        io.write_line(
+                            f"# Replacing path dependency {dep.to_pep_508()} in group "
+                            f"{group.name} with {new.to_pep_508()}"
+                        )
+                        group.remove_dependency(name)
+                        group.add_dependency(new)
+                    else:  # pragma: no cover
+                        io.write_error_line(f"Failed to find version for path dependency {name}")
+
+    def update_lock_data(self, config: Config) -> None:
+        """Updates the lockers internal lock data, necessary for commands like `export`"""
+        poetry = self._application.poetry
+        locked_packages = cast(List[Dict[str, Any]], poetry._locker.lock_data["package"])
+        for info in locked_packages:
+            if is_to_be_replaced_package_lock(config, info):
+                modify_locked_package_to_named(config, info, locked_packages)

@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the CSAR tree file accessibility issue.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from opera.parser import tosca
+from opera.error import ParseError
+
+
+def create_csar_structure():
+    """Create a CSAR-like directory structure."""
+    
+    # Create a temporary directory structure that mimics a CSAR
+    temp_dir = tempfile.mkdtemp(prefix="csar_test_")
+    print(f"Created CSAR directory: {temp_dir}")
+    
+    try:
+        # Create a TOSCA service template that references files in the same directory
+        main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+# Define a node type that references implementation files in the same directory
+node_types:
+  csar.test.Application:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: create_app.sh
+          configure:
+            implementation: configure_app.sh
+
+topology_template:
+  node_templates:
+    my_application:
+      type: csar.test.Application
+"""
+        
+        # Create the directory structure
+        csar_dir = Path(temp_dir) / "my_csar"
+        csar_dir.mkdir()
+        
+        # Write the main template
+        main_file = csar_dir / "service.yaml"
+        main_file.write_text(main_template)
+        
+        # Create the referenced files IN THE SAME DIRECTORY as the main template
+        create_script = csar_dir / "create_app.sh"
+        create_script.write_text("#!/bin/bash\necho 'Creating application...'")
+        
+        configure_script = csar_dir / "configure_app.sh"
+        configure_script.write_text("#!/bin/bash\necho 'Configuring application...'")
+        
+        print(f"CSAR directory structure:")
+        for root, dirs, files in os.walk(csar_dir):
+            level = root.replace(str(csar_dir), '').count(os.sep)
+            indent = ' ' * 2 * level
+            print(f"{indent}{os.path.basename(root)}/")
+            subindent = ' ' * 2 * (level + 1)
+            for file in files:
+                print(f"{subindent}{file}")
+                
+        return str(csar_dir), main_file.name
+        
+    except Exception as e:
+        shutil.rmtree(temp_dir)
+        raise e
+
+
+def test_csar_file_accessibility():
+    """Test CSAR file accessibility."""
+    
+    csar_dir, main_filename = create_csar_structure()
+    temp_dir = str(Path(csar_dir).parent)
+    
+    try:
+        print(f"\nTesting CSAR file accessibility...")
+        print(f"CSAR directory: {csar_dir}")
+        print(f"Main template: {main_filename}")
+        
+        # Change to the parent directory (NOT the CSAR directory)
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # Try to load the service template from OUTSIDE the CSAR directory
+            base_path = Path.cwd()  # This is the parent directory
+            template_name = Path("my_csar") / main_filename  # Path relative to parent
+            
+            print(f"Loading TOSCA template from {base_path / template_name}")
+            print(f"Base path: {base_path}")
+            print(f"Template name: {template_name}")
+            
+            ast = tosca.load(base_path, template_name)
+            print("SUCCESS: Template loaded successfully!")
+            
+            # Try to get the template
+            template = ast.get_template({})
+            print("SUCCESS: Template instantiated successfully!")
+            
+        except ParseError as e:
+            print(f"PARSE ERROR: {e}")
+            if "does not exist" in str(e):
+                print("SUCCESS: Reproduced the CSAR path resolution issue!")
+                return False  # This demonstrates the bug
+            return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+        finally:
+            os.chdir(original_cwd)
+            
+        return True  # Success means no issue was reproduced
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    print("Reproducing CSAR tree file accessibility issue...")
+    success = test_csar_file_accessibility()
+    if success:
+        print("\nNo issue reproduced - CSAR file accessibility worked correctly.")
+    else:
+        print("\nIssue reproduced - CSAR file accessibility problem detected.")

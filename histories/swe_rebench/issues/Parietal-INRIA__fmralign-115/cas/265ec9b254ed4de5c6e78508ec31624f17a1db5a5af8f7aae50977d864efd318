@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Test the exact issue described: inconsistency between 3D inputs and 4D templates.
+Issue: "When dealing with one contrast, input images are usually 3D however 
+the template is initialized as a 1 sample 4D image which raises an error 
+when comparing the shapes during preprocessing."
+"""
+
+import numpy as np
+from nilearn.image import concat_imgs
+from nilearn.maskers import NiftiMasker
+from fmralign.tests.utils import random_niimg
+from fmralign.template_alignment import TemplateAlignment
+
+def test_issue_fix():
+    print("=== Testing the exact issue fix ===")
+    print("Issue: 3D inputs vs 1-sample 4D template")
+    
+    # Create test data - simulating "one contrast" scenario
+    im, mask_img = random_niimg((8, 7, 6))  # slightly larger for realism
+    print(f"Single contrast image (3D) shape: {im.shape}")
+    
+    # Create masker
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Simulate the scenario: subjects each provide exactly 1 sample
+    # This creates the "1 sample 4D image" mentioned in the issue
+    subj1_one_sample = concat_imgs([im])  # Results in 4D with shape (..., 1)
+    subj2_one_sample = concat_imgs([im])  
+    subj3_one_sample = concat_imgs([im])
+    
+    print(f"\nSubjects with 1 sample each:")
+    print(f"  Subject 1: {subj1_one_sample.shape}")
+    print(f"  Subject 2: {subj2_one_sample.shape}")
+    print(f"  Subject 3: {subj3_one_sample.shape}")
+    
+    # Create template - this initializes the "1 sample 4D image" 
+    print(f"\n=== Creating template from 1-sample subjects ===")
+    algo = TemplateAlignment(alignment_method="identity", mask=masker)
+    one_sample_subjects = [subj1_one_sample, subj2_one_sample, subj3_one_sample]
+    algo.fit(one_sample_subjects)
+    
+    template = algo.template
+    print(f"Template shape (the '1 sample 4D image'): {template.shape}")
+    
+    # THE ISSUE: Now try to align regular 3D images (as would happen during prediction)
+    # to this 4D template with 1 sample
+    print(f"\n=== Testing alignment of 3D input to 1-sample 4D template ===")
+    from fmralign.pairwise_alignment import PairwiseAlignment
+    
+    # This is the scenario that was failing before the fix
+    pairwise_aligner = PairwiseAlignment(alignment_method="identity", mask=masker)
+    
+    try:
+        print(f"Attempting to align:")
+        print(f"  3D input image: {im.shape}")
+        print(f"  4D template (1 sample): {template.shape}")
+        pairwise_aligner.fit(im, template)
+        print("✅ SUCCESS: Alignment worked! Issue is fixed.")
+        return True
+    except Exception as e:
+        print(f"❌ FAILED: {e}")
+        print("Issue is NOT fixed.")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_should_still_fail():
+    """Ensure we didn't break the legitimate failure case."""
+    print(f"\n=== Ensuring legitimate incompatible cases still fail ===")
+    
+    im, mask_img = random_niimg((6, 5, 3))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Create a 3D image and a 4D image with multiple timepoints
+    img_3d = im
+    img_4d_multi = concat_imgs([im, im, im])  # 3 timepoints
+    
+    print(f"3D image: {img_3d.shape}")
+    print(f"4D image (3 timepoints): {img_4d_multi.shape}")
+    
+    from fmralign.preprocessing import ParcellationMasker
+    parcel_masker = ParcellationMasker(mask=masker)
+    
+    try:
+        parcel_masker.fit([img_3d, img_4d_multi])
+        print("❌ ERROR: Should have failed but didn't!")
+        return False
+    except NotImplementedError as e:
+        if "different shapes" in str(e):
+            print("✅ GOOD: Legitimate incompatible shapes still properly rejected.")
+            return True
+        else:
+            print(f"❌ Unexpected error: {e}")
+            return False
+    except Exception as e:
+        print(f"❌ Unexpected error type: {e}")
+        return False
+
+if __name__ == "__main__":
+    success1 = test_issue_fix()
+    success2 = test_should_still_fail()
+    
+    if success1 and success2:
+        print(f"\n🎉 ALL TESTS PASSED - Issue is properly fixed!")
+    else:
+        print(f"\n💥 SOME TESTS FAILED")
+        exit(1)

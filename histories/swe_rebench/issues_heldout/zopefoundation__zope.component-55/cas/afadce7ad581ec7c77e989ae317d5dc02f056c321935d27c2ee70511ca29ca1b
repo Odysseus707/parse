@@ -1,0 +1,112 @@
+#!/usr/bin/env python
+"""
+Final verification that the fix works correctly.
+This demonstrates that utilities with factory+permission now behave consistently 
+with adapters and subscribers.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility, adapter
+from zope.component.zcml import handler
+
+
+def _makeConfigContext():
+    """Test context that captures actions."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def main():
+    print("FINAL VERIFICATION OF THE FIX")
+    print("=" * 50)
+    
+    class IMyInterface(Interface):
+        pass
+    
+    class ITarget(Interface):
+        pass
+    
+    @implementer(IMyInterface)
+    class MyFactory(object):
+        pass
+    
+    @implementer(ITarget) 
+    class MyAdapterFactory(object):
+        def __init__(self, context):
+            pass
+    
+    print("\n1. Testing adapter with factory+permission (reference behavior):")
+    context1 = _makeConfigContext()
+    adapter(context1, factory=[MyAdapterFactory], provides=ITarget, for_=[IMyInterface], permission='zope.View')
+    
+    # Find adapter action
+    adapter_action = None
+    for args, kw in context1._actions:
+        if kw.get('discriminator') == ('adapter', (IMyInterface,), ITarget, ''):
+            adapter_action = kw
+            break
+    
+    adapter_factory = adapter_action['args'][1]
+    print(f"   Adapter factory type: {type(adapter_factory).__name__}")
+    adapter_wrapped = hasattr(adapter_factory, 'factory') or 'AdapterFactory' in str(type(adapter_factory))
+    print(f"   Adapter factory wrapped: {adapter_wrapped}")
+    
+    print("\n2. Testing utility with factory+permission (fixed behavior):")
+    context2 = _makeConfigContext()
+    utility(context2, factory=MyFactory, provides=IMyInterface, permission='zope.View')
+    
+    # Find utility action
+    utility_action = None
+    for args, kw in context2._actions:
+        if kw.get('discriminator') == ('utility', IMyInterface, ''):
+            utility_action = kw
+            break
+    
+    utility_factory = utility_action['kw']['factory']
+    print(f"   Utility factory type: {type(utility_factory).__name__}")
+    utility_wrapped = hasattr(utility_factory, 'factory')
+    print(f"   Utility factory wrapped: {utility_wrapped}")
+    
+    print("\n3. Results:")
+    print(f"   Adapter factory properly wrapped: {adapter_wrapped}")
+    print(f"   Utility factory properly wrapped: {utility_wrapped}")
+    
+    if adapter_wrapped and utility_wrapped:
+        print("\n✅ SUCCESS: Both adapter and utility now wrap factories consistently!")
+        print("   The issue has been FIXED.")
+    else:
+        print("\n❌ FAILURE: Inconsistent behavior detected.")
+        
+    print("\n4. Additional verification - utility component behavior unchanged:")
+    @implementer(IMyInterface)
+    class MyComponent(object):
+        pass
+        
+    component_instance = MyComponent()
+    context3 = _makeConfigContext()
+    utility(context3, component=component_instance, provides=IMyInterface, permission='zope.View')
+    
+    utility_action2 = None
+    for args, kw in context3._actions:
+        if kw.get('discriminator') == ('utility', IMyInterface, ''):
+            utility_action2 = kw
+            break
+            
+    component_arg = utility_action2['args'][1]
+    from zope.component.security import PermissionProxy
+    component_wrapped = isinstance(component_arg, PermissionProxy)
+    print(f"   Utility component wrapped with PermissionProxy: {component_wrapped}")
+    
+    if component_wrapped:
+        print("✅ Utility component security behavior unchanged.")
+    else:
+        print("❌ Utility component security behavior broken.")
+
+
+if __name__ == '__main__':
+    main()

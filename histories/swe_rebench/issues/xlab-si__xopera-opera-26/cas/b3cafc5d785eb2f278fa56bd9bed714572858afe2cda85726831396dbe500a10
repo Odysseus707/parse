@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the EXACT issue described:
+Files linked to the main TOSCA yaml are not accessible to the orchestrator,
+even when the referenced file is in the same folder as the main file.
+"""
+
+import tempfile
+import pathlib
+import os
+from opera.parser import tosca
+
+
+def create_exact_issue_scenario():
+    """Create the exact scenario described in the issue."""
+    
+    # Create temporary directory (CSAR root)
+    temp_dir = tempfile.mkdtemp()
+    print(f"Created CSAR directory: {temp_dir}")
+    
+    # Create main service template with artifact in same directory
+    main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test.type:
+    derived_from: tosca.nodes.Root
+    artifacts:
+      config_script:
+        type: tosca.artifacts.File
+        file: local_script.sh  # File in same folder as main TOSCA yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test.type
+"""
+    
+    # Create the referenced file in the SAME directory as main file
+    local_script = """#!/bin/bash
+echo "Local script in same directory"
+"""
+    
+    # Write files
+    main_file = pathlib.Path(temp_dir) / "service.yaml"
+    main_file.write_text(main_template.strip())
+    
+    script_file = pathlib.Path(temp_dir) / "local_script.sh"
+    script_file.write_text(local_script.strip())
+    
+    # Verify files exist
+    print(f"Main file exists: {main_file.exists()}")
+    print(f"Script file exists: {script_file.exists()}")
+    print(f"Script file path: {script_file}")
+    print(f"Working directory: {os.getcwd()}")
+    
+    return pathlib.Path(temp_dir)
+
+
+def test_exact_issue():
+    """Test the exact issue scenario."""
+    
+    print("=== Testing Exact Issue Scenario ===")
+    print("Main TOSCA yaml references file in same folder")
+    
+    # Create test CSAR
+    csar_root = create_exact_issue_scenario()
+    print(f"CSAR root: {csar_root}")
+    
+    try:
+        # List contents to verify
+        print("Contents of CSAR root:")
+        for item in csar_root.iterdir():
+            print(f"  {item.name}")
+            
+        # Try to load the service template
+        print(f"\nAttempting to load: {csar_root / 'service.yaml'}")
+        service = tosca.load(csar_root, pathlib.PurePath("service.yaml"))
+        print("SUCCESS: Service loaded successfully!")
+        print("This means the issue is NOT reproduced - files ARE accessible")
+        
+    except Exception as e:
+        print(f"ISSUE REPRODUCED: {e}")
+        if "does not exist" in str(e):
+            print("✗ Orchestrator claims file does not exist even though it's in same folder")
+            # Let's double-check the file actually exists
+            script_path = csar_root / "local_script.sh"
+            print(f"Double-checking if file exists: {script_path.exists()}")
+            if script_path.exists():
+                print("CONFIRMED: File actually exists but orchestrator can't find it!")
+            else:
+                print("File doesn't actually exist - setup error")
+        else:
+            print("Different error occurred")
+            import traceback
+            traceback.print_exc()
+        
+    finally:
+        # Cleanup
+        import shutil
+        shutil.rmtree(csar_root)
+        print(f"\nCleaned up test directory: {csar_root}")
+
+
+def create_csar_tree_scenario():
+    """Create a CSAR tree scenario with nested structure."""
+    
+    # Create temporary directory (CSAR root)
+    temp_dir = tempfile.mkdtemp()
+    print(f"Created CSAR directory: {temp_dir}")
+    
+    # Create main service template that imports from subdirectory
+    main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - modules/component.yaml
+
+topology_template:
+  node_templates:
+    test_node:
+      type: component.type
+"""
+    
+    # Create modules directory
+    modules_dir = pathlib.Path(temp_dir) / "modules"
+    modules_dir.mkdir(parents=True)
+    
+    # Create component module with artifact in same directory
+    component_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  component.type:
+    derived_from: tosca.nodes.Root
+    artifacts:
+      component_script:
+        type: tosca.artifacts.File
+        file: component_helper.sh  # File in same folder as component.yaml
+
+"""
+    
+    # Create the referenced file in the SAME directory as component.yaml
+    helper_script = """#!/bin/bash
+echo "Component helper script"
+"""
+    
+    # Write files
+    main_file = pathlib.Path(temp_dir) / "service.yaml"
+    main_file.write_text(main_template.strip())
+    
+    component_file = modules_dir / "component.yaml"
+    component_file.write_text(component_template.strip())
+    
+    helper_file = modules_dir / "component_helper.sh"
+    helper_file.write_text(helper_script.strip())
+    
+    # Verify files exist
+    print(f"Main file exists: {main_file.exists()}")
+    print(f"Component file exists: {component_file.exists()}")
+    print(f"Helper file exists: {helper_file.exists()}")
+    
+    return pathlib.Path(temp_dir)
+
+
+def test_csar_tree_issue():
+    """Test the CSAR tree scenario."""
+    
+    print("\n=== Testing CSAR Tree Scenario ===")
+    print("Nested import references file in same folder as imported module")
+    
+    # Create test CSAR
+    csar_root = create_csar_tree_scenario()
+    print(f"CSAR root: {csar_root}")
+    
+    try:
+        # List contents to verify
+        print("Contents of CSAR root:")
+        for item in csar_root.iterdir():
+            if item.is_dir():
+                print(f"  {item.name}/")
+                for subitem in item.iterdir():
+                    print(f"    {subitem.name}")
+            else:
+                print(f"  {item.name}")
+                
+        # Try to load the service template
+        print(f"\nAttempting to load: {csar_root / 'service.yaml'}")
+        service = tosca.load(csar_root, pathlib.PurePath("service.yaml"))
+        print("SUCCESS: Service loaded successfully!")
+        print("This means the CSAR tree issue is NOT reproduced")
+        
+    except Exception as e:
+        print(f"ISSUE REPRODUCED: {e}")
+        if "does not exist" in str(e):
+            print("✗ Orchestrator claims file does not exist in CSAR tree")
+        else:
+            print("Different error occurred")
+            import traceback
+            traceback.print_exc()
+        
+    finally:
+        # Cleanup
+        import shutil
+        shutil.rmtree(csar_root)
+        print(f"\nCleaned up test directory: {csar_root}")
+
+
+if __name__ == "__main__":
+    test_exact_issue()
+    test_csar_tree_issue()

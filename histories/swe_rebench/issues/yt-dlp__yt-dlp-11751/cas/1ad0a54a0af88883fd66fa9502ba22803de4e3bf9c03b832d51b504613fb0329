@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from yt_dlp.extractor.youtube import YoutubeIE
+from yt_dlp import YoutubeDL
+
+def test_parse_sig_js_fix():
+    """Test that the _parse_sig_js method no longer captures decodeURIComponent as function name"""
+    
+    # Create a fake YDL for testing
+    ydl = YoutubeDL()
+    ie = YoutubeIE(ydl)
+    
+    # Simulate YouTube player JavaScript code that would cause the original bug
+    jscode_with_nested_calls = '''
+    // This is simplified version of what YouTube might generate
+    var someObject = {
+        set: function(a, b) { /* some implementation */ }
+    };
+    
+    // This pattern caused the original bug
+    c&&someObject.set("blah", encodeURIComponent(decodeURIComponent(c)));
+    
+    // Legitimate signature function
+    var actualSigFunc = function(a) {
+        a = a.split("");
+        // some signature manipulation
+        return a.join("");
+    };
+    '''
+    
+    # Test that our fix prevents capturing decodeURIComponent
+    try:
+        # This should not raise an exception anymore
+        funcname = ie._search_regex(
+            (r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>(?!(?:de|en)codeURIComponent\b)[a-zA-Z0-9$]+)\(',
+             r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>(?!(?:de|en)codeURIComponent\b)[a-zA-Z0-9$]+)\('),
+            jscode_with_nested_calls, 
+            'test signature function name', 
+            group='sig',
+            default=None
+        )
+        
+        if funcname is None:
+            print("✅ Good: The fix correctly avoids matching decodeURIComponent patterns")
+            return True
+        elif funcname in ['decodeURIComponent', 'encodeURIComponent']:
+            print(f"❌ Bad: Still capturing built-in function '{funcname}'")
+            return False
+        else:
+            print(f"✅ Good: Captured legitimate function name '{funcname}'")
+            return True
+            
+    except Exception as e:
+        print(f"❌ Unexpected error: {e}")
+        return False
+
+def test_regex_directly():
+    """Test the actual fixed regex patterns in _parse_sig_js context"""
+    from yt_dlp.extractor.common import InfoExtractor
+    
+    class TestIE(InfoExtractor):
+        pass
+    
+    test_ie = TestIE()
+    
+    # Test cases that would trigger the original bug
+    test_cases = [
+        # Cases that should NOT match (avoid built-ins)
+        ('c&&a.set(b,encodeURIComponent(decodeURIComponent(c)));', None),
+        ('c&&d.set(e,encodeURIComponent(encodeURIComponent(f)));', None),
+        ('s&&x.set(y,encodeURIComponent(decodeURIComponent(h.s)));', None),
+        
+        # Cases that SHOULD match legitimate functions
+        ('c&&a.set(b,encodeURIComponent(realSigFunc(c)));', 'realSigFunc'),
+        ('s&&d.set(e,encodeURIComponent(myFunction(h.s)));', 'myFunction'),
+    ]
+    
+    # Use the actual fixed patterns from the YouTubeIE
+    fixed_patterns = [
+        r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>(?!(?:de|en)codeURIComponent\b)[a-zA-Z0-9$]+)\(',
+        r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>(?!(?:de|en)codeURIComponent\b)[a-zA-Z0-9$]+)\(',
+    ]
+    
+    success = True
+    for js_code, expected_funcname in test_cases:
+        try:
+            result = test_ie._search_regex(
+                fixed_patterns,
+                js_code,
+                'test signature function name',
+                group='sig',
+                default=None
+            )
+            
+            if expected_funcname is None:
+                # Should not match built-in functions
+                if result is None:
+                    print(f"✅ Correctly avoided matching: {js_code}")
+                elif result in ['decodeURIComponent', 'encodeURIComponent']:
+                    print(f"❌ Wrongly matched built-in: {js_code} -> {result}")
+                    success = False
+                else:
+                    print(f"⚠️  Unexpected match: {js_code} -> {result}")
+            else:
+                # Should match the expected function name
+                if result == expected_funcname:
+                    print(f"✅ Correctly matched: {js_code} -> {result}")
+                else:
+                    print(f"❌ Expected {expected_funcname}, got {result} for: {js_code}")
+                    success = False
+                    
+        except Exception as e:
+            print(f"❌ Error processing {js_code}: {e}")
+            success = False
+    
+    return success
+
+if __name__ == "__main__":
+    print("Testing the fix for YouTube signature extraction...")
+    print("=" * 60)
+    
+    result1 = test_parse_sig_js_fix()
+    print()
+    result2 = test_regex_directly()
+    
+    print()
+    print("=" * 60)
+    if result1 and result2:
+        print("🎉 All tests passed! The fix resolves the issue.")
+    else:
+        print("❌ Some tests failed. The fix needs more work.")
+        sys.exit(1)

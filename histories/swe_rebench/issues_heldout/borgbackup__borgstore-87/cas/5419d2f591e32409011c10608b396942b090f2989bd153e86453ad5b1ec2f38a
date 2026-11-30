@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+More detailed reproduction script showing the real issue with nesting.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_deep_nesting_performance():
+    """Test performance with actual nesting levels."""
+    
+    # Test with nesting level 3 (more realistic scenario)
+    print("=== Testing with nesting level 3 ===")
+    
+    # Test with precreate_dirs = True
+    print("\n--- precreate_dirs = True ---")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        backend_true = PosixFS(tmp_path / "store_true")
+        backend_true.precreate_dirs = True
+        
+        start_time = time.time()
+        store_true = Store(backend=backend_true, levels={"test/": [3]})
+        store_true.create()
+        creation_time_true = time.time() - start_time
+        print(f"Store creation time: {creation_time_true:.4f}s")
+        
+        start_time = time.time()
+        with store_true as store:
+            # Store a few items to different directories
+            for i in range(5):
+                key = f"test/{i:032x}"  # This will create nested paths like test/00/00/00/00000000000000000000000000000000
+                store.store(key, b"test data")
+        store_time_true = time.time() - start_time
+        print(f"Storing 5 items time: {store_time_true:.4f}s")
+        
+        store_true.destroy()
+    
+    # Test with precreate_dirs = False
+    print("\n--- precreate_dirs = False ---")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        backend_false = PosixFS(tmp_path / "store_false")
+        backend_false.precreate_dirs = False
+        
+        start_time = time.time()
+        store_false = Store(backend=backend_false, levels={"test/": [3]})
+        store_false.create()
+        creation_time_false = time.time() - start_time
+        print(f"Store creation time: {creation_time_false:.4f}s")
+        
+        start_time = time.time()
+        with store_false as store:
+            # Store a few items to different directories
+            for i in range(5):
+                key = f"test/{i:032x}"  # This will create nested paths like test/00/00/00/00000000000000000000000000000000
+                store.store(key, b"test data")
+        store_time_false = time.time() - start_time
+        print(f"Storing 5 items time: {store_time_false:.4f}s")
+        
+        store_false.destroy()
+    
+    print(f"\nComparison:")
+    print(f"Creation time ratio (True/False): {creation_time_true/creation_time_false:.2f}x")
+    print(f"Store time ratio (True/False): {store_time_true/store_time_false:.2f}x")
+
+
+def simulate_sftp_latency():
+    """Simulate what would happen with SFTP latency."""
+    print("\n=== Simulating SFTP-like behavior ===")
+    
+    # Let's manually test what happens with directory creation overhead
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        base_path = tmp_path / "simulated_sftp"
+        base_path.mkdir()
+        
+        # Simulate many mkdir operations (what would happen with SFTP)
+        start_time = time.time()
+        for i in range(100):
+            # Create nested directories like SFTP would need to do
+            key = f"{i:032x}"
+            dir_path = base_path / key[0:2] / key[2:4] / key[4:6]
+            dir_path.mkdir(parents=True, exist_ok=True)
+            
+            # Create the file
+            file_path = dir_path / key
+            file_path.write_bytes(b"test data")
+        elapsed = time.time() - start_time
+        print(f"Time for 100 mkdir+store operations: {elapsed:.4f}s")
+        
+        # Compare with pre-created directories
+        base_path2 = tmp_path / "precreated"
+        base_path2.mkdir()
+        
+        # Pre-create all directories
+        start_time = time.time()
+        for i in range(100):
+            key = f"{i:032x}"
+            dir_path = base_path2 / key[0:2] / key[2:4] / key[4:6]
+            dir_path.mkdir(parents=True, exist_ok=True)
+        precreate_elapsed = time.time() - start_time
+        print(f"Time to pre-create 100 directories: {precreate_elapsed:.4f}s")
+        
+        # Now store without mkdir overhead
+        start_time = time.time()
+        for i in range(100):
+            key = f"{i:032x}"
+            dir_path = base_path2 / key[0:2] / key[2:4] / key[4:6]
+            file_path = dir_path / key
+            file_path.write_bytes(b"test data")
+        store_elapsed = time.time() - start_time
+        print(f"Time to store 100 items (dirs pre-created): {store_elapsed:.4f}s")
+        
+        print(f"Ratio (mkdir vs no-mkdir for storing): {elapsed/store_elapsed:.2f}x")
+
+
+if __name__ == "__main__":
+    test_deep_nesting_performance()
+    simulate_sftp_latency()

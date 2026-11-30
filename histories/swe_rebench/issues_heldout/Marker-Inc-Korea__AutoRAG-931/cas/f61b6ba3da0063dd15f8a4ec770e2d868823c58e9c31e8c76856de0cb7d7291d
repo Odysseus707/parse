@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the Upstage Embedding issue.
+This script demonstrates the problem where UpstageEmbedding is treated as OpenAIEmbedding
+and causes tiktoken to fail when trying to tokenize unsupported models.
+"""
+
+import tiktoken
+from unittest.mock import Mock, patch
+import sys
+import os
+
+# Add the autorag path
+sys.path.insert(0, '/workspace/Marker-Inc-Korea__AutoRAG__0.3')
+
+def test_tiktoken_with_solar_model():
+    """Test that demonstrates the issue with solar embedding model and tiktoken"""
+    print("Testing tiktoken with solar embedding model...")
+    
+    # This should fail because solar embedding model is not supported by tiktoken
+    try:
+        # This is what happens in openai_truncate_by_token function
+        tokenizer = tiktoken.encoding_for_model("solar-embedding-1-large")
+        print("SUCCESS: tiktoken supports solar-embedding-1-large")
+        return True
+    except KeyError as e:
+        print(f"EXPECTED ERROR: tiktoken does not support solar-embedding-1-large: {e}")
+        return False
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {e}")
+        return False
+
+def test_openai_models():
+    """Test that openai models work with tiktoken"""
+    print("\nTesting tiktoken with OpenAI models...")
+    
+    openai_models = [
+        "text-embedding-ada-002",
+        "text-embedding-3-small", 
+        "text-embedding-3-large"
+    ]
+    
+    results = {}
+    for model in openai_models:
+        try:
+            tokenizer = tiktoken.encoding_for_model(model)
+            print(f"SUCCESS: tiktoken supports {model}")
+            results[model] = True
+        except Exception as e:
+            print(f"ERROR: tiktoken does not support {model}: {e}")
+            results[model] = False
+    
+    return results
+
+def simulate_upstage_embedding_as_openai():
+    """Simulate the scenario where UpstageEmbedding is treated as OpenAIEmbedding"""
+    print("\nSimulating UpstageEmbedding treated as OpenAIEmbedding...")
+    
+    # Mock an UpstageEmbedding that inherits from OpenAIEmbedding
+    # This simulates the problematic scenario described in the issue
+    try:
+        from llama_index.embeddings.openai import OpenAIEmbedding
+        
+        # Create a mock UpstageEmbedding that behaves like OpenAIEmbedding
+        class MockUpstageEmbedding(OpenAIEmbedding):
+            def __init__(self, model_name="solar-embedding-1-large"):
+                self.model_name = model_name
+                # Don't call super().__init__() to avoid actual initialization
+        
+        # Simulate the check that happens in the code
+        upstage_embedding = MockUpstageEmbedding()
+        
+        print(f"Created mock UpstageEmbedding with model_name: {upstage_embedding.model_name}")
+        print(f"isinstance(upstage_embedding, OpenAIEmbedding): {isinstance(upstage_embedding, OpenAIEmbedding)}")
+        
+        # This is what would happen in the problematic code
+        if isinstance(upstage_embedding, OpenAIEmbedding):
+            print("Code would attempt to truncate using openai_truncate_by_token...")
+            try:
+                # This should fail
+                tokenizer = tiktoken.encoding_for_model(upstage_embedding.model_name)
+                print("ERROR: This should have failed!")
+                return False
+            except KeyError as e:
+                print(f"EXPECTED FAILURE: tiktoken cannot encode model {upstage_embedding.model_name}: {e}")
+                return True
+        else:
+            print("UpstageEmbedding is not recognized as OpenAIEmbedding")
+            return False
+            
+    except ImportError:
+        print("Could not import OpenAIEmbedding - skipping simulation")
+        return False
+
+def main():
+    print("=" * 60)
+    print("Reproducing Upstage Embedding Issue")
+    print("=" * 60)
+    
+    # Test 1: Show that solar model is not supported by tiktoken
+    solar_supported = test_tiktoken_with_solar_model()
+    
+    # Test 2: Show that OpenAI models work
+    openai_results = test_openai_models()
+    
+    # Test 3: Simulate the problematic scenario
+    issue_reproduced = simulate_upstage_embedding_as_openai()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY")
+    print("=" * 60)
+    print(f"Solar model supported by tiktoken: {solar_supported}")
+    print(f"OpenAI models supported: {all(openai_results.values())}")
+    print(f"Issue reproduced (expected failure): {issue_reproduced}")
+    
+    if not solar_supported and all(openai_results.values()) and issue_reproduced:
+        print("\n✓ Successfully reproduced the issue!")
+        print("The problem is that Upstage models cannot be tokenized by tiktoken")
+        return True
+    else:
+        print("\n✗ Could not reproduce the issue as expected")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

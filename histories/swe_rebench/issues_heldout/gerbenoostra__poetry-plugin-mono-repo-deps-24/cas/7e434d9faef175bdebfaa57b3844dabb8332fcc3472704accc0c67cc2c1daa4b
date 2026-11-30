@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Test that the fix works with export command as well.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+
+def test_export_command():
+    """Test that export command also benefits from pyproject.toml modification."""
+    
+    temp_dir = Path(tempfile.mkdtemp(prefix="export_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create lib-a package
+        lib_a_dir = temp_dir / "lib-a"
+        lib_a_dir.mkdir()
+        (lib_a_dir / "pyproject.toml").write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "1.5.0"
+description = "Library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+        (lib_a_dir / "lib_a").mkdir()
+        (lib_a_dir / "lib_a" / "__init__.py").write_text('__version__ = "1.5.0"')
+
+        # Create app package
+        app_dir = temp_dir / "app"
+        app_dir.mkdir()
+        (app_dir / "pyproject.toml").write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "app"
+version = "2.0.0"
+description = "Application"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = {path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "=="
+""")
+        (app_dir / "app").mkdir()
+        (app_dir / "app" / "__init__.py").write_text('__version__ = "2.0.0"')
+
+        # Create lock files
+        os.chdir(lib_a_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+        
+        os.chdir(app_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+
+        # Try export command (may fail if export plugin not installed, but that's OK)
+        print("Testing export command...")
+        requirements_file = app_dir / "requirements.txt"
+        result = os.system(f"poetry export -o {requirements_file} -f requirements.txt --without-hashes 2>/dev/null")
+        
+        # Even if export fails, check that pyproject.toml modification worked
+        pyproject_content = (app_dir / "pyproject.toml").read_text()
+        
+        print("Current pyproject.toml content:")
+        print(pyproject_content)
+        
+        # Check that path dependency was replaced (during export command)
+        if 'path = "../lib-a"' in pyproject_content:
+            print("❌ Path dependency not replaced during export")
+            return False
+            
+        if 'lib-a = "==1.5.0"' not in pyproject_content:
+            print("❌ Path dependency not replaced with correct named dependency")
+            return False
+
+        print("✅ Export command handled correctly (pyproject.toml modification)")
+        return True
+
+    finally:
+        os.chdir("/")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    print("Testing export command...")
+    
+    if test_export_command():
+        print("\n🎉 Export test passed!")
+        exit(0)
+    else:
+        print("\n❌ Export test failed!")
+        exit(1)

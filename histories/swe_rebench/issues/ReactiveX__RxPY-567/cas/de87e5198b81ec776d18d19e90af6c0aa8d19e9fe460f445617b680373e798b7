@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Simple script to reproduce the deadlock in AsyncIOThreadSafeScheduler"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+
+def main():
+    print("Starting simple deadlock reproduction...")
+    
+    loop = asyncio.get_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    src = Subject()
+
+    def log_and_push_another_one(msg):
+        print(f"Processing: {msg}")
+        if len(msg) < 10:  # Prevent infinite loop
+            # This causes the deadlock - pushing new item from within the same loop
+            src.on_next(msg + "0")  
+        print(f'Done: {msg}')
+
+    # Two delays to create the disposal cycle
+    obs = src.pipe(ops.delay(0.01, scheduler=scheduler), ops.delay(0.01, scheduler=scheduler))
+    obs.subscribe(log_and_push_another_one)
+
+    # Start the chain
+    loop.call_soon(src.on_next, "M")
+
+    try:
+        print("Running event loop for 2 seconds...")
+        # This should deadlock and timeout
+        loop.run_until_complete(asyncio.wait_for(asyncio.sleep(2.0), timeout=1.0))
+        print("No deadlock detected!")
+    except asyncio.TimeoutError:
+        print("DEADLOCK DETECTED: Event loop didn't respond!")
+        return True  # Deadlock occurred
+    except Exception as e:
+        print(f"Other error: {e}")
+    finally:
+        loop.close()
+    
+    return False  # No deadlock
+
+if __name__ == "__main__":
+    deadlock_occurred = main()
+    if deadlock_occurred:
+        exit(1)
+    else:
+        exit(0)

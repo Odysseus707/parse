@@ -1,0 +1,131 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Script to reproduce the socket cleanup issue in OutboundSession.connect()
+
+This script simulates the scenario where OutboundSession.connect() raises
+OutboundSessionHasGoneAway exception, but the socket is not properly cleaned up.
+"""
+
+import mock
+from greenswitch import esl
+
+
+def test_socket_cleanup_simulation():
+    """Test that simulates the socket cleanup issue in OutboundSession.connect()"""
+    
+    print("Creating mocked OutboundSession...")
+    
+    # Create a mock socket
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    
+    # Create OutboundSession with mocked socket
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Override send to simulate the actual issue scenario
+    def mock_send_raises_gone_away(data):
+        # Simulate that async_response.get() raises OutboundSessionHasGoneAway
+        # This mimics what happens in the real send() method
+        async_response = mock.MagicMock()
+        async_response.get = mock.MagicMock(side_effect=esl.OutboundSessionHasGoneAway())
+        session._commands_sent.append(async_response)
+        
+        # This is where the real socket.send would be called
+        # sock.send(raw_msg) - but we'll skip this since it's mocked
+        
+        # This should raise OutboundSessionHasGoneAway
+        return async_response.get()
+    
+    session.send = mock_send_raises_gone_away
+    
+    # Mock close methods to track cleanup
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    print("Testing connect() with simulated OutboundSessionHasGoneAway...")
+    
+    try:
+        session.connect()
+        print("ERROR: Expected OutboundSessionHasGoneAway was not raised!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("SUCCESS: OutboundSessionHasGoneAway was raised")
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
+        return False
+    
+    # Check if cleanup happened
+    print(f"Socket close called: {sock_mock.close.called}")
+    print(f"Socket file close called: {session.sock_file.close.called}")
+    
+    socket_cleanup_occurred = sock_mock.close.called and session.sock_file.close.called
+    
+    if not socket_cleanup_occurred:
+        print("ISSUE REPRODUCED: Socket cleanup did NOT occur!")
+        return True
+    else:
+        print("Socket cleanup occurred properly")
+        return False
+
+
+def test_simple_mock_scenario():
+    """Simple test using basic mocking approach"""
+    
+    print("\n=== Simple Mock Scenario ===")
+    
+    # Create a mock socket
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    
+    # Create OutboundSession with mocked socket  
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Mock send to directly raise OutboundSessionHasGoneAway
+    session.send = mock.MagicMock(side_effect=esl.OutboundSessionHasGoneAway())
+    
+    # Mock close methods to track cleanup
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    print("Testing connect() with direct OutboundSessionHasGoneAway...")
+    
+    try:
+        session.connect()
+        print("ERROR: Expected OutboundSessionHasGoneAway was not raised!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("SUCCESS: OutboundSessionHasGoneAway was raised")
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
+        return False
+    
+    # Check if cleanup happened
+    print(f"Socket close called: {sock_mock.close.called}")
+    print(f"Socket file close called: {session.sock_file.close.called}")
+    
+    socket_cleanup_occurred = sock_mock.close.called and session.sock_file.close.called
+    
+    if not socket_cleanup_occurred:
+        print("ISSUE REPRODUCED: Socket cleanup did NOT occur!")
+        return True
+    else:
+        print("Socket cleanup occurred properly")
+        return False
+
+
+if __name__ == "__main__":
+    print("Reproducing ESLProtocol.connect socket cleanup issue...")
+    print("=" * 60)
+    
+    issue_reproduced_1 = test_socket_cleanup_simulation()
+    issue_reproduced_2 = test_simple_mock_scenario()
+    
+    print("\n" + "=" * 60)
+    if issue_reproduced_1 or issue_reproduced_2:
+        print("RESULT: Issue successfully reproduced!")
+        exit(1)  # Exit with error code to indicate issue exists
+    else:
+        print("RESULT: Issue not reproduced - may already be fixed")
+        exit(0)  # Exit successfully

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""
+Test the exact failing case from the issue
+"""
+
+import re
+from functools import partial
+from streamlink.utils import parse_json
+
+# Current patterns
+playlist_re = re.compile(r"var allVideos\s*=\s*(\[.*\]);", re.DOTALL)
+js_to_json = partial(re.compile(r'(?!<")(\w+):(?!/)').sub, r'"\1":')
+fix_brackets = partial(re.compile(r',\s*\}').sub, r'}')
+
+# Recreate the exact problematic case
+# Based on error: char 1052 and the JSON snippet '[{"sources":[{"type":"application/ ...)'
+problematic_html = '''var allVideos=[{"sources":[{"type":"application/x-mpegurl","src":"https://example.com/video.m3u8","title":"Deconstructed: Drawing People - Lesson 1","playlistTitle":"Part 1","autoplay":true,"preload":"auto"}],"subtitles":[{"kind":"subtitles","srclang":"en","label":"English","src":"https://example.com/sub.vtt","default":true}]}];'''
+
+print("=== Exact failing case reproduction ===")
+print(f"HTML length: {len(problematic_html)}")
+
+match = playlist_re.search(problematic_html)
+if match:
+    json_str = match.group(1)
+    print(f"Extracted JSON length: {len(json_str)}")
+    print(f"JSON string: {json_str}")
+    
+    # Apply transformations step by step
+    step1 = js_to_json(json_str)
+    print(f"After js_to_json: {step1}")
+    
+    step2 = fix_brackets(step1)
+    print(f"After fix_brackets: {step2}")
+    
+    try:
+        parsed = parse_json(step2)
+        print(f"✅ SUCCESS: Parsed {len(parsed)} items")
+    except Exception as e:
+        print(f"❌ FAILED: {e}")
+        # Show context around the error position (char 1052 from original error)
+        error_context_start = max(0, 1052 - 30)
+        error_context_end = min(len(step2), 1052 + 30)
+        print(f"Context around error position 1052: {repr(step2[error_context_start:error_context_end])}")
+
+# Now let's create a case that would definitely fail with the original pattern
+# The issue is when we have quoted keys followed by unquoted values
+
+failing_case = '''{"existing":"value","default":true,"another":"value"}'''
+
+print(f"\n=== Known failing sub-case ===")
+print(f"Input: {failing_case}")
+
+result = js_to_json(failing_case)
+print(f"After js_to_json: {result}")
+
+# The problem: "default":true should become "\"default\":true" but doesn't because
+# the (?!<") negative lookahead sees the quote before "default" and skips it
+
+# Let's manually check character positions
+chars = list(failing_case)
+for i, char in enumerate(chars):
+    if i < len(chars) - 1 and char == '"' and chars[i+1] == 'd':
+        print(f"Quote found at position {i}, followed by 'd' (start of 'default')")
+        # Check if the pattern would match at position i+1 (start of 'default')
+        substring = failing_case[i+1:]
+        print(f"Substring from 'default': {substring}")
+        
+        pattern = r'(?!<")(\w+):(?!/)'
+        match_obj = re.search(pattern, substring)
+        if match_obj:
+            print(f"Match found: {match_obj.group()}, capturing '{match_obj.group(1)}'")
+        else:
+            print("No match found - this is the bug!")
+
+# The core issue: the pattern (?!<")(\w+):(?!/) will NOT match "default":true
+# because when it gets to the 'd' in 'default', there IS a quote character (<")
+# before it, so the negative lookahead (?!<") fails.
+
+print(f"\n=== Root cause analysis ===")
+print("Pattern: (?!<\")(\\w+):(?!/)")
+print("- (?!<\") - Negative lookahead: MUST NOT be preceded by a quote")
+print("- (\\w+) - Capture word characters (the key)")  
+print("- : - Literal colon")
+print("- (?!/) - Negative lookahead: MUST NOT be followed by slash")
+print("")
+print("In '\"default\":true', when the regex engine examines 'default':")
+print("- The 'd' in 'default' IS preceded by '\"', so (?!<\") FAILS")  
+print("- Therefore, the whole pattern does NOT match")
+print("- Result: \"default\":true stays unchanged, causing JSON parse error")

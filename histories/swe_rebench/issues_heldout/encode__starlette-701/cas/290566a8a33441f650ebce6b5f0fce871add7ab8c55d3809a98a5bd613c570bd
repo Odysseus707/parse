@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+
+"""
+More detailed debug script to understand Mount url_path_for behavior.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+from starlette.routing import NoMatchFound
+
+
+class MockStaticApp:
+    """Mock app that behaves like StaticFiles for URL generation purposes."""
+    
+    def __init__(self, name=None):
+        self.name = name
+        self.routes = []  # Make it compatible with Mount expectations
+        
+    def url_path_for(self, name, **path_params):
+        print(f"    MockStaticApp.url_path_for called with name='{name}', path_params={path_params}")
+        if name == self.name and "path" in path_params:
+            # Simulate StaticFiles behavior - use the path parameter
+            result = f"/static/{path_params['path']}"
+            print(f"    MockStaticApp returning: {result}")
+            return result
+        print(f"    MockStaticApp raising NoMatchFound")
+        raise NoMatchFound()
+
+
+def enhanced_debug():
+    """Enhanced debug of the unnamed mount behavior."""
+    print("=== Enhanced Debugging ===")
+    
+    # Create the app structure as described in the issue
+    app = Starlette()
+    
+    # Mount without a name (this is the problematic mount)
+    mock_static = MockStaticApp(name='static')
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=mock_static, name='static'),
+    ]))
+    
+    print("Manual step-by-step execution of Mount.url_path_for:")
+    mount = app.routes[0]  # The unnamed mount at /stuff
+    name = 'static'
+    path_params = {'path': 'css/bootstrap.min.css'}
+    
+    print(f"Initial state:")
+    print(f"  mount.name = {repr(mount.name)}")
+    print(f"  name = {repr(name)}")
+    print(f"  path_params = {path_params}")
+    
+    # Condition 1: if self.name is not None and name == self.name and "path" in path_params:
+    print(f"\nChecking condition 1:")
+    cond1 = mount.name is not None and name == mount.name and "path" in path_params
+    print(f"  mount.name is not None and name == mount.name and 'path' in path_params = {cond1}")
+    
+    if cond1:
+        print("  Would enter condition 1 - but we don't")
+    else:
+        print("  Condition 1 is False - checking condition 2")
+        
+        # Condition 2: elif self.name is None or name.startswith(self.name + ":"):
+        print(f"\nChecking condition 2:")
+        cond2 = mount.name is None or (mount.name is not None and name.startswith(mount.name + ":"))
+        print(f"  mount.name is None or name.startswith(self.name + ':') = {cond2}")
+        
+        if cond2:
+            print("  Entering condition 2")
+            if mount.name is None:
+                print("    mount.name is None - no mount name")
+                remaining_name = name
+                print(f"    remaining_name = {remaining_name}")
+            else:
+                print("    mount.name is not None")
+                remaining_name = name[len(mount.name) + 1:]
+                print(f"    remaining_name = {remaining_name}")
+                
+            print(f"    About to set path_params['path'] = ''")
+            print(f"    Current path_params = {path_params}")
+            path_params["path"] = ""  # THE PROBLEM LINE!
+            print(f"    After setting path_params = {path_params}")
+            
+            # Call replace_params simulation
+            from starlette.routing import replace_params
+            print(f"    Calling replace_params(mount.path_format, mount.param_convertors, path_params)")
+            print(f"      mount.path_format = {mount.path_format}")
+            print(f"      mount.param_convertors = {mount.param_convertors}")
+            path_result, remaining_params = replace_params(
+                mount.path_format, mount.param_convertors, path_params
+            )
+            print(f"    replace_params returned:")
+            print(f"      path = {path_result}")
+            print(f"      remaining_params = {remaining_params}")
+            
+            print(f"    Iterating through {len(mount.routes)} child routes")
+            success_found = False
+            for i, route in enumerate(mount.routes):
+                print(f"      Child {i}: {type(route)} with name '{getattr(route, 'name', None)}'")
+                try:
+                    print(f"      Calling route.url_path_for({remaining_name!r}, **{remaining_params})")
+                    url = route.url_path_for(remaining_name, **remaining_params)
+                    print(f"      Child returned: {url}")
+                    from starlette.routing import URLPath
+                    final_path = URLPath(path=path_result.rstrip("/") + str(url), protocol=getattr(url, 'protocol', None))
+                    print(f"      Final result: {final_path}")
+                    success_found = True
+                    break
+                except NoMatchFound as e:
+                    print(f"      Child raised NoMatchFound: {e}")
+                    pass
+            
+            if not success_found:
+                print("      No child routes succeeded - would raise NoMatchFound()")
+            else:
+                print("      Success found!")
+
+
+if __name__ == "__main__":
+    enhanced_debug()

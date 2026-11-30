@@ -1,0 +1,132 @@
+#!/usr/bin/env python
+"""
+Real test demonstrating the utility factory permission issue by calling the actual utility() function.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+
+def _makeConfigContext():
+    """Create a mock configuration context for testing."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_utility_with_factory_no_permission():
+    """Test utility with factory but no permission - should work normally."""
+    print("=== Testing Utility with Factory, No Permission ===")
+    
+    class IFoo(Interface):
+        pass
+    
+    class Foo(object):
+        pass
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Call utility function with factory but no permission
+    utility(cfg_ctx, factory=Foo, provides=IFoo)
+    
+    # Check what was registered
+    action = cfg_ctx._actions[0][1]  # First action
+    print(f"Component passed to registerUtility: {action['args'][1]}")
+    print(f"Factory passed to registerUtility: {action['kw'].get('factory')}")
+    print("Should be: component=None, factory=Foo\n")
+
+
+def test_utility_with_factory_and_permission_current():
+    """Test utility with factory and permission - shows current buggy behavior."""
+    print("=== Testing Utility with Factory and Permission (CURRENT BUGGY BEHAVIOR) ===")
+    
+    class IFoo(Interface):
+        def some_method(self):
+            """A method that should be protected."""
+        pass
+    
+    class Foo(object):
+        def some_method(self):
+            return "called"
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Call utility function with factory AND permission
+    utility(cfg_ctx, factory=Foo, provides=IFoo, permission='testing.permission')
+    
+    # Check what was registered
+    action = cfg_ctx._actions[0][1]  # First action
+    component = action['args'][1]
+    factory_arg = action['kw'].get('factory')
+    
+    print(f"Component passed to registerUtility: {component}")
+    print(f"Factory passed to registerUtility: {factory_arg}")
+    
+    # The bug: component should be None, factory should remain as Foo (unwrapped)
+    # But currently component gets assigned the factory, and factory remains unchanged
+    if component is not None:
+        print("BUG DETECTED: Component is not None - it was assigned the factory!")
+        print("This means the factory was NOT wrapped with protectedFactory")
+    else:
+        print("Component is correctly None")
+        
+    if factory_arg == Foo:
+        print("Factory is unchanged - NOT wrapped with protectedFactory")
+        print("THIS IS THE BUG!")
+    else:
+        print("Factory appears to be wrapped")
+    
+    print("\n")
+
+
+def test_adapter_equivalent_for_comparison():
+    """Test adapter equivalent to show correct behavior."""
+    print("=== Testing Adapter Equivalent (CORRECT BEHAVIOR) ===")
+    
+    from zope.component.zcml import adapter
+    
+    class IFoo(Interface):
+        pass
+    
+    class Foo(object):
+        pass
+        
+    cfg_ctx = _makeConfigContext()
+    
+    # Call adapter function with factory AND permission
+    adapter(cfg_ctx, factory=[Foo], provides=IFoo, for_=[Interface], permission='testing.permission')
+    
+    # Check what was registered
+    action = cfg_ctx._actions[0][1]  # First action
+    factory_arg = action['args'][0]  # Factory is first arg in registerAdapter
+    
+    print(f"Factory passed to registerAdapter: {factory_arg}")
+    
+    if factory_arg == Foo:
+        print("Factory is unchanged - this would be wrong for adapter too")
+    else:
+        print("Factory is wrapped (this is correct for adapter)")
+        if hasattr(factory_arg, 'factory'):
+            print(f"Original factory preserved: {factory_arg.factory}")
+    
+    print("\n")
+
+
+if __name__ == '__main__':
+    print("Testing the real utility factory permission issue...\n")
+    
+    test_utility_with_factory_no_permission()
+    test_utility_with_factory_and_permission_current()
+    test_adapter_equivalent_for_comparison()
+    
+    print("SUMMARY:")
+    print("- When utility() is called with factory and permission:")
+    print("  * Component gets assigned the factory (WRONG)")  
+    print("  * Factory remains unwrapped (WRONG)")
+    print("  * Objects created by factory won't have permission protection")
+    print("- This differs from adapter/subscriber which properly wrap factories")

@@ -1,0 +1,92 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the directory MD5 recomputation issue.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.repo import Repo
+from dvc.main import main
+
+def create_test_repo():
+    """Create a test DVC repository with a large directory."""
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Initialize git repo
+    os.chdir(test_dir)
+    os.system("git init")
+    os.system("git config user.name 'Test User'")
+    os.system("git config user.email 'test@example.com'")
+    
+    # Initialize DVC repo
+    ret = main(["init"])
+    if ret != 0:
+        raise Exception("Failed to initialize DVC repo")
+    
+    # Create a large directory structure
+    data_dir = os.path.join(test_dir, "data")
+    images_dir = os.path.join(data_dir, "images")
+    os.makedirs(images_dir)
+    
+    # Create many files to trigger the "large directory" message
+    # LARGE_DIR_SIZE is 100, so we need more than that
+    for i in range(150):
+        with open(os.path.join(images_dir, f"image_{i:03d}.jpg"), "w") as f:
+            f.write(f"fake image data {i}" * 100)  # Make files big enough
+    
+    print(f"Created directory with {len(os.listdir(images_dir))} files")
+    
+    # Add the directory to DVC
+    ret = main(["add", "data"])
+    if ret != 0:
+        raise Exception("Failed to add data to DVC")
+    
+    return test_dir
+
+def test_md5_recomputation():
+    """Test if MD5 recomputation happens repeatedly."""
+    test_dir = None
+    try:
+        # Create test repo
+        test_dir = create_test_repo()
+        
+        # Run status the first time - this should compute MD5s
+        print("\n=== First run of dvc status ===")
+        ret = main(["status"])
+        if ret != 0:
+            raise Exception("First status failed")
+            
+        # Run status again immediately - this should NOT recompute MD5s
+        print("\n=== Second run of dvc status (immediate) ===")
+        ret = main(["status"])
+        if ret != 0:
+            raise Exception("Second status failed")
+            
+        # Simulate reboot by recreating the repo object
+        print("\n=== Simulating reboot - recreating repo ===")
+        repo = Repo(test_dir)
+        with repo.state:
+            # Force state update on the data directory
+            data_path = os.path.join(test_dir, "data")
+            print(f"Updating state for: {data_path}")
+            md5 = repo.state.update(data_path)
+            print(f"Directory MD5: {md5}")
+        
+        # Run status again after "reboot"
+        print("\n=== Third run of dvc status (after 'reboot') ===")
+        ret = main(["status"])
+        if ret != 0:
+            raise Exception("Third status failed")
+            
+    finally:
+        # Cleanup
+        if test_dir and os.path.exists(test_dir):
+            shutil.rmtree(test_dir)
+            print(f"\nCleaned up test directory: {test_dir}")
+
+if __name__ == "__main__":
+    test_md5_recomputation()

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""
+Edge case tests for the AsyncIOThreadSafeScheduler fix.
+"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_rapid_disposal():
+    """Test rapid scheduling and disposal."""
+    print("Testing rapid scheduling and disposal...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    try:
+        disposables = []
+        
+        # Rapidly schedule and dispose many actions
+        for i in range(100):
+            def action(scheduler, state):
+                pass  # Do nothing
+                
+            disposable = scheduler.schedule_relative(0.1, action)
+            disposables.append(disposable)
+        
+        # Rapidly dispose all
+        start_time = time.time()
+        for disposable in disposables:
+            disposable.dispose()
+        elapsed = time.time() - start_time
+        
+        # Let the loop process cancellations
+        loop.run_until_complete(asyncio.sleep(0.01))
+        
+        print(f"Disposed {len(disposables)} actions in {elapsed:.4f} seconds")
+        assert elapsed < 1.0  # Should be fast, not blocking
+        print("SUCCESS: Rapid disposal works")
+        return True
+        
+    except Exception as e:
+        print(f"FAILURE: Error in rapid disposal test: {e}")
+        return False
+    finally:
+        loop.close()
+
+def test_nested_scheduling():
+    """Test nested scheduling scenario similar to the original issue."""
+    print("Testing nested scheduling...")
+    
+    completed = threading.Event()
+    result = {'success': False}
+    
+    def run_test():
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            scheduler = AsyncIOThreadSafeScheduler(loop)
+
+            src = Subject()
+            message_count = [0]
+
+            def handler(msg):
+                message_count[0] += 1
+                print(f"Handler: {msg} (count: {message_count[0]})")
+                
+                # Push back to stream if not too many
+                if message_count[0] < 10:
+                    src.on_next(f"{msg}+")
+
+            # Chain multiple operators that use scheduling
+            obs = src.pipe(
+                ops.delay(0.01, scheduler=scheduler),
+                ops.map(lambda x: f"[{x}]"),
+                ops.delay(0.01, scheduler=scheduler),
+                ops.map(lambda x: f"{{x}}")
+            )
+            obs.subscribe(handler)
+
+            def stop_test():
+                loop.stop()
+                result['success'] = True
+                completed.set()
+
+            loop.call_later(0.5, stop_test)  # Stop after 500ms
+            loop.call_soon(src.on_next, "START")
+
+            loop.run_forever()
+            
+        except Exception as e:
+            print(f"Error: {e}")
+            completed.set()
+        finally:
+            try:
+                loop.close()
+            except:
+                pass
+
+    test_thread = threading.Thread(target=run_test)
+    test_thread.daemon = True
+    test_thread.start()
+    
+    if completed.wait(timeout=2.0):
+        if result['success']:
+            print("SUCCESS: Nested scheduling works")
+            return True
+        else:
+            print("FAILURE: Nested scheduling failed")
+            return False
+    else:
+        print("FAILURE: Nested scheduling timed out")
+        return False
+
+if __name__ == "__main__":
+    print("=" * 50)
+    print("EDGE CASE TESTS FOR DEADLOCK FIX")
+    print("=" * 50)
+    
+    test1_success = test_rapid_disposal()
+    print()
+    test2_success = test_nested_scheduling()
+    print()
+    
+    overall_success = test1_success and test2_success
+    
+    print("=" * 50)
+    print(f"EDGE CASE TEST RESULT: {'PASS' if overall_success else 'FAIL'}")
+    print("=" * 50)
+    
+    exit(0 if overall_success else 1)

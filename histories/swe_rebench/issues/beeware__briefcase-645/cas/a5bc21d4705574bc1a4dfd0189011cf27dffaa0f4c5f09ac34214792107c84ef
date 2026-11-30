@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with leftover install artifacts when updating app_packages.
+This script simulates what happens when briefcase update -d is called.
+"""
+
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+import os
+import toml
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """Mock command to simulate the issue"""
+    
+    def __init__(self, base_path):
+        # Initialize with minimal apps dict
+        super().__init__(base_path=base_path, apps={})
+        
+        # Mock some required attributes
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.bundle'.format(app=app)
+        
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.binary'.format(app=app)
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+
+def setup_bundle_structure(bundle_path):
+    """Setup the required bundle structure with briefcase.toml"""
+    # Create required directories
+    (bundle_path / 'path' / 'to' / 'app').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'app_packages').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'support').mkdir(parents=True, exist_ok=True)
+    
+    # Create briefcase.toml with path index
+    with (bundle_path / 'briefcase.toml').open('w') as f:
+        index = {
+            'paths': {
+                'app_path': 'path/to/app',
+                'app_packages_path': 'path/to/app_packages',
+                'support_path': 'path/to/support',
+            }
+        }
+        toml.dump(index, f)
+
+
+def create_mock_app_packages(app_packages_path):
+    """Create mock old artifacts that would be left behind"""
+    app_packages_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create some old dist-info directories
+    (app_packages_path / "requests-2.25.0.dist-info").mkdir()
+    (app_packages_path / "urllib3-1.26.0.dist-info").mkdir()
+    
+    # Create some old .so files
+    (app_packages_path / "old_module.so").touch()
+    (app_packages_path / "another_old.so").touch()
+    
+    # Create some regular Python files
+    (app_packages_path / "some_module.py").write_text("# old module")
+    
+    print(f"Created mock old artifacts in {app_packages_path}")
+    print("Contents before update:")
+    for item in sorted(app_packages_path.iterdir()):
+        print(f"  {item.name}")
+
+
+def main():
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in temporary directory: {temp_path}")
+        
+        # Create mock command
+        command = MockCreateCommand(base_path=temp_path)
+        
+        # Create a mock app
+        app = AppConfig(
+            app_name='my-app',
+            formal_name='My App',
+            bundle='com.example',
+            version='1.2.3',
+            description='This is a simple app',
+            sources=['src/my_app'],
+            requires=['requests']  # Simple dependency
+        )
+        
+        # Register the app
+        command.apps['my-app'] = app
+        
+        # Create the bundle directory structure
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        # Get the app_packages path
+        app_packages_path = command.app_packages_path(app)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Create mock old artifacts
+        create_mock_app_packages(app_packages_path)
+        
+        # Simulate calling install_app_dependencies (what briefcase update -d does)
+        print("\n--- Calling install_app_dependencies ---")
+        
+        # Since we're mocking, let's just call the actual method but catch the subprocess error
+        try:
+            command.install_app_dependencies(app)
+        except Exception as e:
+            print(f"Expected error during pip install (since we're not actually installing): {type(e).__name__}")
+            # This is expected since we don't have real pip or network access
+            pass
+            
+        # Check what's left behind
+        print("\nContents after install_app_dependencies:")
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                print(f"  {item.name}")
+                
+            # Count dist-info directories and .so files
+            dist_info_dirs = list(app_packages_path.glob("*.dist-info"))
+            so_files = list(app_packages_path.glob("*.so"))
+            
+            print(f"\nFound {len(dist_info_dirs)} dist-info directories")
+            print(f"Found {len(so_files)} .so files")
+            
+            # The issue is that the old artifacts are still there
+            if len(dist_info_dirs) > 0 or len(so_files) > 0:
+                print("\n❌ ISSUE REPRODUCED: Old artifacts were not cleaned up!")
+                print("These artifacts would accumulate over time with repeated updates.")
+                print("Expected behavior: app_packages directory should be completely cleared before reinstalling.")
+                return True
+            else:
+                print("\n✅ No old artifacts found (this would indicate the fix is working)")
+                return False
+        else:
+            print("App packages directory doesn't exist")
+            return False
+
+
+if __name__ == "__main__":
+    reproduced = main()
+    if reproduced:
+        print("\n🔍 The issue has been successfully reproduced!")
+        sys.exit(1)  # Exit with error code to indicate issue exists
+    else:
+        print("\n✅ No issue found (or fix is already in place)")
+        sys.exit(0)

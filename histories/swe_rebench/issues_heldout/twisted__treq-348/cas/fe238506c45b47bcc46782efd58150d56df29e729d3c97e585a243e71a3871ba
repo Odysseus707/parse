@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Fixed script to reproduce and verify the issue where treq.collect() 
+closes the HTTP transport when the collector function throws an exception.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.protocol import Protocol
+
+# Import the treq content module
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_closes_transport():
+    """Test that when collector throws exception, transport is closed."""
+    
+    print("Testing collector exception handling in full treq.collect() flow...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector failed!")
+        
+    # Mock the transport - but we need to attach it to the RIGHT protocol
+    mock_body_collector_transport = mock.Mock()
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    # The protocol created is _BodyBufferingProtocol, which wraps _BodyCollector
+    if protocol:
+        print(f"Buffering protocol created: {protocol}")
+        print(f"Buffering protocol type: {type(protocol)}")
+        
+        # Get the inner _BodyCollector protocol
+        if hasattr(protocol, 'original'):
+            body_collector = protocol.original
+            print(f"Inner BodyCollector: {body_collector}")
+            
+            # Attach transport to the actual _BodyCollector (this is what Twisted does)
+            body_collector.transport = mock_body_collector_transport
+            print(f"Transport attached to BodyCollector: {mock_body_collector_transport}")
+    
+    # Simulate receiving data - this should trigger the exception
+    try:
+        if protocol:
+            protocol.dataReceived(b'some data')
+            print("ERROR: Expected exception was not raised!")
+            return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        # Check if transport was closed on the BodyCollector
+        if mock_body_collector_transport.loseConnection.called:
+            print("SUCCESS: Transport was closed when collector threw exception")
+            return True
+        else:
+            print("FAILURE: Transport was NOT closed when collector threw exception")
+            return False
+    
+    print("ERROR: Something unexpected happened")
+    return False
+
+
+def test_normal_collection():
+    """Test normal collection works as expected."""
+    
+    print("\nTesting normal collection...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a normal collector
+    collected_data = []
+    def normal_collector(data):
+        collected_data.append(data)
+        
+    # Call collect
+    d = collect(buffered_response, normal_collector)
+    
+    # Simulate receiving data
+    if protocol:
+        protocol.dataReceived(b'data1')
+        protocol.dataReceived(b'data2')
+        protocol.connectionLost(Failure(ResponseDone()))
+    
+    # Check results
+    result = []
+    d.addCallback(result.append)
+    
+    if collected_data == [b'data1', b'data2']:
+        print("SUCCESS: Normal collection works")
+        return True
+    else:
+        print(f"FAILURE: Expected [b'data1', b'data2'], got {collected_data}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing treq.collect() transport closure fix\n")
+    
+    # Test normal case first
+    normal_works = test_normal_collection()
+    
+    # Test the fixed case
+    exception_handled = test_collector_exception_closes_transport()
+    
+    print(f"\nResults:")
+    print(f"Normal collection: {'PASS' if normal_works else 'FAIL'}")
+    print(f"Exception handling: {'PASS' if exception_handled else 'FAIL'}")
+    
+    if exception_handled:
+        print("\nThe fix is working: transport is closed when collector throws!")
+        sys.exit(0)
+    else:
+        print("\nThe fix is NOT working!")
+        sys.exit(1)

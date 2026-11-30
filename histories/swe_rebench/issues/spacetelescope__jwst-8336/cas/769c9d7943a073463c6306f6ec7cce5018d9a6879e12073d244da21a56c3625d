@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Proper test that accounts for spatial neighbor propagation.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+# Constants
+GOOD = dqflags.group["GOOD"]
+DNU = dqflags.group["DO_NOT_USE"] 
+CHLO = dqflags.group["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def create_simple_ramp_model(ngroups=5, nints=1, nrows=1, ncols=1):
+    """Create a simple ramp model for testing."""
+    data = np.zeros((nints, ngroups, nrows, ncols), dtype=np.float32)
+    err = np.zeros((nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros((nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros((nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    return ramp_model
+
+def test_isolated_pixel():
+    """Test with isolated pixel (no neighbors to contaminate)."""
+    print("Test: Isolated pixel in larger array")
+    
+    ngroups, nints, nrows, ncols = 4, 1, 3, 3
+    ramp_model = create_simple_ramp_model(ngroups, nints, nrows, ncols)
+    signal_threshold = 1000.0
+    
+    # Only center pixel [1,1] exceeds threshold in group 1
+    ramp_model.data[0, 1, 1, 1] = 1200.0
+    # Other pixels are below threshold
+    ramp_model.data[0, :, :, :] = np.where(ramp_model.data[0, :, :, :] == 0, 500.0, ramp_model.data[0, :, :, :])
+    
+    print("Center pixel [1,1] data:", ramp_model.data[0, :, 1, 1])
+    print("Other pixels data (examples):")
+    print("  [0,0]:", ramp_model.data[0, :, 0, 0])
+    print("  [0,1]:", ramp_model.data[0, :, 0, 1])
+    print("  [1,0]:", ramp_model.data[0, :, 1, 0])
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    print("\nOutput GROUPDQ for center pixel [1,1]:")
+    for i in range(ngroups):
+        val = out_model.groupdq[0, i, 1, 1]
+        flags = []
+        if val & CHLO:
+            flags.append("CHARGELOSS")
+        if val & DNU:
+            flags.append("DNU")
+        if val == GOOD:
+            flags.append("GOOD")
+        print(f"  Group {i}: {val}({','.join(flags)})")
+    
+    print("\nOutput GROUPDQ for neighbor pixel [1,0] (should get spatial propagation):")
+    for i in range(ngroups):
+        val = out_model.groupdq[0, i, 1, 0]
+        flags = []
+        if val & CHLO:
+            flags.append("CHARGELOSS")
+        if val & DNU:
+            flags.append("DNU")
+        if val == GOOD:
+            flags.append("GOOD")
+        print(f"  Group {i}: {val}({','.join(flags)})")
+        
+    print("\nOutput GROUPDQ for distant pixel [0,0] (should NOT get spatial propagation):")
+    for i in range(ngroups):
+        val = out_model.groupdq[0, i, 0, 0]
+        flags = []
+        if val & CHLO:
+            flags.append("CHARGELOSS")
+        if val & DNU:
+            flags.append("DNU")
+        if val == GOOD:
+            flags.append("GOOD")
+        print(f"  Group {i}: {val}({','.join(flags)})")
+    
+    # Test temporal propagation for center pixel [1,1]:
+    # Group 1: CHARGELOSS (threshold exceeded)
+    # Groups 2,3: CHARGELOSS (temporal propagation)
+    expected_center = [GOOD, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    actual_center = [out_model.groupdq[0, i, 1, 1] for i in range(ngroups)]
+    
+    # Test that distant pixel [0,0] remains clean (no spatial or temporal propagation)
+    expected_distant = [GOOD, GOOD, GOOD, GOOD]
+    actual_distant = [out_model.groupdq[0, i, 0, 0] for i in range(ngroups)]
+    
+    success_center = expected_center == actual_center
+    success_distant = expected_distant == actual_distant
+    
+    print(f"\nCenter pixel temporal propagation: {'PASS' if success_center else 'FAIL'}")
+    if not success_center:
+        print(f"  Expected: {expected_center}")
+        print(f"  Actual:   {actual_center}")
+        
+    print(f"Distant pixel isolation: {'PASS' if success_distant else 'FAIL'}")
+    if not success_distant:
+        print(f"  Expected: {expected_distant}")
+        print(f"  Actual:   {actual_distant}")
+    
+    return success_center and success_distant
+
+if __name__ == "__main__":
+    success = test_isolated_pixel()
+    print(f"\nOverall test result: {'PASS' if success else 'FAIL'}")
+    exit(0 if success else 1)

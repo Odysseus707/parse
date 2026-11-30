@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the collect fix
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone, ResponseFailed
+from twisted.internet.error import ConnectionLost
+
+from treq.content import collect, _BodyCollector
+
+
+def test_connection_lost_after_collector_exception():
+    """Test that connectionLost doesn't double-fire the deferred after collector exception"""
+    print("Testing connectionLost after collector exception...")
+    
+    # Set up protocol with transport
+    finished_d = Deferred()
+    collector_called = [False]  # Use list to modify in closure
+    
+    def faulty_collector(data):
+        collector_called[0] = True
+        raise RuntimeError("Collector error")
+    
+    protocol = _BodyCollector(finished_d, faulty_collector)
+    
+    # Set up mock transport
+    class MockTransport:
+        def __init__(self):
+            self.loseConnection_called = False
+            
+        def loseConnection(self):
+            self.loseConnection_called = True
+    
+    protocol.transport = MockTransport()
+    
+    # Trigger collector exception
+    print("Triggering collector exception...")
+    protocol.dataReceived(b"test data")
+    
+    assert collector_called[0], "Collector should have been called"
+    assert protocol.transport.loseConnection_called, "Transport should be closed"
+    assert finished_d.called, "Deferred should be fired"
+    assert isinstance(finished_d.result, Failure), "Deferred should fail"
+    assert finished_d.result.check(RuntimeError), "Should fail with RuntimeError"
+    
+    print("✓ Collector exception handled correctly")
+    
+    # Now simulate connectionLost - this should NOT double-fire the deferred
+    print("Simulating connectionLost after collector exception...")
+    connection_lost_reason = Failure(ConnectionLost("Connection lost"))
+    
+    # This should not raise AlreadyCalledError
+    try:
+        protocol.connectionLost(connection_lost_reason)
+        print("✓ connectionLost handled without double-firing deferred")
+    except Exception as e:
+        print(f"✗ connectionLost failed: {e}")
+        raise
+    
+    # Deferred should still be in the same failed state
+    assert finished_d.called, "Deferred should still be fired"
+    assert isinstance(finished_d.result, Failure), "Deferred should still fail"
+    assert finished_d.result.check(RuntimeError), "Should still fail with original RuntimeError"
+    
+    print("✓ SUCCESS: No double-firing of deferred")
+    return True
+
+
+def test_multiple_data_chunks_before_exception():
+    """Test behavior with multiple data chunks where exception happens on second chunk"""
+    print("\nTesting multiple data chunks...")
+    
+    finished_d = Deferred()
+    call_count = 0
+    call_data = []
+    
+    def selective_collector(data):
+        nonlocal call_count
+        call_count += 1
+        call_data.append(data)
+        print(f"Collector call #{call_count}: {data}")
+        
+        if call_count == 2:
+            raise ValueError("Fail on second chunk")
+        # First call succeeds
+    
+    protocol = _BodyCollector(finished_d, selective_collector)
+    
+    # Set up mock transport
+    class MockTransport:
+        def __init__(self):
+            self.loseConnection_called = False
+            
+        def loseConnection(self):
+            self.loseConnection_called = True
+    
+    protocol.transport = MockTransport()
+    
+    # First chunk should succeed
+    print("Sending first chunk...")
+    protocol.dataReceived(b"first chunk")
+    assert call_count == 1
+    assert call_data == [b"first chunk"]
+    assert not finished_d.called, "Deferred should not be fired yet"
+    assert not protocol.transport.loseConnection_called, "Transport should not be closed yet"
+    print("✓ First chunk processed successfully")
+    
+    # Second chunk should trigger exception
+    print("Sending second chunk (should trigger exception)...")
+    protocol.dataReceived(b"second chunk")
+    
+    assert call_count == 2
+    assert call_data == [b"first chunk", b"second chunk"]
+    assert protocol.transport.loseConnection_called, "Transport should be closed"
+    assert finished_d.called, "Deferred should be fired"
+    assert isinstance(finished_d.result, Failure), "Deferred should fail"
+    assert finished_d.result.check(ValueError), "Should fail with ValueError"
+    
+    print("✓ Second chunk triggered proper exception handling")
+    return True
+
+
+def test_normal_flow_unchanged():
+    """Test that normal successful flow is unchanged"""
+    print("\nTesting normal successful flow...")
+    
+    finished_d = Deferred()
+    data_received = []
+    
+    def normal_collector(data):
+        data_received.append(data)
+        print(f"Normal collector: {data}")
+    
+    protocol = _BodyCollector(finished_d, normal_collector)
+    
+    # Normal data flow
+    protocol.dataReceived(b"data1")
+    protocol.dataReceived(b"data2")
+    
+    assert data_received == [b"data1", b"data2"]
+    assert not finished_d.called, "Deferred should not be fired yet"
+    
+    # Normal connection completion
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    assert finished_d.called, "Deferred should be fired"
+    assert finished_d.result is None, "Deferred should succeed with None"
+    
+    print("✓ Normal flow works correctly")
+    return True
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for collect fix")
+    print("=" * 40)
+    
+    try:
+        test1 = test_connection_lost_after_collector_exception()
+        test2 = test_multiple_data_chunks_before_exception()
+        test3 = test_normal_flow_unchanged()
+        
+        print("\n" + "=" * 40)
+        print("EDGE CASE TESTS SUMMARY:")
+        print(f"connectionLost after exception: {'PASS' if test1 else 'FAIL'}")
+        print(f"Multiple chunks handling: {'PASS' if test2 else 'FAIL'}")
+        print(f"Normal flow preserved: {'PASS' if test3 else 'FAIL'}")
+        
+        if all([test1, test2, test3]):
+            print("\n🎉 ALL EDGE CASE TESTS PASSED!")
+        else:
+            print("\n❌ SOME EDGE CASE TESTS FAILED")
+            
+    except Exception as e:
+        print(f"\n💥 EDGE CASE TEST ERROR: {e}")
+        import traceback
+        traceback.print_exc()

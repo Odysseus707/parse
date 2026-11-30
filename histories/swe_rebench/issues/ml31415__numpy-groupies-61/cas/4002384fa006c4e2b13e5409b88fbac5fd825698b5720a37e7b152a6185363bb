@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+
+import numpy as np
+from numpy_groupies.utils_numpy import input_validation
+from numpy_groupies.aggregate_numba import get_funcs
+
+print("Debugging aggregation correctness")
+print("=" * 50)
+
+# Test data from the issue
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+func = 'nanmax'
+fill_value = np.nan
+axis = 0
+
+print("Step 1: Input validation")
+iv = input_validation(group_idx, x, size=None, order='C', axis=axis, check_bounds=False, func=func)
+group_idx_processed, a_processed, flat_size, ndim_idx, size, unravel_shape = iv
+
+print("Step 2: Manual tracking of what should happen")
+
+# Create mapping from linear index to (original_group, column)
+linear_to_orig_group_col = {}
+for i in range(len(a_processed)):
+    linear_idx = group_idx_processed[i]
+    value = a_processed[i]
+    pos_2d = np.unravel_index(i, x.shape)
+    orig_row, orig_col = pos_2d
+    orig_group = group_idx[orig_row]
+    
+    if linear_idx not in linear_to_orig_group_col:
+        linear_to_orig_group_col[linear_idx] = []
+    linear_to_orig_group_col[linear_idx].append({
+        'value': value,
+        'orig_group': orig_group,
+        'orig_col': orig_col,
+        'pos_2d': pos_2d
+    })
+    
+    group_2d = np.unravel_index(linear_idx, [3, 2])
+    print(f"  a_processed[{i:2d}] = {value:>4} from x{pos_2d} (orig_group={orig_group}) → linear_idx={linear_idx:2d} (group{group_2d})")
+
+print("\nGrouping by linear index:")
+for linear_idx in sorted(linear_to_orig_group_col.keys()):
+    entries = linear_to_orig_group_col[linear_idx]
+    group_2d = np.unravel_index(linear_idx, [3, 2])
+    values = [e['value'] for e in entries]
+    orig_groups = [e['orig_group'] for e in entries]
+    orig_cols = [e['orig_col'] for e in entries]
+    print(f"  Linear {linear_idx:2d} (group{group_2d}): values={values} from orig_groups={orig_groups}, orig_cols={orig_cols}")
+    # All original groups should be the same!
+    if len(set(orig_groups)) > 1:
+        print(f"    *** ERROR: Mixed original groups! {set(orig_groups)}")
+    nanmax_result = np.nanmax(values)
+    print(f"    → nanmax = {nanmax_result}")
+
+print("\nExpected aggregation results by original group:")
+# Group 0: x[3,:] = [nan, 3] → nanmax = [nan, 3]  
+# Group 1: x[0,:] and x[4,:] = [1, 2] and [8, 7] → nanmax = [8, 7]
+# Group 2: x[1,:] and x[2,:] = [4, 4] and [5, 2] → nanmax = [5, 4]
+
+expected_by_orig_group = {
+    0: [np.nan, 3],
+    1: [8, 7], 
+    2: [5, 4]
+}
+
+for orig_group in sorted(expected_by_orig_group.keys()):
+    print(f"  Original group {orig_group}: {expected_by_orig_group[orig_group]}")
+
+print("\nActual aggregation results by linear index:")
+_impl_dict = get_funcs()
+nanmax_func = _impl_dict[func]
+raw_result = nanmax_func(group_idx_processed, a_processed, size=flat_size, fill_value=fill_value, order='C', dtype=None, axis=None)
+print("  Raw result:", raw_result)
+
+print("\nMapping actual results to expected format:")
+# We need to map linear indices back to (orig_group, column) format
+actual_mapped = {}
+for linear_idx in range(len(raw_result)):
+    if linear_idx in linear_to_orig_group_col:
+        entries = linear_to_orig_group_col[linear_idx]
+        orig_group = entries[0]['orig_group']  # All should be same
+        group_2d = np.unravel_index(linear_idx, [3, 2])
+        column = group_2d[1]
+        value = raw_result[linear_idx]
+        
+        if orig_group not in actual_mapped:
+            actual_mapped[orig_group] = [None, None]
+        actual_mapped[orig_group][column] = value
+
+print("  Actual results mapped to original groups:")
+for orig_group in sorted(actual_mapped.keys()):
+    print(f"    Original group {orig_group}: {actual_mapped[orig_group]}")
+
+print("\nComparison:")
+all_correct = True
+for orig_group in sorted(expected_by_orig_group.keys()):
+    expected = expected_by_orig_group[orig_group]
+    actual = actual_mapped.get(orig_group, [None, None])
+    match = np.array_equal(expected, actual, equal_nan=True)
+    status = "✓" if match else "✗"
+    print(f"  Group {orig_group}: expected={expected}, actual={actual} {status}")
+    if not match:
+        all_correct = False
+
+print(f"\nOverall result: {'CORRECT' if all_correct else 'INCORRECT'}")
+
+print("\nReshaped result (what user sees):")
+reshaped = raw_result.reshape(size)
+print(reshaped)
+
+print("\nExpected reshaped result:")
+expected_reshaped = np.array([[np.nan,  3.],
+                              [ 8.,  7.],
+                              [ 5.,  4.]])
+print(expected_reshaped)

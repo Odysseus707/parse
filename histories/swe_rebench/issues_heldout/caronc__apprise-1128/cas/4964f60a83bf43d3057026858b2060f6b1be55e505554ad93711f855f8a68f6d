@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""
+Test to verify that transaction ID counter resets on new login sessions.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+import requests
+
+
+def test_login_reset():
+    """Test that transaction ID counter resets when new login occurs."""
+    
+    print("=== Test Login Reset Behavior ===")
+    
+    # Create first Matrix notification instance
+    obj1 = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#testroom'],
+        version='3'  # Matrix v3
+    )
+    
+    # Mock responses
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#testroom:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    mock_response = MagicMock()
+    mock_response.content = str(response_obj).replace("'", '"').encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track transaction IDs
+    transaction_ids = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests to capture transaction IDs."""
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            transaction_ids.append(int(txn_id))
+            print(f"Transaction ID used: {txn_id}")
+        return mock_response
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests."""
+        return mock_response
+        
+    def track_get(url, *args, **kwargs):
+        """Track GET requests."""
+        return mock_response
+    
+    print("\n--- Using first instance ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        # Send 3 messages with first instance
+        for i in range(3):
+            result = obj1.send(body=f"Instance 1 - Message {i+1}")
+            print(f"Message {i+1}: {'✓' if result else '✗'}")
+    
+    print(f"Transaction IDs from first instance: {transaction_ids}")
+    
+    print("\n--- Creating fresh instance (simulating new session) ---")
+    # Create a completely new instance (simulating app restart)
+    obj2 = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#testroom'],
+        version='3'
+    )
+    
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        # Send 2 messages with second instance
+        for i in range(2):
+            result = obj2.send(body=f"Instance 2 - Message {i+1}")
+            print(f"Message {i+1}: {'✓' if result else '✗'}")
+    
+    print(f"All transaction IDs: {transaction_ids}")
+    print(f"Transaction IDs from second instance: {transaction_ids[3:]}")
+    
+    # Verify first instance used 0,1,2
+    if transaction_ids[:3] == [0, 1, 2]:
+        print("✅ First instance used sequential IDs: 0, 1, 2")
+    else:
+        print(f"❌ First instance IDs incorrect: expected [0,1,2], got {transaction_ids[:3]}")
+        return False
+    
+    # Verify second instance started from 0 again (because it's a new instance)
+    if transaction_ids[3:5] == [0, 1]:
+        print("✅ Second instance started from 0: 0, 1")
+    else:
+        print(f"❌ Second instance IDs incorrect: expected [0,1], got {transaction_ids[3:5]}")
+        return False
+    
+    print("\n✅ Login reset behavior verified!")
+    return True
+
+
+def test_manual_login_reset():
+    """Test manual login reset functionality."""
+    
+    print("\n=== Test Manual Login Reset ===")
+    
+    # Create Matrix notification instance
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#testroom'],
+        version='3'
+    )
+    
+    # Mock responses
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#testroom:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    mock_response = MagicMock()
+    mock_response.content = str(response_obj).replace("'", '"').encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track transaction IDs
+    transaction_ids = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests."""
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            transaction_ids.append(int(txn_id))
+            print(f"Transaction ID used: {txn_id}")
+        return mock_response
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests."""
+        return mock_response
+        
+    def track_get(url, *args, **kwargs):
+        """Track GET requests."""
+        return mock_response
+    
+    print("\n--- Initial messages ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        # Send 3 messages
+        for i in range(3):
+            result = obj.send(body=f"Initial message {i+1}")
+    
+    print(f"Initial transaction IDs: {transaction_ids}")
+    
+    print("\n--- Manually trigger login reset ---")
+    # Clear access token to force re-login
+    obj.access_token = None
+    
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        # Send 2 more messages (this will trigger login)
+        for i in range(2):
+            result = obj.send(body=f"After login reset - Message {i+1}")
+    
+    print(f"All transaction IDs: {transaction_ids}")
+    
+    # Verify counter reset worked
+    if transaction_ids[:3] == [0, 1, 2] and transaction_ids[3:5] == [0, 1]:
+        print("✅ Manual login reset worked - counter restarted from 0")
+        return True
+    else:
+        print(f"❌ Login reset failed. Expected [0,1,2,0,1], got {transaction_ids}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_login_reset()
+    success2 = test_manual_login_reset()
+    
+    if success1 and success2:
+        print("\n🎉 All login reset tests passed!")
+        sys.exit(0)
+    else:
+        print("\n💥 Some tests failed!")
+        sys.exit(1)

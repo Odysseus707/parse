@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Test for the setuptools_scm regression fix.
+Tests that PKG-INFO fallback works when archival parsing returns placeholder versions.
+"""
+
+import os
+import tempfile
+from pathlib import Path
+from setuptools_scm import get_version
+from setuptools_scm.config import Configuration
+
+
+def test_pkg_info_fallback_skips_placeholders():
+    """Test that PKG-INFO fallback works when git archival returns placeholder versions."""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_dir = Path(temp_dir) / "test_package"
+        test_dir.mkdir()
+        
+        # Create .git_archival.txt with placeholder/unsubstituted content
+        # This simulates what happens in real tarballs from GitHub/etc
+        archival_content = """ref-names: $Format:%D$
+node: $Format:%H$
+"""
+        (test_dir / ".git_archival.txt").write_text(archival_content)
+        
+        # Create PKG-INFO with the correct version
+        pkg_info_content = """Metadata-Version: 2.1
+Name: test-package
+Version: 1.2.3
+"""
+        (test_dir / "PKG-INFO").write_text(pkg_info_content)
+        
+        # Change to test directory
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(test_dir)
+            
+            # This should return the PKG-INFO version, not "0.0" from archival parsing
+            version = get_version(
+                root=".",
+                fallback_root="."
+            )
+            
+            assert version == "1.2.3", f"Expected 1.2.3, got {version}"
+            
+            # Also test with explicit configuration
+            config = Configuration(root=".", fallback_root=".")
+            version2 = get_version(root=".", fallback_root=".")
+            assert version2 == "1.2.3", f"Expected 1.2.3, got {version2}"
+            
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_archival_with_real_data_still_works():
+    """Test that archival parsing with real data still works (not treated as placeholder)."""
+    
+    from setuptools_scm.git import archival_to_version
+    
+    # Test case with real archival data that should produce meaningful version
+    real_archival_data = {
+        "ref-names": "tag: v2.1.0, origin/main, HEAD"
+    }
+    
+    config = Configuration()
+    version_obj = archival_to_version(real_archival_data, config=config)
+    
+    assert version_obj is not None, "Should return a version object"
+    assert str(version_obj.tag) == "2.1.0", f"Expected 2.1.0, got {version_obj.tag}"
+    # Should NOT be marked as placeholder
+    assert not getattr(version_obj, '_placeholder', False), "Should not be marked as placeholder"
+
+
+def test_archival_with_only_node_is_placeholder():
+    """Test that archival with only node data is marked as placeholder."""
+    
+    from setuptools_scm.git import archival_to_version
+    
+    # Test case like the one in existing tests - only node, no meaningful version data
+    node_only_data = {
+        "node": "abc123def456"
+    }
+    
+    config = Configuration()
+    version_obj = archival_to_version(node_only_data, config=config)
+    
+    assert version_obj is not None, "Should return a version object"
+    assert str(version_obj.tag) == "0.0", f"Expected 0.0, got {version_obj.tag}"
+    # SHOULD be marked as placeholder
+    assert getattr(version_obj, '_placeholder', False), "Should be marked as placeholder"
+
+
+if __name__ == "__main__":
+    test_pkg_info_fallback_skips_placeholders()
+    test_archival_with_real_data_still_works()
+    test_archival_with_only_node_is_placeholder()
+    print("All tests passed!")

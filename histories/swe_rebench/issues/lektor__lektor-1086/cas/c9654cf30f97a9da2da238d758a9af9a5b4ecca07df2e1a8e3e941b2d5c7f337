@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Test edge cases for the TypeError fix."""
+
+import tempfile
+import os
+import warnings
+from lektor.pluginsystem import Plugin, PluginController
+from lektor.environment import Environment
+from lektor.project import Project
+
+
+class SignatureMismatchPlugin(Plugin):
+    """Plugin with genuine signature mismatch."""
+    name = "Signature Mismatch Plugin"
+    
+    def on_test_event(self):
+        # Old style - no extra parameters accepted
+        return "signature mismatch result"
+
+
+class IntentionalTypeErrorPlugin(Plugin):
+    """Plugin that raises TypeError with signature-like message."""
+    name = "Intentional TypeError Plugin"
+    
+    def on_test_event(self, **extra):
+        # This will raise TypeError with "unexpected keyword argument" in the message
+        # but it's intentional, not a real signature issue
+        raise TypeError("Unexpected keyword argument 'foo' received")
+
+
+class GenuineTypeErrorPlugin(Plugin):
+    """Plugin that raises a genuine TypeError for business logic."""
+    name = "Genuine TypeError Plugin"
+    
+    def on_test_event(self, **extra):
+        # This raises a TypeError that's not related to signatures
+        raise TypeError("Value must be a string, got int")
+
+
+def test_signature_mismatch():
+    """Test that genuine signature mismatches still work."""
+    print("=== Testing Genuine Signature Mismatch ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        proj_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(proj_file, 'w') as f:
+            f.write('[project]\nname = Test\n')
+        os.makedirs(os.path.join(temp_dir, 'configs'), exist_ok=True)
+        
+        project = Project.from_file(proj_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin('sigmismatch', SignatureMismatchPlugin)
+        
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            result = plugin_controller.emit('test-event')
+            
+            if (len(w) > 0 and issubclass(w[0].category, DeprecationWarning) and
+                'does not accept extra_flags' in str(w[0].message)):
+                print("✅ SUCCESS: Signature mismatch properly handled with deprecation warning")
+                print("   Result:", result)
+                return True
+            else:
+                print("❌ FAILED: Signature mismatch not handled correctly")
+                return False
+
+
+def test_intentional_typeerror():
+    """Test TypeError with signature-like message but intentional."""
+    print("\n=== Testing Intentional TypeError (signature-like message) ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        proj_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(proj_file, 'w') as f:
+            f.write('[project]\nname = Test\n')
+        os.makedirs(os.path.join(temp_dir, 'configs'), exist_ok=True)
+        
+        project = Project.from_file(proj_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin('intentional', IntentionalTypeErrorPlugin)
+        
+        try:
+            result = plugin_controller.emit('test-event')
+            print("❌ FAILED: Should have raised TypeError")
+            return False
+        except TypeError as e:
+            if "unexpected keyword argument" in str(e).lower():
+                print("✅ SUCCESS: Intentional TypeError with signature-like message properly raised")
+                return True
+            else:
+                print("❌ FAILED: Wrong TypeError message:", str(e))
+                return False
+
+
+def test_genuine_typeerror():
+    """Test genuine TypeError not related to signatures."""
+    print("\n=== Testing Genuine TypeError (business logic) ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        proj_file = os.path.join(temp_dir, "test.lektorproject")
+        with open(proj_file, 'w') as f:
+            f.write('[project]\nname = Test\n')
+        os.makedirs(os.path.join(temp_dir, 'configs'), exist_ok=True)
+        
+        project = Project.from_file(proj_file)
+        env = Environment(project)
+        plugin_controller = PluginController(env)
+        plugin_controller.instanciate_plugin('genuine', GenuineTypeErrorPlugin)
+        
+        try:
+            result = plugin_controller.emit('test-event')
+            print("❌ FAILED: Should have raised TypeError")
+            return False
+        except TypeError as e:
+            if "value must be a string" in str(e).lower():
+                print("✅ SUCCESS: Genuine TypeError properly raised")
+                return True
+            else:
+                print("❌ FAILED: Wrong TypeError message:", str(e))
+                return False
+
+
+if __name__ == "__main__":
+    print("Running edge case tests...\n")
+    
+    test1 = test_signature_mismatch()
+    test2 = test_intentional_typeerror() 
+    test3 = test_genuine_typeerror()
+    
+    print("\n" + "="*60)
+    if test1 and test2 and test3:
+        print("🎉 ALL EDGE CASE TESTS PASSED!")
+    else:
+        print("❌ SOME EDGE CASE TESTS FAILED!")
+        if not test1:
+            print("❌ Signature mismatch test failed")
+        if not test2:
+            print("❌ Intentional TypeError test failed")
+        if not test3:
+            print("❌ Genuine TypeError test failed")

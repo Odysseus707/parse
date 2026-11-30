@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Regression test for the mbedtools clone issue.
+Tests that URLs with trailing slashes in .lib files are normalized.
+"""
+
+import tempfile
+import sys
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+
+# Add the src directory to the path so we can import mbed_tools
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from mbed_tools.project._internal.libraries import MbedLibReference, LibraryReferences
+from mbed_tools.project._internal import git_utils
+
+def test_trailing_slash_in_lib_file():
+    """Test that .lib files with trailing slashes in URLs work correctly."""
+    print("Testing .lib file with trailing slash URL...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        program_root = temp_path / "test_program"
+        program_root.mkdir()
+        
+        # Create a .lib file with trailing slash (like mbed-os.lib)
+        lib_content = "https://github.com/ARMmbed/mbed-os/#17dc3dc2e6e2817a8bd3df62f38583319f0e4fed"
+        lib_file = program_root / "mbed-os.lib"
+        lib_file.write_text(lib_content)
+        
+        # Create the library reference
+        lib_ref = MbedLibReference(
+            reference_file=lib_file,
+            source_code_path=program_root / "mbed-os"
+        )
+        
+        # Get the git reference - this should now normalize the URL
+        git_ref = lib_ref.get_git_reference()
+        
+        print(f"Original .lib content: {lib_content}")
+        print(f"Extracted URL: '{git_ref.repo_url}'")
+        print(f"Extracted ref: '{git_ref.ref}'")
+        
+        # Verify the trailing slash was removed
+        expected_url = "https://github.com/ARMmbed/mbed-os"
+        if git_ref.repo_url == expected_url:
+            print("✓ Trailing slash correctly removed from URL")
+            return True
+        else:
+            print(f"✗ Expected '{expected_url}', got '{git_ref.repo_url}'")
+            return False
+
+def test_library_resolution_with_trailing_slash():
+    """Test that library resolution works with trailing slash URLs."""
+    print("\nTesting library resolution with trailing slash...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        program_root = temp_path / "test_program"
+        program_root.mkdir()
+        
+        # Create a .lib file with trailing slash
+        lib_content = "https://github.com/ARMmbed/mbed-os/#abcdef123456"
+        lib_file = program_root / "mbed-os.lib"
+        lib_file.write_text(lib_content)
+        
+        # Mock the git clone to avoid actual network calls
+        with patch('mbed_tools.project._internal.git_utils.clone') as mock_clone:
+            # Make the mock create the destination directory to simulate successful clone
+            def mock_clone_side_effect(url, dst_dir):
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                # Return a mock repo object
+                mock_repo = MagicMock()
+                return mock_repo
+                
+            mock_clone.side_effect = mock_clone_side_effect
+            
+            # Create LibraryReferences and resolve
+            lib_refs = LibraryReferences(program_root, ignore_paths=[program_root / "mbed-os"])
+            lib_refs.resolve()
+            
+            # Verify that clone was called with normalized URL (without trailing slash)
+            mock_clone.assert_called_once()
+            called_url = mock_clone.call_args[0][0]  # First positional argument
+            called_dst = mock_clone.call_args[0][1]  # Second positional argument
+            
+            print(f"Clone called with URL: '{called_url}'")
+            print(f"Clone called with destination: '{called_dst}'")
+            
+            expected_url = "https://github.com/ARMmbed/mbed-os"  # Without trailing slash
+            if called_url == expected_url:
+                print("✓ Library resolution uses normalized URL without trailing slash")
+                return True
+            else:
+                print(f"✗ Expected '{expected_url}', got '{called_url}'")
+                return False
+
+if __name__ == "__main__":
+    print("Running regression tests for mbedtools clone issue...")
+    print("=" * 60)
+    
+    test1_passed = test_trailing_slash_in_lib_file()
+    test2_passed = test_library_resolution_with_trailing_slash()
+    
+    if test1_passed and test2_passed:
+        print("\n✓ All regression tests passed - issue should be fixed")
+        sys.exit(0)
+    else:
+        print("\n✗ Some regression tests failed")
+        sys.exit(1)

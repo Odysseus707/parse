@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""
+Precise debug script to examine exact boundary violations.
+"""
+
+import optuna
+from optuna.distributions import IntUniformDistribution
+
+
+def test_integer_rounding_edge_cases():
+    """Test edge cases in integer rounding that lead to boundary violations."""
+    from optuna._transform import _untransform_numerical_param
+    
+    print("=== Testing integer rounding edge cases ===")
+    
+    # Test the exact case from the issue: [3, 6] with step=1
+    dist = IntUniformDistribution(low=3, high=6, step=1)
+    print(f"Distribution: {dist}")
+    
+    # Test values that when rounded could exceed bounds
+    # The formula is: int(round((trans_param - low) / step) * step + low)
+    # For our case: int(round((trans_param - 3) / 1) * 1 + 3) = int(round(trans_param - 3) + 3)
+    
+    test_cases = [
+        # Values that should round to 6 but might slightly exceed
+        5.5, 5.6, 5.7, 5.8, 5.9, 6.0, 6.1, 6.2, 6.3, 6.4, 6.5,
+        # Values that should round to 3 but might slightly undershoot
+        2.5, 2.6, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5
+    ]
+    
+    for val in test_cases:
+        result = _untransform_numerical_param(val, dist, transform_log=False)
+        in_bounds = dist._contains(float(result))
+        violation_info = "VIOLATION!" if not in_bounds else ""
+        print(f"  {val:4.1f} -> {result:2d} (in bounds: {in_bounds}) {violation_info}")
+
+
+def monkey_patch_to_capture_violations():
+    """Monkey patch to capture exactly when violations happen."""
+    
+    # Save original methods
+    from optuna._transform import _untransform_numerical_param
+    from optuna.distributions import BaseDistribution
+    
+    original_untransform = _untransform_numerical_param
+    original_contains = BaseDistribution._contains
+    
+    def debug_untransform(trans_param, distribution, transform_log):
+        result = original_untransform(trans_param, distribution, transform_log)
+        contains_result = distribution._contains(float(result))
+        if not contains_result:
+            print(f"VIOLATION DETECTED: {distribution.__class__.__name__}")
+            print(f"  Input: {trans_param}")
+            print(f"  Output: {result}")
+            print(f"  Distribution: {distribution}")
+        return result
+    
+    def debug_contains(self, param_value_in_internal_repr):
+        result = original_contains(self, param_value_in_internal_repr)
+        if not result:  # Only show violations
+            # Don't spam - just note that contains returned False
+            pass
+        return result
+    
+    # Apply monkey patches
+    import optuna._transform
+    optuna._transform._untransform_numerical_param = debug_untransform
+    
+    # This won't work as _contains is abstract - need to patch concrete classes
+    # Let's just run a simple test
+    test_integer_rounding_edge_cases()
+
+
+if __name__ == "__main__":
+    monkey_patch_to_capture_violations()

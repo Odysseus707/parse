@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the HTTP transport
+when the collector function throws an exception.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.defer import inlineCallbacks, succeed
+from twisted.internet.task import Clock
+from twisted.test.proto_helpers import StringTransport
+from twisted.internet import defer
+
+# Import treq modules
+from treq import collect
+from treq.client import _BufferedResponse
+
+
+class MockProtocol:
+    """Mock protocol to simulate data reception."""
+    
+    def __init__(self):
+        self.transport = StringTransport()
+        self.transport_connected = True
+        
+    def makeConnection(self, transport):
+        """Simulate connection establishment."""
+        self.transport = transport
+        
+    def dataReceived(self, data):
+        """Handle received data - this is where we'd normally call the collector."""
+        pass
+        
+    def connectionLost(self, reason):
+        """Handle connection loss."""
+        self.transport_connected = False
+
+
+class ExceptionThrowingCollector:
+    """A collector that throws an exception after receiving some data."""
+    
+    def __init__(self, throw_after_bytes=5):
+        self.throw_after_bytes = throw_after_bytes
+        self.bytes_received = 0
+        self.data_chunks = []
+        
+    def __call__(self, data):
+        self.bytes_received += len(data)
+        self.data_chunks.append(data)
+        
+        if self.bytes_received >= self.throw_after_bytes:
+            raise ValueError("Intentional exception for testing")
+
+
+def test_collect_with_exception():
+    """Test that demonstrates the current behavior when collector throws exception."""
+    print("Testing treq.collect() with exception-throwing collector...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol_instance = None
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        # Simulate having a transport
+        if hasattr(protocol, 'makeConnection'):
+            protocol.makeConnection(StringTransport())
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    # Wrap in BufferedResponse like the tests do
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that will throw an exception
+    collector = ExceptionThrowingCollector(throw_after_bytes=10)
+    
+    # Call collect
+    d = collect(buffered_response, collector)
+    
+    try:
+        # Simulate receiving data
+        if protocol_instance:
+            print("Sending data chunks...")
+            protocol_instance.dataReceived(b'Hello')
+            print(f"Bytes received so far: {collector.bytes_received}")
+            
+            # This should trigger the exception
+            protocol_instance.dataReceived(b' World!')
+            print("ERROR: Should have thrown exception!")
+        else:
+            print("ERROR: No protocol instance created")
+            
+    except Exception as e:
+        print(f"Exception caught during dataReceived: {type(e).__name__}: {e}")
+        
+        # Check if transport was closed
+        if hasattr(protocol_instance, 'transport') and protocol_instance.transport:
+            transport = protocol_instance.transport
+            if hasattr(transport, 'disconnecting'):
+                print(f"Transport disconnecting: {transport.disconnecting}")
+                print(f"Transport connected: {getattr(transport, 'connected', 'N/A')}")
+            else:
+                print("Transport doesn't have disconnecting attribute")
+        else:
+            print("No transport available to check")
+    
+    # Check the deferred result
+    if d.called:
+        print(f"Deferred result: {d.result}")
+    else:
+        print("Deferred not yet called")
+    
+    return d
+
+
+def test_collect_with_exception_proper():
+    """Better test using the same pattern as existing treq tests."""
+    print("\n=== Better reproduction test ===")
+    
+    # Setup like the existing tests
+    response = mock.Mock()
+    protocol = None
+
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    response = _BufferedResponse(response)
+    
+    # Collector that throws exception
+    def throwing_collector(data):
+        if b'bad' in data:
+            raise ValueError("Bad data detected!")
+        # Process good data
+        print(f"Processing: {data}")
+    
+    # Call collect
+    d = collect(response, throwing_collector)
+    
+    # Send some good data first
+    if protocol:
+        try:
+            protocol.dataReceived(b'good data ')
+            print("Sent good data")
+            
+            # Send bad data that triggers exception
+            protocol.dataReceived(b'bad data')
+            print("ERROR: Should have thrown exception!")
+            
+        except Exception as e:
+            print(f"Exception caught: {type(e).__name__}: {e}")
+            
+            # The key question: was the transport closed?
+            # In current implementation, it probably wasn't
+            print("Checking if transport was closed...")
+            # Unfortunately, with mock setup, it's hard to check transport state
+            
+    return d
+
+
+if __name__ == "__main__":
+    print("Reproducing treq.collect() transport closing issue")
+    print("=" * 50)
+    
+    # Test 1
+    d1 = test_collect_with_exception()
+    
+    # Test 2  
+    d2 = test_collect_with_exception_proper()
+    
+    print("\nDemonstration complete.")
+    print("Issue: When collector throws exception, transport is not closed.")
+    print("Expected: Transport should be closed to prevent resource waste and indicate connection termination.")

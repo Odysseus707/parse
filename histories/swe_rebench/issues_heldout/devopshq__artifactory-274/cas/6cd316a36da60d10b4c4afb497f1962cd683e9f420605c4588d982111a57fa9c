@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""
+Test that exactly replicates the original issue scenario
+"""
+
+import sys
+import io
+
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+from unittest.mock import MagicMock
+
+MM = MagicMock
+
+def test_original_issue_scenario():
+    """
+    Replicate the exact scenario from the bug report:
+    artifactory_path.deploy_file(
+        "test.tar", explode_archive=True, parameters={"deb.architecture": "amd64"}
+    )
+    """
+    
+    # Create a mock accessor (simulating what ArtifactoryPath uses internally)
+    original_accessor = _ArtifactoryAccessor()
+    original_accessor.rest_put_stream = MM(return_value=("OK", 201))
+    
+    # Create an ArtifactoryPath like in the original issue
+    artifactory_path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+    
+    # Replace the accessor with our mock
+    artifactory_path._accessor = original_accessor
+    
+    # Create fake file content (instead of creating actual tar file)
+    fake_tar_content = io.BytesIO(b"fake tar file content for testing")
+    
+    # This simulates what deploy_file does internally
+    try:
+        artifactory_path.deploy(
+            fake_tar_content,
+            explode_archive=True,
+            parameters={"deb.architecture": "amd64"}
+        )
+        
+        # Check that the URL was constructed correctly
+        called_url = original_accessor.rest_put_stream.call_args[0][0]
+        print(f"Called URL: {called_url}")
+        
+        # Before the fix: http://example.com/artifactory/repo/test.tar;deb.architecture=amd64
+        # After the fix: http://example.com/artifactory/repo/test.tar?deb.architecture=amd64
+        
+        if called_url == "http://example.com/artifactory/repo/test.tar?deb.architecture=amd64":
+            print("✅ SUCCESS: URL correctly uses query parameters")
+            print("✅ The original issue has been FIXED!")
+            return True
+        elif ";deb.architecture=amd64" in called_url:
+            print("❌ FAILURE: Still using matrix parameters (original bug)")
+            print("❌ The issue has NOT been fixed")
+            return False
+        else:
+            print(f"❌ FAILURE: Unexpected URL format: {called_url}")
+            return False
+            
+    except Exception as e:
+        print(f"❌ FAILURE: Exception occurred: {type(e).__name__}: {e}")
+        return False
+
+def test_backward_compatibility():
+    """Ensure that the fix doesn't break the normal case"""
+    
+    # Create a mock accessor
+    a = _ArtifactoryAccessor()
+    a.rest_put_stream = MM(return_value=("OK", 201))
+    
+    # Create an ArtifactoryPath
+    p = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+    p._accessor = a
+    
+    # Deploy WITHOUT explode_archive (normal case)
+    fake_content = io.BytesIO(b"content")
+    p.deploy(fake_content, parameters={"deb.architecture": "amd64"})
+    
+    # Should still use matrix parameters for backward compatibility
+    called_url = a.rest_put_stream.call_args[0][0]
+    
+    if called_url == "http://example.com/artifactory/repo/test.tar;deb.architecture=amd64":
+        print("✅ Backward compatibility maintained")
+        return True
+    else:
+        print(f"❌ Backward compatibility broken. Got URL: {called_url}")
+        return False
+
+if __name__ == "__main__":
+    print("=== Testing Original Issue Scenario ===\n")
+    
+    success1 = test_original_issue_scenario()
+    print()
+    success2 = test_backward_compatibility()
+    
+    print("\n" + "="*50)
+    if success1 and success2:
+        print("🎉 ALL TESTS PASSED!")
+        print("✅ Original issue is FIXED")
+        print("✅ Backward compatibility is MAINTAINED")
+        sys.exit(0)
+    else:
+        print("💥 SOME TESTS FAILED!")
+        sys.exit(1)

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for Upstage Embedding issue.
+"""
+
+import sys
+import traceback
+from unittest.mock import Mock, patch
+
+def test_fix_with_upstage_model():
+    """Test that Upstage models are excluded from token truncation"""
+    print("=== Testing Fix with Upstage/Solar Models ===")
+    
+    # Import required modules
+    from autorag.vectordb.base import BaseVectorStore
+    from llama_index.embeddings.openai import OpenAIEmbedding
+    
+    # Create a mock vector store with Upstage embedding
+    class MockVectorStore(BaseVectorStore):
+        def __init__(self, model_name):
+            # Don't call super().__init__ to avoid real embedding initialization
+            self.embedding = OpenAIEmbedding()  # This makes isinstance return True
+            self.embedding.model_name = model_name
+            self.embedding_batch = 100
+        
+        async def add(self, ids, texts):
+            pass
+        
+        async def query(self, queries, top_k, **kwargs):
+            pass
+        
+        async def fetch(self, ids):
+            pass
+        
+        async def is_exist(self, ids):
+            pass
+        
+        async def delete(self, ids):
+            pass
+    
+    # Test Upstage models (should skip truncation)
+    upstage_models = [
+        "solar-embedding-1-mini",
+        "solar-embedding-large",
+        "upstage-embedding-1",
+        "UPSTAGE-embedding-mini"
+    ]
+    
+    for model_name in upstage_models:
+        print(f"\nTesting Upstage model: {model_name}")
+        mock_store = MockVectorStore(model_name)
+        test_inputs = ["This is a test input that should NOT be truncated"]
+        
+        # Even with tiktoken failure, it should not call openai_truncate_by_token
+        with patch('autorag.utils.util.openai_truncate_by_token') as mock_truncate:
+            mock_truncate.side_effect = Exception("This should not be called!")
+            
+            try:
+                result = mock_store.truncated_inputs(test_inputs)
+                print(f"   ✓ Correctly skipped truncation: {result}")
+                # Verify the function was NOT called
+                if mock_truncate.called:
+                    print(f"   ✗ ERROR: openai_truncate_by_token was called unexpectedly")
+                else:
+                    print(f"   ✓ Confirmed: openai_truncate_by_token was NOT called")
+            except Exception as e:
+                print(f"   ✗ Unexpected error: {type(e).__name__}: {e}")
+
+def test_fix_with_openai_model():
+    """Test that regular OpenAI models still work correctly"""
+    print("\n=== Testing Fix with Regular OpenAI Models ===")
+    
+    # Import required modules
+    from autorag.vectordb.base import BaseVectorStore
+    from llama_index.embeddings.openai import OpenAIEmbedding
+    
+    # Create a mock vector store with regular OpenAI embedding
+    class MockVectorStore(BaseVectorStore):
+        def __init__(self, model_name):
+            # Don't call super().__init__ to avoid real embedding initialization
+            self.embedding = OpenAIEmbedding()  # This makes isinstance return True
+            self.embedding.model_name = model_name
+            self.embedding_batch = 100
+        
+        async def add(self, ids, texts):
+            pass
+        
+        async def query(self, queries, top_k, **kwargs):
+            pass
+        
+        async def fetch(self, ids):
+            pass
+        
+        async def is_exist(self, ids):
+            pass
+        
+        async def delete(self, ids):
+            pass
+    
+    # Test regular OpenAI models (should still apply truncation)
+    openai_models = [
+        "text-embedding-ada-002",
+        "text-embedding-3-large",
+        "text-embedding-3-small"
+    ]
+    
+    for model_name in openai_models:
+        print(f"\nTesting OpenAI model: {model_name}")
+        mock_store = MockVectorStore(model_name)
+        test_inputs = ["This is a test input that SHOULD be truncated"]
+        
+        # Should call openai_truncate_by_token for valid models
+        with patch('autorag.utils.util.openai_truncate_by_token') as mock_truncate:
+            mock_truncate.return_value = ["truncated result"]
+            
+            try:
+                result = mock_store.truncated_inputs(test_inputs)
+                print(f"   ✓ Correctly applied truncation: {result}")
+                # Verify the function WAS called
+                if mock_truncate.called:
+                    print(f"   ✓ Confirmed: openai_truncate_by_token was called")
+                else:
+                    print(f"   ✗ ERROR: openai_truncate_by_token was NOT called")
+            except Exception as e:
+                print(f"   ✗ Unexpected error: {type(e).__name__}: {e}")
+
+def test_edge_cases():
+    """Test edge cases and boundary conditions"""
+    print("\n=== Testing Edge Cases ===")
+    
+    from autorag.vectordb.base import BaseVectorStore
+    from llama_index.embeddings.openai import OpenAIEmbedding
+    
+    class MockVectorStore(BaseVectorStore):
+        def __init__(self, model_name):
+            self.embedding = OpenAIEmbedding()
+            self.embedding.model_name = model_name
+            self.embedding_batch = 100
+        
+        async def add(self, ids, texts):
+            pass
+        
+        async def query(self, queries, top_k, **kwargs):
+            pass
+        
+        async def fetch(self, ids):
+            pass
+        
+        async def is_exist(self, ids):
+            pass
+        
+        async def delete(self, ids):
+            pass
+    
+    # Test mixed case model names
+    edge_case_models = [
+        "Solar-Embedding-Mini",  # Mixed case
+        "UPStage-Embedding-1",   # Mixed case
+        "text-embedding-ada-002" # Regular OpenAI
+    ]
+    
+    for model_name in edge_case_models:
+        print(f"\nTesting edge case model: {model_name}")
+        mock_store = MockVectorStore(model_name)
+        test_inputs = ["Test input"]
+        
+        is_upstage = "solar" in model_name.lower() or "upstage" in model_name.lower()
+        is_openai = not is_upstage
+        
+        with patch('autorag.utils.util.openai_truncate_by_token') as mock_truncate:
+            mock_truncate.return_value = ["processed"]
+            
+            try:
+                result = mock_store.truncated_inputs(test_inputs)
+                print(f"   ✓ Processed successfully: {result}")
+                
+                if is_upstage:
+                    if mock_truncate.called:
+                        print(f"   ✗ ERROR: Upstage model should not call truncation")
+                    else:
+                        print(f"   ✓ Correct: Upstage model skipped truncation")
+                elif is_openai:
+                    if mock_truncate.called:
+                        print(f"   ✓ Correct: OpenAI model called truncation")
+                    else:
+                        print(f"   ✗ ERROR: OpenAI model should call truncation")
+                        
+            except Exception as e:
+                print(f"   ✗ Error: {type(e).__name__}: {e}")
+
+if __name__ == "__main__":
+    test_fix_with_upstage_model()
+    test_fix_with_openai_model()
+    test_edge_cases()
+    print("\n=== Fix Verification Complete ===")

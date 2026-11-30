@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""
+Final verification that the issue is fixed.
+This reproduces the exact scenario described in the issue.
+"""
+
+from moto import mock_ec2
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import terminate, describe, launch
+
+
+def main():
+    """
+    Reproduce the exact issue scenario:
+    - User executes `aec ec2 terminate "$instanceId"` with empty $instanceId
+    - This should now be prevented instead of terminating all instances
+    """
+    
+    print("🔍 Final verification of the fix...")
+    print("Reproducing the exact scenario from the issue description")
+    print()
+    
+    # Mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    
+    try:
+        # Configuration like what a real user would have
+        config = {
+            "region": "ap-southeast-2",  # typical region
+        }
+        
+        ami_id = AMIS[0]["ami_id"]
+        
+        # Simulate having multiple instances running (like a real environment)
+        print("📋 Setting up test environment with multiple instances...")
+        instance1 = launch(config, "web-server-01", ami=ami_id)
+        instance2 = launch(config, "web-server-02", ami=ami_id)
+        instance3 = launch(config, "database-server", ami=ami_id)
+        instance4 = launch(config, "monitoring-server", ami=ami_id)
+        
+        all_instances = describe(config)
+        print(f"   Created {len(all_instances)} instances:")
+        for inst in all_instances:
+            print(f"   - {inst['Name']} ({inst['InstanceId']})")
+        
+        # This simulates the problematic bash command:
+        # aec ec2 terminate "$instanceId"  # where $instanceId is empty
+        empty_instance_id = ""  # This is what happens when $instanceId is empty
+        
+        print()
+        print("💣 Simulating the dangerous command: aec ec2 terminate ''")
+        print("   (This used to terminate ALL instances!)")
+        
+        try:
+            # This should now raise an error instead of terminating everything
+            result = terminate(config, empty_instance_id)
+            print("❌ FAILED: Command succeeded when it should have been blocked!")
+            print(f"   Result: {result}")
+            return False
+            
+        except ValueError as e:
+            if "Instance name cannot be empty" in str(e):
+                print("✅ SUCCESS: Command properly blocked!")
+                print(f"   Error message: {e}")
+                
+                # Verify that NO instances were terminated
+                remaining_instances = describe(config)
+                if len(remaining_instances) == 4:  # All instances still there
+                    print("✅ VERIFIED: No instances were harmed!")
+                    print("   All 4 instances are still running safely.")
+                    return True
+                else:
+                    print(f"❌ PARTIAL: Only {len(remaining_instances)} instances remain")
+                    return False
+            else:
+                print(f"❌ FAILED: Wrong error message: {e}")
+                return False
+                
+        except Exception as e:
+            print(f"❌ FAILED: Unexpected error type: {e}")
+            return False
+    
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("FINAL VERIFICATION OF SECURITY FIX")
+    print("=" * 60)
+    
+    success = main()
+    
+    print()
+    print("=" * 60)
+    if success:
+        print("🎉 ISSUE RESOLVED!")
+        print("   Empty instance names are now properly rejected.")
+        print("   No more accidental mass terminations! 🛡️")
+    else:
+        print("❌ ISSUE NOT RESOLVED!")
+        print("   The fix did not work as expected.")
+    print("=" * 60)

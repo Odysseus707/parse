@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""
+Final verification that our fix works correctly by checking the URL construction logic
+"""
+
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+import unittest.mock
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+
+def test_url_construction_directly():
+    """Test the URL construction by directly calling the deploy method"""
+    
+    print("=== Final Verification of Fix ===")
+    
+    # Capture the calls to see what URLs and headers are generated
+    captured_calls = []
+    
+    def capture_rest_put_stream(url, fobj, headers=None, **kwargs):
+        captured_calls.append({
+            'url': url,
+            'headers': headers or {}
+        })
+        return '{"status": "success"}', 201
+    
+    # Mock the network call but test the actual logic
+    with unittest.mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream', side_effect=capture_rest_put_stream):
+        
+        # Test the exact scenario from the bug report
+        print("1. Testing the exact failing scenario:")
+        print("   deploy_file('test.tar', explode_archive=True, parameters={'deb.architecture': 'amd64'})")
+        
+        path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        accessor = path._accessor
+        
+        # Create a minimal file-like object for testing
+        mock_file = unittest.mock.MagicMock()
+        mock_file.tell.return_value = 0
+        mock_file.seek.return_value = 0
+        
+        # Call deploy with the problematic combination
+        accessor.deploy(
+            path,
+            mock_file,
+            parameters={"deb.architecture": "amd64"},
+            explode_archive=True
+        )
+        
+        # Check what was captured
+        call = captured_calls[0]
+        url = call['url']
+        headers = call['headers']
+        
+        print(f"   Generated URL: {url}")
+        print(f"   Generated Headers: {headers}")
+        
+        # Verify the fix
+        success = True
+        if ';deb.architecture=amd64' in url:
+            print("   ❌ FAIL: Matrix parameters still in URL - bug not fixed!")
+            success = False
+        else:
+            print("   ✅ PASS: Clean URL without matrix parameters")
+            
+        if 'X-ARTIFACTORY-PROPERTY-deb.architecture' in headers and headers['X-ARTIFACTORY-PROPERTY-deb.architecture'] == 'amd64':
+            print("   ✅ PASS: Parameter sent as HTTP header")
+        else:
+            print("   ❌ FAIL: Parameter not sent as expected header")
+            success = False
+            
+        if 'X-Explode-Archive' in headers and headers['X-Explode-Archive'] == 'true':
+            print("   ✅ PASS: Explode archive header present")
+        else:
+            print("   ❌ FAIL: Explode archive header missing")
+            success = False
+            
+        return success
+
+def test_backward_compatibility():
+    """Verify that normal usage (without explode_archive) still works"""
+    
+    print("\n2. Testing backward compatibility (no explode_archive):")
+    
+    captured_calls = []
+    def capture_rest_put_stream(url, fobj, headers=None, **kwargs):
+        captured_calls.append({'url': url, 'headers': headers or {}})
+        return '{"status": "success"}', 201
+    
+    with unittest.mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream', side_effect=capture_rest_put_stream):
+        
+        path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        accessor = path._accessor
+        mock_file = unittest.mock.MagicMock()
+        
+        # Normal deployment without explode_archive
+        accessor.deploy(
+            path,
+            mock_file,
+            parameters={"deb.architecture": "amd64"}
+            # explode_archive defaults to None
+        )
+        
+        call = captured_calls[0]
+        url = call['url']
+        headers = call['headers']
+        
+        print(f"   Generated URL: {url}")
+        print(f"   Generated Headers: {headers}")
+        
+        # Verify backward compatibility
+        success = True
+        if url.endswith('test.tar;deb.architecture=amd64'):
+            print("   ✅ PASS: Matrix parameters used for backward compatibility")
+        else:
+            print("   ❌ FAIL: Backward compatibility broken!")
+            success = False
+            
+        # Should not have property headers in normal case
+        prop_headers = [k for k in headers.keys() if k.startswith('X-ARTIFACTORY-PROPERTY')]
+        if not prop_headers:
+            print("   ✅ PASS: No property headers in normal case")
+        else:
+            print(f"   ⚠️  INFO: Property headers present: {prop_headers}")
+            
+        return success
+
+def test_edge_cases():
+    """Test edge cases"""
+    
+    print("\n3. Testing edge cases:")
+    
+    captured_calls = []
+    def capture_rest_put_stream(url, fobj, headers=None, **kwargs):
+        captured_calls.append({'url': url, 'headers': headers or {}})
+        return '{"status": "success"}', 201
+    
+    with unittest.mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream', side_effect=capture_rest_put_stream):
+        
+        path = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        accessor = path._accessor
+        mock_file = unittest.mock.MagicMock()
+        
+        # Test with multiple parameters and explode
+        accessor.deploy(
+            path,
+            mock_file,
+            parameters={
+                "deb.architecture": "amd64",
+                "deb.component": "main",
+                "custom.tag": "release"
+            },
+            explode_archive=True
+        )
+        
+        call = captured_calls[-1]  # Get the last call
+        headers = call['headers']
+        
+        expected_headers = {
+            'X-ARTIFACTORY-PROPERTY-deb.architecture': 'amd64',
+            'X-ARTIFACTORY-PROPERTY-deb.component': 'main', 
+            'X-ARTIFACTORY-PROPERTY-custom.tag': 'release'
+        }
+        
+        success = True
+        for key, expected_value in expected_headers.items():
+            if headers.get(key) == expected_value:
+                print(f"   ✅ PASS: {key} = {expected_value}")
+            else:
+                print(f"   ❌ FAIL: {key} = {headers.get(key)}, expected {expected_value}")
+                success = False
+                
+        return success
+
+if __name__ == "__main__":
+    print("Running final verification of the fix...\n")
+    
+    test1 = test_url_construction_directly()
+    test2 = test_backward_compatibility() 
+    test3 = test_edge_cases()
+    
+    print("\n" + "="*60)
+    print("VERIFICATION RESULTS:")
+    print(f"Main fix working: {'✅ YES' if test1 else '❌ NO'}")
+    print(f"Backward compatibility: {'✅ YES' if test2 else '❌ NO'}")
+    print(f"Edge cases working: {'✅ YES' if test3 else '❌ NO'}")
+    
+    if test1 and test2 and test3:
+        print("\n🎉 ALL VERIFICATIONS PASSED!")
+        print("The fix successfully resolves the issue while maintaining compatibility.")
+        exit(0)
+    else:
+        print("\n💥 VERIFICATION FAILED!")
+        print("The fix needs more work.")
+        exit(1)

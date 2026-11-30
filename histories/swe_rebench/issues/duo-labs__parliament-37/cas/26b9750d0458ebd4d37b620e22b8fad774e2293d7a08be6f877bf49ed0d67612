@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+
+import re
+import fnmatch
+
+def is_arn_match_fixed(resource_type, arn_format, resource):
+    """
+    Fixed version of is_arn_match with proper joining
+    """
+    if arn_format == "*" or resource == "*":
+        return True
+
+    if "bucket" in resource_type:
+        # We have to do a special case here for S3 buckets
+        if "/" in resource:
+            return False
+
+    arn_parts = arn_format.split(":")
+    if len(arn_parts) < 6:
+        raise Exception("Unexpected format for ARN: {}".format(arn_format))
+    resource_parts = resource.split(":")
+    if len(resource_parts) < 6:
+        raise Exception("Unexpected format for resource: {}".format(resource))
+    for position in range(0, 5):
+        if arn_parts[position] == "*" or arn_parts[position] == "":
+            continue
+        elif resource_parts[position] == "*" or resource_parts[position] == "":
+            continue
+        elif arn_parts[position] == resource_parts[position]:
+            continue
+        else:
+            return False
+
+    # FIXED: Join with ":" instead of ""
+    arn_id = ":".join(arn_parts[5:])
+    resource_id = ":".join(resource_parts[5:])
+
+    print(f"  arn_id: {arn_id}")
+    print(f"  resource_id: {resource_id}")
+
+    # At this point we might have something like:
+    # log-group:* for arn_id and
+    # log-group:/aws/elasticbeanstalk* for resource_id
+
+    # Look for exact match
+    # Examples:
+    # "mybucket", "mybucket" -> True
+    # "*", "*" -> True
+    if arn_id == resource_id:
+        return True
+
+    # Some of the arn_id's contain regexes of the form "[key]" so replace those with "*"
+    arn_id = re.sub(r"\[.+?\]", "*", arn_id)
+
+    # If neither contain an asterisk they can't match
+    # Example:
+    # "mybucket", "mybucketotherthing" -> False
+    if "*" not in arn_id and "*" not in resource_id:
+        print(f"  Neither contains *, return False")
+        return False
+
+    # If either is an asterisk it matches
+    # Examples:
+    # "*", "mybucket" -> True
+    # "mybucket", "*" -> True
+    if arn_id == "*" or resource_id == "*":
+        return True
+
+    # We already checked if they are equal, so we know both aren't "", but if one is, and the other is not,
+    # and the other is not "*" (which we just checked), then these do not match
+    # Examples:
+    # "", "mybucket" -> False
+    if arn_id == "" or resource_id == "":
+        return False
+
+    # If one begins with an asterisk and the other ends with one, it should match
+    # Examples:
+    # "*/*" and "*personalize*" -> True
+    if (arn_id[0] == "*" and resource_id[-1] == "*") or (
+        arn_id[-1] == "*" and resource_id[0] == "*"
+    ):
+        return True
+
+    # At this point, we are trying to check the following
+    # "*/*", "mybucket" -> False
+    # "*/*", "mybucket/abc" -> True
+    # "mybucket*", "mybucketotherthing" -> True
+    # "*mybucket", "*myotherthing" -> False
+
+    # We are going to cheat and miss some possible situations, because writing something
+    # to do this correctly by generating a state machine seems much harder.
+
+    # Check situation where it begins and ends with asterisks, such as "*/*"
+    if arn_id[0] == "*" and arn_id[-1] == "*":
+        if arn_id[1:-1] in resource_id:
+            return True
+    if resource_id[0] == "*" and resource_id[-1] == "*":
+        if resource_id[1:-1] in arn_id:
+            return True
+
+    # Check where one ends with an asterisk
+    if arn_id[-1] == "*":
+        if resource_id[: len(arn_id) - 1] == arn_id[:-1]:
+            return True
+    if resource_id[-1] == "*":
+        if arn_id[: len(resource_id) - 1] == resource_id[:-1]:
+            return True
+
+    return False
+
+# Test the specific case
+arn_format = "arn:*:redshift:*:*:dbuser:*/*"
+resource = "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+
+print("Testing with FIXED is_arn_match:")
+result = is_arn_match_fixed("dbuser", arn_format, resource)
+print(f"Result: {result}")
+
+print("\nTesting with ORIGINAL is_arn_match:")
+# Let me copy the original function to test side-by-side
+def is_arn_match_original(resource_type, arn_format, resource):
+    if arn_format == "*" or resource == "*":
+        return True
+
+    if "bucket" in resource_type:
+        if "/" in resource:
+            return False
+
+    arn_parts = arn_format.split(":")
+    if len(arn_parts) < 6:
+        raise Exception("Unexpected format for ARN: {}".format(arn_format))
+    resource_parts = resource.split(":")
+    if len(resource_parts) < 6:
+        raise Exception("Unexpected format for resource: {}".format(resource))
+    for position in range(0, 5):
+        if arn_parts[position] == "*" or arn_parts[position] == "":
+            continue
+        elif resource_parts[position] == "*" or resource_parts[position] == "":
+            continue
+        elif arn_parts[position] == resource_parts[position]:
+            continue
+        else:
+            return False
+
+    # ORIGINAL BUGGY: Join with "" instead of ":"
+    arn_id = "".join(arn_parts[5:])
+    resource_id = "".join(resource_parts[5:])
+
+    print(f"  arn_id: {arn_id}")
+    print(f"  resource_id: {resource_id}")
+
+    if arn_id == resource_id:
+        return True
+
+    arn_id = re.sub(r"\[.+?\]", "*", arn_id)
+
+    if "*" not in arn_id and "*" not in resource_id:
+        print(f"  Neither contains *, return False")
+        return False
+
+    if arn_id == "*" or resource_id == "*":
+        return True
+
+    if arn_id == "" or resource_id == "":
+        return False
+
+    if (arn_id[0] == "*" and resource_id[-1] == "*") or (
+        arn_id[-1] == "*" and resource_id[0] == "*"
+    ):
+        return True
+
+    if arn_id[0] == "*" and arn_id[-1] == "*":
+        if arn_id[1:-1] in resource_id:
+            return True
+    if resource_id[0] == "*" and resource_id[-1] == "*":
+        if resource_id[1:-1] in arn_id:
+            return True
+
+    if arn_id[-1] == "*":
+        if resource_id[: len(arn_id) - 1] == arn_id[:-1]:
+            return True
+    if resource_id[-1] == "*":
+        if arn_id[: len(resource_id) - 1] == resource_id[:-1]:
+            return True
+
+    return False
+
+result_orig = is_arn_match_original("dbuser", arn_format, resource)
+print(f"Original result: {result_orig}")

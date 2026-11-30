@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+Test all --no-* flags to make sure they work correctly.
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, and return code."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout.strip():
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr.strip():
+        print(f"STDERR:\n{result.stderr}")
+    print()
+    return result
+
+
+def check_package_installed(env_path, package_name):
+    """Check if a package is installed in the environment."""
+    # Check for scripts/binaries
+    script_names = []
+    if package_name == "pip":
+        script_names = ["pip", "pip3", f"pip-{sys.version_info.major}.{sys.version_info.minor}"]
+    elif package_name == "setuptools":
+        script_names = ["easy_install", "easy_install3", f"easy_install-{sys.version_info.major}.{sys.version_info.minor}"]
+    elif package_name == "wheel":
+        script_names = ["wheel", "wheel3", f"wheel-{sys.version_info.major}.{sys.version_info.minor}"]
+    
+    bin_dir = env_path / "bin"
+    if not bin_dir.exists():
+        bin_dir = env_path / "Scripts"  # Windows
+        
+    found_scripts = []
+    for script_name in script_names:
+        script_path = bin_dir / script_name
+        if script_path.exists():
+            found_scripts.append(script_name)
+            
+    # Check for modules
+    module_check = {
+        "pip": "import pip",
+        "setuptools": "import setuptools", 
+        "wheel": "import wheel"
+    }
+    
+    result = run_cmd([str(env_path / "bin" / "python"), "-c", module_check[package_name]])
+    module_importable = result.returncode == 0
+    
+    return {
+        'scripts': found_scripts,
+        'module_importable': module_importable,
+        'installed': bool(found_scripts) or module_importable
+    }
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        print(f"Working in: {tmp_path}")
+        
+        # Create first environment
+        print("=" * 60)
+        print("Creating first environment 'one'")
+        print("=" * 60)
+        one_env = tmp_path / "one"
+        result = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if result.returncode != 0:
+            print("Failed to create first environment")
+            return 1
+            
+        # Install virtualenv in first environment  
+        print("=" * 60)
+        print("Installing virtualenv in first environment")
+        print("=" * 60)
+        result = run_cmd([str(one_env / "bin" / "python"), "-m", "pip", "install", "virtualenv"])
+        if result.returncode != 0:
+            print("Failed to install virtualenv in first environment")
+            return 1
+            
+        # Test different flag combinations
+        test_cases = [
+            ("no_pip", ["--no-pip"]),
+            ("no_setuptools", ["--no-setuptools"]), 
+            ("no_wheel", ["--no-wheel"]),
+            ("no_pip_setuptools", ["--no-pip", "--no-setuptools"]),
+            ("no_pip_wheel", ["--no-pip", "--no-wheel"]),
+            ("no_setuptools_wheel", ["--no-setuptools", "--no-wheel"]),
+            ("no_all", ["--no-pip", "--no-setuptools", "--no-wheel"]),
+        ]
+        
+        all_passed = True
+        
+        for test_name, flags in test_cases:
+            print("=" * 60)
+            print(f"Testing {test_name}: {' '.join(flags)}")
+            print("=" * 60)
+            
+            env_path = tmp_path / test_name
+            cmd = [str(one_env / "bin" / "python"), "-m", "virtualenv", str(env_path)] + flags + ["-v"]
+            result = run_cmd(cmd)
+            
+            if result.returncode != 0:
+                print(f"❌ Failed to create environment with {flags}")
+                all_passed = False
+                continue
+                
+            # Check each package
+            expected_absent = set()
+            if "--no-pip" in flags:
+                expected_absent.add("pip")
+            if "--no-setuptools" in flags:
+                expected_absent.add("setuptools")
+            if "--no-wheel" in flags:
+                expected_absent.add("wheel")
+                
+            unexpected_present = []
+            for package in ["pip", "setuptools", "wheel"]:
+                status = check_package_installed(env_path, package)
+                if package in expected_absent and status['installed']:
+                    print(f"❌ {package} should NOT be installed but is")
+                    unexpected_present.append(package)
+                elif package not in expected_absent and not status['installed']:
+                    print(f"❌ {package} should be installed but is NOT")
+                    unexpected_present.append(package)
+                else:
+                    print(f"✅ {package} correctly {'NOT ' if package in expected_absent else ''}installed")
+            
+            if unexpected_present:
+                print(f"❌ Test {test_name} FAILED")
+                all_passed = False
+            else:
+                print(f"✅ Test {test_name} PASSED")
+        
+        print("\n" + "=" * 60)
+        if all_passed:
+            print("🎉 All tests passed!")
+            return 0
+        else:
+            print("❌ Some tests failed!")
+            return 1
+
+
+if __name__ == "__main__":
+    exit(main())

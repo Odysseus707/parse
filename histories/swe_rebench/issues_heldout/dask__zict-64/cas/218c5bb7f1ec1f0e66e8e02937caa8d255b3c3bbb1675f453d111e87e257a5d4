@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Simple test to prove the issue exists and will be fixed.
+"""
+
+import os
+import shutil
+import pickle
+import tempfile
+from zict import Func, File
+
+
+def test_file_update_calls():
+    """Test to show how File.update currently works."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="simple_test_")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        # Create File backend
+        file_backend = File(temp_dir)
+        
+        # Override _do_update to see what gets passed to it
+        original_do_update = file_backend._do_update
+        
+        received_items = []
+        
+        def tracked_do_update(self, items):
+            print(f"_do_update received items of type: {type(items)}")
+            # Convert to list to see the size
+            items_list = list(items)
+            print(f"_do_update received {len(items_list)} items")
+            received_items.extend(items_list)
+            # Call original implementation
+            return original_do_update(items)
+        
+        # Monkey patch the method
+        import types
+        file_backend._do_update = types.MethodType(tracked_do_update, file_backend)
+        
+        # Test data
+        test_data = [(f"key_{i}", f"value_{i}" * 10) for i in range(5)]
+        print(f"Calling update with {len(test_data)} items...")
+        
+        file_backend.update(test_data)
+        
+        print(f"File now contains {len(file_backend)} items")
+        print("SUCCESS: Basic functionality works")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def test_func_file_integration():
+    """Test the specific case mentioned in the issue."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="func_file_test_")
+    print(f"\n=== Func-File Integration Test ===")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        # Replicate the exact example from the issue
+        d = Func(pickle.dumps, pickle.loads, File(temp_dir))
+        
+        # Create test data
+        mydata = {f"item_{i}": {"index": i, "data": list(range(100))} for i in range(10)}
+        
+        print(f"Created test data with {len(mydata)} items")
+        print("Calling d.update(mydata)...")
+        
+        # This is the call that causes memory flare
+        d.update(mydata)
+        
+        print(f"Update completed. Dictionary contains {len(d)} items")
+        
+        # Verify it worked
+        assert len(d) == 10
+        assert d["item_5"]["index"] == 5
+        print("SUCCESS: Data integrity verified")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def trace_zictbase_update():
+    """Trace what happens in ZictBase.update."""
+    
+    print("\n=== Tracing ZictBase.update ===")
+    
+    # Let's look at the actual code path
+    from zict.common import ZictBase
+    
+    # The issue is in lines 38-48 of common.py:
+    # items = []
+    # if args:
+    #     other = args[0]
+    #     if isinstance(other, Mapping) or hasattr(other, "items"):
+    #         items += other.items()  # <-- This forces materialization
+    #     else:
+    #         items += other  # <-- This also forces materialization
+    # if kwds:
+    #     items += kwds.items()
+    # self._do_update(items)
+    
+    print("In ZictBase.update():")
+    print("1. Creates empty list: items = []")
+    print("2. If input is mapping, calls other.items() and extends list")
+    print("3. If input is iterable, extends list with all items at once")
+    print("4. Calls _do_update(items) with the complete list")
+    print("5. This causes ALL items to be in memory simultaneously")
+    
+    print("\nThe fix should:")
+    print("1. File class should override _do_update()")
+    print("2. Process items one-by-one instead of materializing the whole list")
+    print("3. Each item gets written to disk and released immediately")
+
+
+if __name__ == "__main__":
+    test_file_update_calls()
+    test_func_file_integration()
+    trace_zictbase_update()
+    print("\n=== Test completed ===")

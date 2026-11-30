@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+
+import sys
+sys.path.insert(0, '/workspace/duo-labs__parliament__0.3')
+
+from parliament import is_arn_match, analyze_policy_string
+from parliament.statement import get_arn_format
+from parliament import iam_definition
+
+def debug_redshift_case():
+    print("=== Debugging redshift:GetClusterCredentials Issue ===")
+    
+    # Test the specific case from the issue
+    arn_format = "arn:*:redshift:*:*:dbuser:*/*"
+    resource = "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+    
+    print(f"Testing ARN match:")
+    print(f"  arn_format: {arn_format}")
+    print(f"  resource:   {resource}")
+    
+    # Split both into parts
+    arn_parts = arn_format.split(":")
+    resource_parts = resource.split(":")
+    
+    print(f"  arn_parts:    {arn_parts}")
+    print(f"  resource_parts: {resource_parts}")
+    
+    # Test the is_arn_match function
+    result = is_arn_match("dbuser", arn_format, resource)
+    print(f"  is_arn_match result: {result}")
+    
+    # Let's manually walk through the logic
+    print("\n=== Manual walkthrough of is_arn_match logic ===")
+    
+    # First check for wildcards
+    if arn_format == "*" or resource == "*":
+        print("  Would return True (wildcard)")
+        return True
+    
+    print("  No wildcards at top level")
+    
+    # Check first 5 positions
+    print("  Checking first 5 positions:")
+    for position in range(0, 5):
+        print(f"    Position {position}: '{arn_parts[position]}' vs '{resource_parts[position]}'")
+        if arn_parts[position] == "*" or arn_parts[position] == "":
+            print(f"      arn_parts[{position}] is wildcard/empty, continue")
+            continue
+        elif resource_parts[position] == "*" or resource_parts[position] == "":
+            print(f"      resource_parts[{position}] is wildcard/empty, continue")
+            continue
+        elif arn_parts[position] == resource_parts[position]:
+            print(f"      Match, continue")
+            continue
+        else:
+            print(f"      No match, return False")
+            return False
+    
+    print("  First 5 positions matched")
+    
+    # Combine remaining parts
+    arn_id = "".join(arn_parts[5:])
+    resource_id = "".join(resource_parts[5:])
+    print(f"  arn_id: {arn_id}")
+    print(f"  resource_id: {resource_id}")
+    
+    # Check exact match
+    if arn_id == resource_id:
+        print("  Exact match, return True")
+        return True
+    
+    print("  No exact match")
+    
+    # Check for asterisks
+    if "*" not in arn_id and "*" not in resource_id:
+        print("  Neither contains *, return False")
+        return False
+    
+    # Check if either is just "*"
+    if arn_id == "*" or resource_id == "*":
+        print("  Either is *, return True")
+        return True
+    
+    print("  Continuing with complex matching...")
+    
+    # More complex matching logic would go here...
+    
+
+def find_redshift_info():
+    print("\n=== Finding Redshift Info ===")
+    
+    # Find redshift service info
+    redshift_service = None
+    for service in iam_definition:
+        if service["prefix"] == "redshift":
+            redshift_service = service
+            break
+    
+    if not redshift_service:
+        print("Redshift service not found!")
+        return
+    
+    print(f"Found redshift service with {len(redshift_service['privileges'])} privileges")
+    
+    # Find GetClusterCredentials
+    get_cluster_credentials = None
+    for privilege in redshift_service["privileges"]:
+        if privilege["privilege"] == "GetClusterCredentials":
+            get_cluster_credentials = privilege
+            break
+    
+    if not get_cluster_credentials:
+        print("GetClusterCredentials privilege not found!")
+        return
+    
+    print(f"GetClusterCredentials privilege: {get_cluster_credentials}")
+    print(f"Resource types: {get_cluster_credentials['resource_types']}")
+    
+    # Find the dbuser resource type
+    dbuser_resource_type = None
+    for resource_type in get_cluster_credentials["resource_types"]:
+        if "dbuser" in resource_type["resource_type"]:
+            dbuser_resource_type = resource_type["resource_type"]
+            break
+    
+    if not dbuser_resource_type:
+        print("dbuser resource type not found!")
+        return
+    
+    print(f"dbuser resource type: {dbuser_resource_type}")
+    
+    # Find the actual ARN format
+    for resource_def in redshift_service["resources"]:
+        if resource_def["resource"] == "dbuser":
+            print(f"dbuser resource definition: {resource_def}")
+            arn_format = resource_def["arn"]
+            print(f"Raw ARN format: {arn_format}")
+            
+            # Convert to our format (substitute variables with *)
+            import re
+            converted_arn_format = re.sub(r"\$\{.*?\}", "*", arn_format)
+            print(f"Converted ARN format: {converted_arn_format}")
+            
+            # Test with our resource
+            resource = "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+            result = is_arn_match("dbuser", converted_arn_format, resource)
+            print(f"is_arn_match result: {result}")
+            break
+
+
+def test_with_parliament():
+    print("\n=== Testing with Parliament ===")
+    
+    policy_string = '''
+    {
+        "Statement": [
+            {
+                "Action": "redshift:GetClusterCredentials",
+                "Effect": "Allow",
+                "Resource": "arn:aws:redshift:us-west-2:123456789012:dbuser:the_cluster/the_user"
+            }
+        ],
+        "Version": "2012-10-17"
+    }'''
+    
+    policy = analyze_policy_string(policy_string)
+    print(f"Findings count: {len(policy.findings)}")
+    for finding in policy.findings:
+        print(f"Finding: {finding.issue} - {finding.detail}")
+
+
+if __name__ == "__main__":
+    debug_redshift_case()
+    find_redshift_info()
+    test_with_parliament()

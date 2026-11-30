@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Force creation of REAL QColumn objects."""
+
+import lightkurve as lk
+import numpy as np
+from lightkurve.collections import LightCurveCollection
+from lightkurve.lightcurve import QColumn
+from astropy.table import Column
+from astropy.units import Quantity
+import traceback
+
+print("Creating real QColumn objects...")
+
+# Let me create a custom column type that mimics what might happen
+class BareColumn:
+    """A column without .value attribute and without units"""
+    def __init__(self, data, name=None):
+        self.data = np.array(data)
+        self.name = name
+        self.dtype = self.data.dtype
+        self.description = None
+        self.format = None
+        self.meta = {}
+    
+    # Don't have .value attribute
+
+# Test the conversion logic
+from lightkurve.lightcurve import QTimeSeries
+
+class TestQTimeSeries(QTimeSeries):
+    pass
+
+test_ts = TestQTimeSeries()
+
+print("\n=== Test bare column conversion ===")
+bare_col = BareColumn([1, 2, 3], name='bare_col')
+print(f"BareColumn type: {type(bare_col)}")
+print(f"Has units: {getattr(bare_col, 'unit', None) is not None}")
+print(f"Has value: {hasattr(bare_col, 'value')}")
+
+converted = test_ts._convert_col_for_table(bare_col)
+print(f"Converted to: {type(converted)}")
+
+# Now let's create light curves that would have this issue
+print("\n=== Creating problematic light curves ===")
+
+# Strategy: manually inject different column types into light curves
+lc1 = lk.LightCurve(time=np.arange(5), flux=np.ones(5))
+lc2 = lk.LightCurve(time=np.arange(5, 10), flux=np.ones(5)*2)
+
+# Manually replace a column in one of them with QColumn and another with regular Column
+print("Before manipulation:")
+print(f"lc1 centroid_col: {type(lc1['flux'])}")
+print(f"lc2 centroid_col: {type(lc2['flux'])}")
+
+# Let's try to force the issue by creating columns with different types
+# and see if we can reproduce the error
+
+# Add a bare column to lc1 that will become QColumn
+bare_data = BareColumn(np.ones(5), name='custom_col')
+lc1.add_column(test_ts._convert_col_for_table(bare_data))
+
+# Add a regular Column to lc2 
+regular_col = Column(np.ones(5)*2, name='custom_col')
+lc2.add_column(regular_col)
+
+print("\nAfter adding custom columns:")
+print(f"lc1 custom_col: {type(lc1['custom_col'])}")
+print(f"lc2 custom_col: {type(lc2['custom_col'])}")
+
+print("\n=== Attempting stitch ===")
+try:
+    lcc = LightCurveCollection([lc1, lc2])
+    stitched = lcc.stitch()
+    print("Stitch successful!")
+    print(f"Result length: {len(stitched)}")
+except Exception as e:
+    print(f"Stitch failed: {type(e).__name__}: {e}")
+    if "unmergeable object classes" in str(e):
+        print("*** FOUND THE ISSUE! ***")
+    traceback.print_exc()
+
+print("\nDone.")

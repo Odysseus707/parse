@@ -1,0 +1,79 @@
+#!/usr/bin/env python
+
+"""
+Investigate the exact comparison that's failing.
+"""
+
+import os
+import tempfile
+from dvc.main import main
+from dvc.repo import Repo
+
+def investigate_comparison():
+    """Investigate the comparison that triggers recomputation."""
+    # Create temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_compare_")
+    print(f"Creating test project in: {test_dir}")
+    
+    # Initialize git repo first
+    os.chdir(test_dir)
+    os.system("git init >/dev/null 2>&1")
+    os.system("git config user.name 'Test User'")
+    os.system("git config user.email 'test@example.com'")
+    
+    # Initialize DVC repo
+    main(["init"])
+    
+    # Create a large directory with > 100 files
+    large_dir = os.path.join(test_dir, "large_data")
+    os.makedirs(large_dir)
+    
+    # Create 120 files to trigger large directory logic
+    for i in range(120):
+        file_path = os.path.join(large_dir, f"file_{i:03d}.txt")
+        with open(file_path, "w") as f:
+            f.write(f"This is file number {i}\n" * 10)  # Some content
+    
+    print(f"Created directory with {len(os.listdir(large_dir))} files")
+    
+    # Add the directory to DVC
+    print("\n=== Adding directory to DVC ===")
+    main(["add", "large_data"])
+    
+    # Commit changes
+    os.system("git add . >/dev/null 2>&1")
+    os.system("git commit -m 'Initial commit' >/dev/null 2>&1")
+    
+    # Now let's manually trace what happens in status
+    print("\n=== Investigating the comparison ===")
+    repo = Repo()
+    
+    with repo.state:
+        # Get the stage
+        stages = repo.collect("large_data.dvc")
+        stage = stages[0]
+        
+        # Check the output
+        out = stage.outs[0]
+        print(f"Output: {out}")
+        print(f"Stored checksum: {out.checksum}")
+        
+        # Get current checksum without triggering recomputation message
+        print("Getting current checksum via save_info...")
+        current_save_info = out.remote.save_info(out.path_info)
+        current_checksum = current_save_info[out.remote.PARAM_CHECKSUM]
+        print(f"Current checksum: {current_checksum}")
+        
+        # Now do the actual comparison that status does
+        print(f"\nComparing:")
+        print(f"  Stored:  {out.checksum}")
+        print(f"  Current: {current_checksum}")
+        print(f"  Equal:   {out.checksum == current_checksum}")
+        
+        # The actual changed_checksum method
+        print("\nCalling changed_checksum() (this should trigger recomputation)...")
+        changed = out.changed_checksum()
+        print(f"Changed: {changed}")
+
+if __name__ == "__main__":
+    investigate_comparison()

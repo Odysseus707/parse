@@ -1,0 +1,169 @@
+edit r0/reproduce_issue.py
+- #!/usr/bin/env python
+"""Script to reproduce the rate limit issue with search classes."""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.models import GitHubCore
+from github3.search.code import CodeSearchResult
+from github3.search.issue import IssueSearchResult  
+from github3.search.repository import RepositorySearchResult
+from github3.search.user import UserSearchResult
+from github3.structs import SearchIterator
+
+
+def test_current_behavior():
+    """Test the current behavior showing the issue."""
+    
+    print("=== Testing Current Rate Limit Behavior ===")
+    
+    # Create dummy instances (we won't actually make HTTP requests)
+    # We'll mock the _json method to return sample data
+    
+    # Mock rate limit response with both core and search limits
+    mock_rate_limit_response = {
+        'resources': {
+            'core': {
+                'limit': 5000,
+                'remaining': 4995,
+                'reset': 1234567890
+            },
+            'search': {
+                'limit': 30,
+                'remaining': 25,
+                'reset': 1234567890
+            }
+        }
+    }
+    
+    # Monkey patch the _json method to return our mock data
+    original_json = GitHubCore._json
+    def mock_json(self, response, expected_status):
+        return mock_rate_limit_response
+    
+    GitHubCore._json = mock_json
+    
+    # Also monkey patch _get to avoid actual HTTP requests
+    original_get = GitHubCore._get
+    def mock_get(self, url):
+        class MockResponse:
+            status_code = 200
+        return MockResponse()
+        
+    GitHubCore._get = mock_get
+    
+    try:
+        # Test regular GitHubCore (should return core limit)
+        core_obj = GitHubCore({})
+        core_remaining = core_obj.ratelimit_remaining
+        print(f"GitHubCore.ratelimit_remaining: {core_remaining}")
+        print(f"GitHubCore._remaining: {core_obj._remaining}")
+        
+        # Test search result classes (currently incorrectly return core limit)
+        search_classes = [
+            ('CodeSearchResult', CodeSearchResult),
+            ('IssueSearchResult', IssueSearchResult),
+            ('RepositorySearchResult', RepositorySearchResult), 
+            ('UserSearchResult', UserSearchResult),
+            ('SearchIterator', SearchIterator)
+        ]
+        
+        for name, cls in search_classes:
+            if name == 'SearchIterator':
+                # Special case - needs more arguments
+                obj = cls(10, 'http://example.com', cls, {})
+            else:
+                obj = cls({}, {})
+                
+            remaining = obj.ratelimit_remaining
+            print(f"{name}.ratelimit_remaining: {remaining}")
+            print(f"{name}._remaining: {obj._remaining}")
+            
+    finally:
+        # Restore original methods
+        GitHubCore._json = original_json
+        GitHubCore._get = original_get
+
+if __name__ == '__main__':
+    test_current_behavior()
++ #!/usr/bin/env python
+"""Script to reproduce the rate limit issue with search classes."""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.models import GitHubCore
+from github3.structs import SearchIterator
+
+
+def test_current_behavior():
+    """Test the current behavior showing the issue."""
+    
+    print("=== Testing Current Rate Limit Behavior ===")
+    
+    # Create dummy instances (we won't actually make HTTP requests)
+    # We'll mock the _json method to return sample data
+    
+    # Mock rate limit response with both core and search limits
+    mock_rate_limit_response = {
+        'resources': {
+            'core': {
+                'limit': 5000,
+                'remaining': 4995,
+                'reset': 1234567890
+            },
+            'search': {
+                'limit': 30,
+                'remaining': 25,
+                'reset': 1234567890
+            }
+        }
+    }
+    
+    # Monkey patch the _json method to return our mock data
+    original_json = GitHubCore._json
+    def mock_json(self, response, expected_status):
+        return mock_rate_limit_response
+    
+    GitHubCore._json = mock_json
+    
+    # Also monkey patch _get to avoid actual HTTP requests
+    original_get = GitHubCore._get
+    def mock_get(self, url):
+        class MockResponse:
+            status_code = 200
+        return MockResponse()
+        
+    GitHubCore._get = mock_get
+    
+    try:
+        # Test regular GitHubCore (should return core limit)
+        core_obj = GitHubCore({})
+        core_remaining = core_obj.ratelimit_remaining
+        print(f"GitHubCore.ratelimit_remaining: {core_remaining}")
+        print(f"GitHubCore._remaining: {core_obj._remaining}")
+        print(f"(Should be 4995 - core limit)")
+        
+        # Test SearchIterator (currently incorrectly returns core limit, should return search limit)
+        search_iterator = SearchIterator(10, 'http://example.com', GitHubCore, {})
+        search_remaining = search_iterator.ratelimit_remaining
+        print(f"SearchIterator.ratelimit_remaining: {search_remaining}")
+        print(f"SearchIterator._remaining: {search_iterator._remaining}")
+        print(f"(Currently returns 4995 but should return 25 - search limit)")
+        
+        print("\n=== ISSUE DEMONSTRATED ===")
+        if search_remaining == 4995:
+            print("❌ BUG CONFIRMED: SearchIterator returns core rate limit (4995) instead of search rate limit (25)")
+        else:
+            print("✅ FIXED: SearchIterator correctly returns search rate limit")
+            
+    finally:
+        # Restore original methods
+        GitHubCore._json = original_json
+        GitHubCore._get = original_get
+
+if __name__ == '__main__':
+    test_current_behavior()

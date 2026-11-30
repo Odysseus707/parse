@@ -1,0 +1,104 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue by directly testing state lookup.
+"""
+
+import os
+import tempfile
+import shutil
+from unittest.mock import patch
+import dvc.logger as logger
+from dvc.main import main
+from dvc.repo import Repo
+
+def test_direct_state_lookup():
+    """Test the state lookup mechanism directly."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_direct_")
+    print(f"Test directory: {test_dir}")
+    
+    try:
+        # Change to test directory
+        original_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        # Initialize git repo (required for DVC)
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test User'")
+        os.system("git config user.email 'test@example.com'")
+        
+        # Initialize DVC repo
+        print("Initializing DVC...")
+        main(['init'])
+        
+        # Create a large directory with many files to trigger the MD5 computation message
+        data_dir = "data/images"
+        os.makedirs(data_dir, exist_ok=True)
+        
+        print("Creating test files...")
+        # Create 120 files (above LARGE_DIR_SIZE=100 to trigger the message)
+        for i in range(120):
+            with open(os.path.join(data_dir, f"file_{i:03d}.txt"), "w") as f:
+                f.write(f"This is test file number {i}\n" * 5)
+        
+        print("Adding directory to DVC...")
+        # Add the directory to DVC - this should trigger MD5 computation
+        main(['add', data_dir])
+        
+        # Commit the changes
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add test data' >/dev/null 2>&1")
+        
+        print("\n=== Examining state database after first add ===")
+        # Let's examine what's in the state database
+        repo = Repo()
+        state_db_path = os.path.join('.dvc', 'state')
+        if os.path.exists(state_db_path):
+            print(f"State database exists at: {state_db_path}")
+            
+            # Query the state database to see what's cached
+            with repo.state:
+                # Get some stats
+                repo.state.cursor.execute("SELECT COUNT(*) FROM state")
+                count = repo.state.cursor.fetchone()[0]
+                print(f"Number of entries in state database: {count}")
+                
+                # Check entries for our data directory
+                data_path = os.path.join(test_dir, data_dir)
+                print(f"Checking state for directory: {data_path}")
+                
+        repo.close()
+        
+        print("\n=== Running status (should not recompute) ===")
+        # Run status - should not recompute MD5s
+        main(['status'])
+        
+        print("\n=== Clearing state to simulate inode change issue ===")
+        # Now let's simulate the real issue by clearing some state
+        # This simulates what happens when inodes change and lookup fails
+        
+        # Close repo and manipulate state
+        if os.path.exists(state_db_path):
+            os.remove(state_db_path)
+            print("Removed state database to simulate fresh start")
+        
+        print("\n=== Running status again (should recompute MD5s) ===")
+        # Run status again - this SHOULD recompute MD5s since state is gone
+        main(['status'])
+        
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        # Cleanup
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        print(f"\nCleaned up test directory: {test_dir}")
+
+if __name__ == "__main__":
+    # Enable info logging to see messages
+    logger.set_level("info")
+    test_direct_state_lookup()

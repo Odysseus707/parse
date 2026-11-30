@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where empty instance name leads to termination of ALL instances.
+"""
+
+import boto3
+from moto import mock_ec2
+
+from aec.command.ec2 import launch, describe, terminate, start, stop
+from aec.util.errors import NoInstancesError
+
+
+def test_empty_name_issue():
+    """Test that demonstrates the issue with empty name parameter."""
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "us-east-1"
+    
+    # Create mock config
+    from moto.ec2 import ec2_backends
+    from moto.ec2.models.amis import AMIS
+    
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    try:
+        # Launch some test instances
+        print("Creating test instances...")
+        instance1 = launch(mock_config, "instance1", ami=ami_id)
+        instance2 = launch(mock_config, "instance2", ami=ami_id)
+        instance3 = launch(mock_config, "instance3", ami=ami_id)
+        
+        print(f"Created instances: {len(describe(mock_config))}")
+        
+        # Show all instances before the problematic call
+        all_instances_before = describe(mock_config)
+        print(f"All instances before issue: {len(all_instances_before)}")
+        for inst in all_instances_before:
+            print(f"  - {inst['InstanceId']}: {inst['Name']} ({inst['State']})")
+        
+        # This is the problematic case - empty string should not affect ALL instances
+        print("\n--- Testing with empty name ---")
+        try:
+            # This should fail safely, but currently it would terminate all instances!
+            result = describe(mock_config, "")
+            print(f"Describe with empty name returned {len(result)} instances")
+            
+            # Check if start/stop/terminate would affect all instances
+            print("Testing what would happen with terminate('')...")
+            
+            # Let's simulate what happens inside terminate with empty name
+            # This is the dangerous part - it would get ALL instances
+            instances_to_terminate = describe(mock_config, "")  
+            print(f"Would terminate {len(instances_to_terminate)} instances (ALL OF THEM!)")
+            
+            # Don't actually terminate in the reproduction script
+            # terminate(mock_config, "")  # This would be catastrophic
+            
+        except NoInstancesError as e:
+            print(f"Safely caught NoInstancesError: {e}")
+        except Exception as e:
+            print(f"Unexpected error: {e}")
+            
+        # Show instances after (should be unchanged if we didn't actually terminate)
+        all_instances_after = describe(mock_config)
+        print(f"\nAll instances after test: {len(all_instances_after)}")
+        for inst in all_instances_after:
+            print(f"  - {inst['InstanceId']}: {inst['Name']} ({inst['State']})")
+            
+        # Verify the issue exists
+        if len(all_instances_before) == len(all_instances_after):
+            print("✓ No instances were terminated (this is good for the reproduction script)")
+        else:
+            print("✗ Some instances were terminated (the bug manifested)")
+            
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    test_empty_name_issue()

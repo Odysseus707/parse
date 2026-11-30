@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand how the W matrix is constructed
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_w_construction():
+    """Debug how W matrix is constructed"""
+    print("Debugging W matrix construction...")
+    
+    # Test both cases
+    for case_name, receiver_locations in [("single", np.array([10.0, 0.0, 30.0])), 
+                                          ("multiple", np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]]))]:
+        print(f"\n=== {case_name.upper()} RECEIVER CASE ===")
+        
+        # Frequencies being observed in Hz
+        frequencies = np.array([382, 1822, 7970, 35920, 130100], dtype=float)
+
+        receiver_orientation = "z"
+        data_type = "ppm"
+
+        receiver_list = []
+        receiver_list.append(
+            fdem.receivers.PointMagneticFieldSecondary(
+                receiver_locations,
+                orientation=receiver_orientation,
+                data_type=data_type,
+                component="real",
+            )
+        )
+        receiver_list.append(
+            fdem.receivers.PointMagneticFieldSecondary(
+                receiver_locations,
+                orientation=receiver_orientation,
+                data_type=data_type,
+                component="imag",
+            )
+        )
+
+        # Define the source list
+        source_location = np.array([0.0, 0.0, 30.0])
+        source_orientation = "z"
+        moment = 1.0
+
+        source_list = []
+        for freq in frequencies:
+            source_list.append(
+                fdem.sources.MagDipole(
+                    receiver_list=receiver_list,
+                    frequency=freq,
+                    location=source_location,
+                    orientation=source_orientation,
+                    moment=moment,
+                )
+            )
+
+        # Define a 1D FDEM survey
+        survey = fdem.survey.Survey(source_list)
+
+        # Defining a 1D Layered Earth Model
+        thicknesses = np.array([10.0, 10.0, 20.0])
+        sigma = np.array([0.001, 0.01, 0.1, 0.1])
+
+        # Define simulation
+        simulation = fdem.Simulation1DLayered(
+            survey=survey, thicknesses=thicknesses, sigmaMap=maps.IdentityMap(nP=sigma.size)
+        )
+        
+        # Let's manually trace through the _compute_hankel_coefficients to see what happens
+        # We'll add some debug prints to understand the construction
+        
+        # First, let's look at the survey structure
+        print(f"Number of sources: {len(survey.source_list)}")
+        for i_src, src in enumerate(survey.source_list):
+            print(f"  Source {i_src}: frequency={src.frequency}")
+            print(f"    Number of receivers: {len(src.receiver_list)}")
+            for i_rx, rx in enumerate(src.receiver_list):
+                print(f"      Receiver {i_rx}: locations.shape={rx.locations.shape}")
+                
+        # Now let's trace through the coefficient computation manually
+        survey_obj = simulation.survey
+        C0s_debug = []
+        C1s_debug = []
+        lambs_debug = []
+        Is_debug = []
+        n_w_past = 0
+        i_count = 0
+        
+        print(f"\nTracing coefficient computation:")
+        for i_src, src in enumerate(survey_obj.source_list):
+            class_name = type(src).__name__
+            is_circular_loop = class_name == "CircularLoop"
+            is_mag_dipole = class_name == "MagDipole"
+            is_wire_loop = class_name == "LineCurrent"
+            
+            print(f"Source {i_src} ({class_name}):")
+            
+            if simulation.hMap is not None:
+                h = 0
+            else:
+                h = src.location[2] - simulation.topo[-1]
+            print(f"  h = {h}")
+
+            if is_circular_loop or is_mag_dipole:
+                src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+                print(f"  src orientation components: x={src_x}, y={src_y}, z={src_z}")
+
+            for i_rx, rx in enumerate(src.receiver_list):
+                print(f"  Receiver {i_rx}:")
+                print(f"    locations.shape = {rx.locations.shape}")
+                rx_x, rx_y, rx_z = rx.orientation
+                print(f"    rx orientation components: x={rx_x}, y={rx_y}, z={rx_z}")
+                
+                # Compute receiver height
+                if rx.use_source_receiver_offset:
+                    dxyz = rx.locations
+                    z = h + rx.locations[:, 2]
+                else:
+                    dxyz = rx.locations - src.location
+                    z = h + rx.locations[:, 2] - src.location[2]
+                    
+                print(f"    z values: {z}")
+
+                if is_wire_loop:
+                    # Skip wire loop for this analysis
+                    pass
+                else:
+                    offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+                    print(f"    offsets: {offsets}")
+
+                if is_circular_loop:
+                    offsets = src.radius * np.ones(rx.locations.shape[0])
+                
+                # computations for hankel transform...
+                lambd = simulation._fhtfilt.base / offsets[:, None]
+                print(f"    lambd shape: {lambd.shape}")
+                
+                # For simplicity, let's assume mag dipole with z orientation
+                C0 = 0.0
+                C1 = 0.0
+                if is_mag_dipole:
+                    n_w = 1
+                    if src_z != 0.0 and rx_z != 0.0:
+                        C0 += src_z * rx_z * lambd**2
+                        print(f"    Added C0 term")
+                        
+                # divide by offsets to pre-do that part from the dft (1 less item to store)
+                C0_adj = np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None]
+                C1_adj = np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None]
+                
+                C0s_debug.append(C0_adj)
+                C1s_debug.append(C1_adj)
+                lambs_debug.append(lambd)
+                Is_debug.append(np.ones(rx.locations.shape[0] * n_w, dtype=int) * i_count)
+                
+                print(f"    C0_adj shape: {C0_adj.shape}")
+                print(f"    Number of entries for this receiver: {rx.locations.shape[0] * n_w}")
+                print(f"    i_count: {i_count}")
+                
+                n_w_past += n_w
+                i_count += 1
+                
+        print(f"\nTotal accumulated:")
+        print(f"  Total C0s entries: {sum(c.shape[0] for c in C0s_debug)}")
+        print(f"  Is_debug lengths: {[len(is_arr) for is_arr in Is_debug]}")
+        print(f"  Is_debug values: {[np.unique(is_arr) for is_arr in Is_debug]}")
+
+if __name__ == "__main__":
+    debug_w_construction()

@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to validate the fix for explode_archive + parameters issue
+"""
+
+import os
+import tempfile
+import subprocess
+import responses
+import json
+from urllib.parse import urlparse, parse_qs
+
+# Add the current directory to path to import artifactory
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+from unittest.mock import patch
+
+
+def test_parameter_encoding_scenarios():
+    """Test different parameter encoding scenarios"""
+    
+    print("=== Testing Parameter Encoding Scenarios ===")
+    
+    # Test 1: encode_matrix_parameters function
+    from artifactory import encode_matrix_parameters
+    
+    # Simple parameters
+    params = {"deb.architecture": "amd64"}
+    result = encode_matrix_parameters(params)
+    print(f"Simple params: {params} -> {result}")
+    assert result == "deb.architecture=amd64"
+    
+    # Multiple parameters
+    params = {"deb.architecture": "amd64", "deb.component": "main"}
+    result = encode_matrix_parameters(params)
+    print(f"Multiple params: {params} -> {result}")
+    assert "deb.architecture=amd64" in result
+    assert "deb.component=main" in result
+    
+    # List parameters
+    params = {"tags": ["tag1", "tag2"]}
+    result = encode_matrix_parameters(params)
+    print(f"List params: {params} -> {result}")
+    
+    print("✓ Matrix parameter encoding works correctly")
+
+
+def test_url_construction_logic():
+    """Test the URL construction logic directly"""
+    
+    print("\n=== Testing URL Construction Logic ===")
+    
+    # Mock path object
+    class MockPathObj:
+        def __str__(self):
+            return "http://example.com/artifactory/repo/file.tar"
+    
+    pathobj = MockPathObj()
+    
+    # Test with matrix parameters (explode_archive=False)
+    from artifactory import encode_matrix_parameters
+    import urllib.parse
+    
+    parameters = {"deb.architecture": "amd64"}
+    
+    # Simulate old behavior (always matrix parameters)
+    url_old = str(pathobj)
+    if parameters:
+        url_old += ";%s" % encode_matrix_parameters(parameters)
+    print(f"Old style URL: {url_old}")
+    assert url_old == "http://example.com/artifactory/repo/file.tar;deb.architecture=amd64"
+    
+    # Simulate new behavior with explode_archive=False (should use matrix parameters)
+    url_new_false = str(pathobj)
+    if parameters:
+        if False or False:  # explode_archive or explode_archive_atomic
+            param_str = urllib.parse.urlencode(parameters, doseq=True)
+            url_new_false += "?" + param_str
+        else:
+            url_new_false += ";%s" % encode_matrix_parameters(parameters)
+    print(f"New style URL (explode=False): {url_new_false}")
+    assert url_new_false == "http://example.com/artifactory/repo/file.tar;deb.architecture=amd64"
+    
+    # Simulate new behavior with explode_archive=True (should use query parameters)
+    url_new_true = str(pathobj)
+    if parameters:
+        if True or False:  # explode_archive=True
+            param_str = urllib.parse.urlencode(parameters, doseq=True)
+            url_new_true += "?" + param_str
+        else:
+            url_new_true += ";%s" % encode_matrix_parameters(parameters)
+    print(f"New style URL (explode=True): {url_new_true}")
+    assert url_new_true == "http://example.com/artifactory/repo/file.tar?deb.architecture=amd64"
+    
+    print("✓ URL construction logic works correctly")
+
+
+def test_integration_scenarios():
+    """Test integration scenarios with mocked HTTP calls"""
+    
+    print("\n=== Testing Integration Scenarios ===")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # Create test files
+            subprocess.check_call(["touch", "test-file"])
+            subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+            
+            test_cases = [
+                {
+                    "name": "explode_archive=True with parameters",
+                    "explode_archive": True,
+                    "parameters": {"deb.architecture": "amd64"},
+                    "expected_pattern": "%3Fdeb.architecture%3Damd64",  # query params
+                    "expected_headers": ["X-Explode-Archive"]
+                },
+                {
+                    "name": "explode_archive=False with parameters",
+                    "explode_archive": False,
+                    "parameters": {"deb.architecture": "amd64"},
+                    "expected_pattern": "%3Bdeb.architecture%3Damd64",  # matrix params
+                    "expected_headers": []
+                },
+                {
+                    "name": "explode_archive_atomic=True with parameters",
+                    "explode_archive_atomic": True,
+                    "parameters": {"deb.architecture": "amd64"},
+                    "expected_pattern": "%3Fdeb.architecture%3Damd64",  # query params
+                    "expected_headers": ["X-Explode-Archive-Atomic"]
+                },
+                {
+                    "name": "No parameters",
+                    "explode_archive": True,
+                    "parameters": {},
+                    "expected_pattern": "test.tar$",  # No params
+                    "expected_headers": ["X-Explode-Archive"]
+                }
+            ]
+            
+            for case in test_cases:
+                print(f"\n--- Testing: {case['name']} ---")
+                
+                with responses.RequestsMock() as rsps:
+                    captured_requests = []
+                    
+                    def request_callback(request):
+                        captured_requests.append({
+                            'url': request.url,
+                            'headers': dict(request.headers)
+                        })
+                        return (201, {}, json.dumps({"status": "success"}))
+                    
+                    # Add mock for the various URL patterns
+                    base_url = "http://example.com/artifactory/test-repo/test.tar"
+                    patterns = [
+                        base_url + "%3Fdeb.architecture%3Damd64",  # query params
+                        base_url + "%3Bdeb.architecture%3Damd64",  # matrix params
+                        base_url,  # no params
+                    ]
+                    
+                    for pattern in patterns:
+                        rsps.add_callback(
+                            responses.PUT, pattern,
+                            callback=request_callback,
+                            content_type="application/json",
+                        )
+                    
+                    # Mock stat check
+                    rsps.add(
+                        responses.GET,
+                        "http://example.com/artifactory/api/storage/test-repo/test.tar",
+                        status=404,
+                        json={"errors": [{"status": 404, "message": "Not Found"}]},
+                    )
+                    
+                    # Test deployment
+                    artifactory_path = ArtifactoryPath(base_url)
+                    
+                    kwargs = {
+                        "file_name": "test.tar",
+                        "parameters": case["parameters"]
+                    }
+                    if "explode_archive" in case:
+                        kwargs["explode_archive"] = case["explode_archive"]
+                    if "explode_archive_atomic" in case:
+                        kwargs["explode_archive_atomic"] = case["explode_archive_atomic"]
+                    
+                    artifactory_path.deploy_file(**kwargs)
+                    
+                    # Validate the request
+                    assert len(captured_requests) == 1, f"Expected 1 request, got {len(captured_requests)}"
+                    req = captured_requests[0]
+                    
+                    print(f"Actual URL: {req['url']}")
+                    
+                    # Check URL pattern
+                    if case["expected_pattern"]:
+                        import re
+                        pattern = re.compile(case["expected_pattern"])
+                        assert pattern.search(req['url']), f"URL pattern mismatch. Expected pattern: {case['expected_pattern']}, Actual URL: {req['url']}"
+                        print("✓ URL pattern matches expected")
+                    
+                    # Check headers
+                    for header in case["expected_headers"]:
+                        assert header in req['headers'], f"Expected header {header} not found"
+                        print(f"✓ Header {header} present")
+                    
+                    print(f"✓ {case['name']} passed")
+                    
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_edge_cases():
+    """Test edge cases"""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test with complex parameters
+    parameters = {
+        "deb.architecture": "amd64",
+        "deb.component": "main",
+        "custom.tag": "value with spaces"
+    }
+    
+    from artifactory import encode_matrix_parameters
+    import urllib.parse
+    
+    # Matrix encoding
+    matrix_result = encode_matrix_parameters(parameters)
+    print(f"Matrix encoding: {matrix_result}")
+    
+    # Query encoding  
+    query_result = urllib.parse.urlencode(parameters, doseq=True)
+    print(f"Query encoding: {query_result}")
+    
+    # Both should produce valid encodings
+    assert len(matrix_result) > 0
+    assert len(query_result) > 0
+    
+    print("✓ Edge cases handled correctly")
+
+
+if __name__ == "__main__":
+    test_parameter_encoding_scenarios()
+    test_url_construction_logic()
+    test_integration_scenarios()
+    test_edge_cases()
+    print("\n🎉 All tests passed! The fix is working correctly.")

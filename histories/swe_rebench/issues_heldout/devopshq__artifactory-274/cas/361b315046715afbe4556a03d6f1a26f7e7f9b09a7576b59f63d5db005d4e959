@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""
+Test to reproduce the issue with deploy_file and explode_archive
+"""
+
+import os
+import tempfile
+import subprocess
+import responses
+import json
+
+# Add the current directory to path to import artifactory
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+def test_deploy_url_construction():
+    """Test to see how the URL is constructed"""
+    
+    # Create test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # Create a test file and tarball
+            subprocess.check_call(["touch", "test-file"])
+            subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+            
+            # Use responses to capture the HTTP request
+            with responses.RequestsMock() as rsps:
+                # Add a mock for the PUT request that deploy_file will make
+                def request_callback(request):
+                    print(f"=== HTTP Request Intercepted ===")
+                    print(f"Method: {request.method}")
+                    print(f"URL: {request.url}")
+                    print(f"Headers: {dict(request.headers)}")
+                    print("=" * 40)
+                    
+                    # Return success response
+                    return (201, {}, json.dumps({"status": "success"}))
+                
+                # Mock the upload endpoint
+                rsps.add_callback(
+                    responses.PUT,
+                    "http://example.com/artifactory/test-repo/test.tar",
+                    callback=request_callback,
+                    content_type="application/json",
+                )
+                
+                # Also mock the stat check that happens during deploy
+                rsps.add(
+                    responses.GET,
+                    "http://example.com/artifactory/api/storage/test-repo/test.tar",
+                    status=404,  # File doesn't exist
+                    json={"errors": [{"status": 404, "message": "Not Found"}]},
+                )
+                
+                # Test the deployment
+                artifactory_path = ArtifactoryPath(
+                    "http://example.com/artifactory/test-repo/test.tar"
+                )
+                
+                print("Deploying with explode_archive=True and parameters...")
+                artifactory_path.deploy_file(
+                    "test.tar", 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                print("Deployment completed successfully")
+                
+        finally:
+            os.chdir(original_cwd)
+
+
+if __name__ == "__main__":
+    test_deploy_url_construction()

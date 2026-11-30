@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to make sure the fix handles all edge cases correctly.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_comprehensive_scenarios():
+    """Test comprehensive scenarios to ensure robustness."""
+    
+    print("=== Comprehensive Testing ===")
+    
+    # Test 1: Mixed required/optional with various defaults
+    print("\n1. Mixed required/optional parameters:")
+    params = [
+        get_parameter("req_no_default", True, None),
+        get_parameter("req_with_empty", True, ""),
+        get_parameter("req_with_zero", True, 0),
+        get_parameter("req_with_false", True, False),
+        get_parameter("req_with_string", True, "value"),
+        get_parameter("opt_no_default", False, None),
+        get_parameter("opt_with_default", False, "optional"),
+    ]
+    
+    pl = ParameterList(params)
+    method_params = pl.method
+    
+    print("Sorted order:")
+    signature_analysis = []
+    for param in method_params:
+        default_val, _, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        signature_analysis.append((param.serialized_name, has_default))
+        print(f"  {param.serialized_name}: has_default={has_default}")
+    
+    # Validate that no parameter with default comes before parameter without default
+    valid_order = True
+    seen_default = False
+    for name, has_default in signature_analysis:
+        if has_default:
+            seen_default = True
+        elif seen_default:
+            # Found a parameter without default AFTER seeing one with default - invalid!
+            print(f"  ❌ INVALID: {name} (no default) comes after parameters with defaults")
+            valid_order = False
+    
+    if valid_order:
+        print("  ✅ Valid parameter ordering")
+    
+    # Test 2: Generate actual signature to validate syntax
+    print("\n2. Signature generation test:")
+    signature_parts = ["self"]  # Start with self for method signature
+    for param in method_params:
+        default_val, default_decl, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        if has_default:
+            signature_parts.append(f"{param.serialized_name}={repr(default_decl)}")
+        else:
+            signature_parts.append(param.serialized_name)
+    signature_parts.append("**kwargs")
+    
+    full_signature = f"def test_method({', '.join(signature_parts)}):"
+    print(f"Generated signature:\n{full_signature}")
+    
+    # Try to compile the signature
+    try:
+        # Create a minimal valid function body
+        test_code = f"""
+def test_method({', '.join(signature_parts)}):
+    pass
+"""
+        compile(test_code, '<string>', 'exec')
+        print("  ✅ Signature compiles successfully!")
+    except SyntaxError as e:
+        print(f"  ❌ Signature compilation failed: {e}")
+        valid_order = False
+    
+    # Test 3: Specific regression test case from the issue
+    print("\n3. Regression test - Cost Management scenario:")
+    filter_param = get_parameter("filter", True, "CostManagement")
+    scope_param = get_parameter("scope", True, None)
+    
+    pl = ParameterList([filter_param, scope_param])
+    result = pl.method
+    
+    print(f"Input: [filter(CostManagement), scope(None)]")
+    print(f"Output: {[p.serialized_name for p in result]}")
+    
+    # The correct order should be [scope, filter] because scope has no default, filter has default
+    if len(result) == 2:
+        first_has_default = (result[0]._default_value()[0] is not None or not result[0].required)
+        second_has_default = (result[1]._default_value()[0] is not None or not result[1].required)
+        
+        if not first_has_default and second_has_default:
+            print("  ✅ Correct order: no-default parameter first, then default parameter")
+        else:
+            print("  ❌ Incorrect order")
+            valid_order = False
+    
+    return valid_order
+
+
+def test_backward_compatibility():
+    """Ensure backward compatibility with existing behavior."""
+    
+    print("\n\n=== Backward Compatibility Test ===")
+    
+    # These are the test cases from the original test suite
+    required_default_value_parameter = get_parameter("required_default_value_parameter", True, "hello")
+    required_parameter = get_parameter("required_parameter", True)
+    optional_parameter = get_parameter("optional_parameter", False)
+
+    # Test case 1: Required with default vs required without default
+    parameter_list = [required_default_value_parameter, required_parameter]
+    result = ParameterList(parameter_list).method
+    expected = [required_parameter, required_default_value_parameter]  # No default first
+    
+    print("Test 1 - Required parameters:")
+    print(f"  Input: {[p.serialized_name for p in parameter_list]}")
+    print(f"  Output: {[p.serialized_name for p in result]}")
+    print(f"  Expected: {[p.serialized_name for p in expected]}")
+    
+    if result == expected:
+        print("  ✅ PASS")
+    else:
+        print("  ❌ FAIL")
+        return False
+
+    # Test case 2: Optional vs required
+    parameter_list = [optional_parameter, required_parameter]
+    result = ParameterList(parameter_list).method
+    expected = [required_parameter, optional_parameter]  # Required first
+    
+    print("\nTest 2 - Required vs Optional:")
+    print(f"  Input: {[p.serialized_name for p in parameter_list]}")
+    print(f"  Output: {[p.serialized_name for p in result]}")
+    print(f"  Expected: {[p.serialized_name for p in expected]}")
+    
+    if result == expected:
+        print("  ✅ PASS")
+    else:
+        print("  ❌ FAIL")
+        return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    result1 = test_comprehensive_scenarios()
+    result2 = test_backward_compatibility()
+    
+    if result1 and result2:
+        print("\n🎉 ALL COMPREHENSIVE TESTS PASSED!")
+        sys.exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED")
+        sys.exit(1)

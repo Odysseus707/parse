@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the masked CP decomposition fix.
+"""
+
+import numpy as np
+import tensorly as tl
+from tensorly.decomposition import parafac
+from tensorly.kruskal_tensor import kruskal_to_tensor, random_kruskal
+from tensorly.testing import assert_array_almost_equal
+
+def test_kruskal_to_tensor_with_mask():
+    """Test kruskal_to_tensor function with mask parameter."""
+    print("Testing kruskal_to_tensor with mask...")
+    
+    # Create a random Kruskal tensor
+    shape = (3, 4, 2)
+    rank = 3
+    kt = random_kruskal(shape, rank)
+    
+    # Convert to full tensor without mask
+    full_tensor = kruskal_to_tensor(kt)
+    print(f"Full tensor shape: {full_tensor.shape}")
+    
+    # Create a mask (zero out some elements)
+    mask = tl.tensor(np.ones(shape))
+    mask = tl.index_update(mask, tl.index[0, 0, :], 0)  # Zero out first slice
+    
+    # Convert to full tensor with mask
+    masked_tensor = kruskal_to_tensor(kt, mask=mask)
+    
+    # Check that masked positions are zero
+    assert tl.allclose(masked_tensor[0, 0, :], tl.tensor([0., 0.]))
+    print("✓ Mask correctly applied to kruskal_to_tensor")
+    
+    # Check that unmasked positions are the same as original
+    # (except where we applied the mask)
+    diff = tl.abs(full_tensor - masked_tensor)
+    # Only positions [0,0,:] should be different (they should be zero in masked version)
+    manual_check = diff[0, 0, :]
+    assert tl.allclose(manual_check, tl.abs(full_tensor[0, 0, :]))
+    print("✓ Unmasked positions preserved correctly")
+
+def test_parafac_with_various_masks():
+    """Test parafac with different mask configurations."""
+    print("\nTesting parafac with various masks...")
+    
+    # Test 1: Small tensor with sparse mask
+    shape = (3, 3, 3)
+    rank = 2
+    
+    np.random.seed(42)
+    tensor_data = np.random.rand(*shape)
+    tensor = tl.tensor(tensor_data)
+    
+    # Test with mostly observed data
+    mask_data = np.random.rand(*shape) > 0.2  # 80% observed
+    mask = tl.tensor(mask_data.astype(float))
+    
+    try:
+        result = parafac(tensor, rank=rank, mask=mask, n_iter_max=50)
+        print("✓ PARAFAC with sparse mask successful")
+    except Exception as e:
+        print(f"✗ PARAFAC with sparse mask failed: {e}")
+        raise
+    
+    # Test 2: Highly missing data
+    mask_data_sparse = np.random.rand(*shape) > 0.8  # 20% observed
+    mask_sparse = tl.tensor(mask_data_sparse.astype(float))
+    
+    try:
+        result_sparse = parafac(tensor, rank=rank, mask=mask_sparse, n_iter_max=50)
+        print("✓ PARAFAC with highly sparse mask successful")
+    except Exception as e:
+        print(f"✗ PARAFAC with highly sparse mask failed: {e}")
+        raise
+
+def test_edge_cases():
+    """Test edge cases."""
+    print("\nTesting edge cases...")
+    
+    # Test 1: Full mask (all ones)
+    shape = (2, 2, 2)
+    rank = 2
+    tensor = tl.tensor(np.random.rand(*shape))
+    full_mask = tl.tensor(np.ones(shape))
+    
+    try:
+        result = parafac(tensor, rank=rank, mask=full_mask, n_iter_max=10)
+        print("✓ Full mask (all observed) works")
+    except Exception as e:
+        print(f"✗ Full mask failed: {e}")
+        raise
+    
+    # Test 2: Empty mask (all zeros) - this should be handled gracefully
+    empty_mask = tl.tensor(np.zeros(shape))
+    
+    try:
+        result = parafac(tensor, rank=rank, mask=empty_mask, n_iter_max=10)
+        print("✓ Empty mask (no observed) works")
+    except Exception as e:
+        print(f"Note: Empty mask failed as expected: {e}")
+        # This might fail for mathematical reasons, which is OK
+
+def test_reconstruction_accuracy():
+    """Test that masked decomposition reasonably reconstructs the data."""
+    print("\nTesting reconstruction accuracy...")
+    
+    # Create a low-rank tensor
+    shape = (4, 4, 4)
+    rank = 3
+    
+    kt_true = random_kruskal(shape, rank)
+    true_tensor = kruskal_to_tensor(kt_true)
+    
+    # Create mask with 70% observed entries
+    np.random.seed(123)
+    mask_data = np.random.rand(*shape) > 0.3
+    mask = tl.tensor(mask_data.astype(float))
+    
+    # Observed tensor
+    observed_tensor = true_tensor * mask
+    
+    # Decompose
+    kt_estimated = parafac(observed_tensor, rank=rank, mask=mask, n_iter_max=100)
+    reconstructed = kruskal_to_tensor(kt_estimated)
+    
+    # Check reconstruction at observed positions
+    observed_diff = tl.abs((reconstructed - true_tensor) * mask)
+    max_observed_error = tl.max(observed_diff)
+    
+    print(f"Max error at observed positions: {max_observed_error:.6f}")
+    
+    # The reconstruction should be good at observed positions
+    assert max_observed_error < 0.1, f"Reconstruction error too high: {max_observed_error}"
+    print("✓ Reasonable reconstruction accuracy achieved")
+
+if __name__ == "__main__":
+    print("Running comprehensive tests for masked CP decomposition fix...")
+    print("=" * 60)
+    
+    try:
+        test_kruskal_to_tensor_with_mask()
+        test_parafac_with_various_masks()
+        test_edge_cases()
+        test_reconstruction_accuracy()
+        
+        print("\n" + "=" * 60)
+        print("🎉 ALL TESTS PASSED! The fix works correctly.")
+        
+    except Exception as e:
+        print(f"\n❌ TEST FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        raise

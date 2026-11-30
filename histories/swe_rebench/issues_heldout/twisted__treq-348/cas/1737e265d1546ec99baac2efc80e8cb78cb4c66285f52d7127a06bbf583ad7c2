@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+Edge case tests for the transport closing fix.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.trial.unittest import TestCase
+from twisted.web.client import ResponseDone
+from twisted.internet.testing import StringTransport
+from treq import collect
+from treq.client import _BufferedResponse
+
+
+class EdgeCaseTests(TestCase):
+    
+    def setUp(self):
+        self.response = mock.Mock()
+        self.protocol = None
+
+        def deliverBody(protocol):
+            self.protocol = protocol
+
+        self.response.deliverBody.side_effect = deliverBody
+        self.response.length = 100
+        self.response = _BufferedResponse(self.response)
+
+    def test_collect_no_transport_still_fails_deferred(self):
+        """
+        If somehow there's no transport, the deferred should still fail.
+        """
+        def failing_collector(data):
+            raise ValueError("No transport test")
+
+        d = collect(self.response, failing_collector)
+        
+        # Don't connect to transport - leave self.transport as None
+        # This simulates an edge case
+        
+        self.protocol.dataReceived(b'test')
+        
+        # Should still fail the deferred even without transport
+        self.assertTrue(d.called)
+        failure = self.failureResultOf(d, ValueError)
+        self.assertEqual(str(failure.value), "No transport test")
+
+    def test_collect_connection_lost_after_exception(self):
+        """
+        If connectionLost is called after a collector exception, 
+        it should not try to callback/errback again.
+        """
+        transport = mock.Mock()
+        
+        def failing_collector(data):
+            raise ValueError("Connection lost test")
+
+        d = collect(self.response, failing_collector)
+        self.protocol.makeConnection(transport)
+        
+        # Trigger the exception
+        self.protocol.dataReceived(b'data')
+        
+        # Verify transport was closed and deferred failed
+        self.assertTrue(transport.loseConnection.called)
+        self.assertTrue(d.called)
+        failure = self.failureResultOf(d, ValueError)
+        
+        # Now simulate connectionLost being called (should not error)
+        try:
+            self.protocol.connectionLost(Failure(ResponseDone()))
+            # Should not raise AlreadyCalledError
+            success = True
+        except Exception as e:
+            success = False
+            print(f"Unexpected error: {e}")
+            
+        self.assertTrue(success, "connectionLost should not fail after collector exception")
+
+
+if __name__ == "__main__":
+    from twisted.scripts.trial import run
+    run()

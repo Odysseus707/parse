@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""
+Investigate what happens during slicing operations that might trigger the error.
+"""
+
+import lightkurve as lk
+import numpy as np
+from astropy.table import Table, Column, vstack
+from astropy.units import Quantity
+from lightkurve.lightcurve import QColumn
+import traceback
+
+print("Investigating slicing operations...")
+
+# Let me create a table with mixed column types and see what happens when we slice
+try:
+    # Create a table manually with mixed column types in different columns
+    # This might be closer to what happens in practice
+    t = Table()
+    t['time'] = [1, 2, 3, 4, 5]  # Regular column
+    t['flux_qcolumn'] = QColumn([1.0, np.nan, 3.0, 4.0, 5.0])  # QColumn
+    t['flux_quantity'] = Quantity([1.0, 2.0, np.nan, 4.0, 5.0])  # Quantity (becomes Column)
+    
+    print("Table created with mixed column types:")
+    for colname in t.colnames:
+        print(f"  {colname}: {type(t[colname])}")
+    
+    # Try slicing the table
+    print("\nAttempting to slice table...")
+    mask = np.array([True, False, True, True, True])
+    sliced = t[mask]
+    print("Slicing succeeded")
+    
+    for colname in sliced.colnames:
+        print(f"  {colname}: {type(sliced[colname])}")
+        
+    # Try the specific operation that remove_nans does
+    print("\nTesting remove_nans equivalent...")
+    flux_col = 'flux_qcolumn'  # Choose the QColumn one
+    mask = ~np.isnan(sliced[flux_col])
+    result = sliced[mask]
+    print("remove_nans equivalent succeeded")
+    
+except Exception as e:
+    print(f"Slicing error: {e}")
+    traceback.print_exc()
+
+# What if we have the same column name but different types in different rows?
+# That's not possible in a single table, but might happen during vstack then slice
+
+# Let me try to create the exact problematic scenario
+# Maybe the issue is that during vstack, some optimization prevents the error
+# but later slicing triggers the consistency check
+
+print("\n" + "="*50)
+print("Testing the theory that vstack defers the error...")
+
+# Try to create a scenario where vstack succeeds but slicing fails
+try:
+    # This is tricky because vstack itself should fail with mixed types
+    # Unless there's some other factor
+    
+    # Let me check if there are specific conditions in astropy
+    # Maybe it depends on whether the quantities have units or not
+    
+    # Test with unit-less quantities
+    col1 = QColumn([1.0, 2.0, 3.0])
+    col2 = Quantity([4.0, 5.0, 6.0])  # Unit-less quantity becomes a regular Column
+    
+    print(f"Unit-less Quantity type: {type(col2)}")
+    print(f"Is it a Column? {isinstance(col2, Column)}")
+    
+    # It turns out unit-less Quantity IS a Column in astropy!
+    # So the issue might be with unit-ful quantities
+    
+    col3 = Quantity([1.0, 2.0, 3.0], unit='electron/s')
+    print(f"Unit-ful Quantity type: {type(col3)}")
+    print(f"Is it a Column? {isinstance(col3, Column)}")
+    
+    # Ah! Unit-ful Quantity is NOT a Column - that's the issue!
+    
+    # So the real problem is when we mix:
+    # - QColumn (always a Column subclass)  
+    # - Quantity WITH UNITS (not a Column)
+    
+    t1 = Table([QColumn([1.0, 2.0, 3.0])], names=['flux'])
+    t2 = Table([Quantity([4.0, 5.0, 6.0], unit='electron/s')], names=['flux'])
+    
+    print(f"\nt1['flux'] type: {type(t1['flux'])}")
+    print(f"t2['flux'] type: {type(t2['flux'])}")
+    
+    print("Attempting vstack with unit-ful Quantity...")
+    result = vstack([t1, t2])
+    print("vstack succeeded unexpectedly")
+    
+except Exception as e:
+    print(f"Unit-ful vstack error: {e}")
+    if "unmergeable object classes" in str(e):
+        print("CONFIRMED: This is the real issue!")
+        
+# Wait, let me double-check this because my earlier test didn't show this
+# Let me be very careful about the types

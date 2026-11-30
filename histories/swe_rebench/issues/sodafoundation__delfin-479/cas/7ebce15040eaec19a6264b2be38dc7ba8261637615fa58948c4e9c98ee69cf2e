@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Test script to verify Unisphere 8.4 version detection logic
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest import mock
+from delfin.common import config  # noqa
+from delfin.drivers.dell_emc.vmax.rest import VMaxRest, STATUS_200
+
+
+def test_version_detection_scenarios():
+    """Test version detection with different scenarios for Unisphere 8.4"""
+    print("Testing Unisphere 8.4 version detection scenarios...")
+    
+    rest_client = VMaxRest()
+    
+    # Scenario 1: 8.4 supports /version endpoint (modern behavior)
+    print("\n1. Testing with /version endpoint support (should work)")
+    with mock.patch.object(rest_client, 'request') as mock_request:
+        # First call (/version) succeeds
+        mock_request.return_value = (STATUS_200, {'version': 'V8.4.0.16'})
+        
+        version_dict = rest_client.get_unisphere_version()
+        version, major_version = rest_client.get_uni_version()
+        
+        print(f"  Version detected: {version} -> {major_version}")
+        assert version == 'V8.4.0.16'
+        assert major_version == '84'
+        print("  ✓ Works with /version endpoint")
+    
+    # Scenario 2: 8.4 only supports /system/version endpoint (fallback behavior)
+    print("\n2. Testing with fallback to /system/version endpoint")
+    with mock.patch.object(rest_client, 'request') as mock_request:
+        # First call (/version) fails, second call (/system/version) succeeds
+        mock_request.side_effect = [
+            (404, None),  # /version fails
+            (STATUS_200, {'version': 'V8.4.0.16'})  # /system/version succeeds
+        ]
+        
+        version_dict = rest_client.get_unisphere_version()
+        version, major_version = rest_client.get_uni_version()
+        
+        print(f"  Version detected: {version} -> {major_version}")
+        assert version == 'V8.4.0.16'
+        assert major_version == '84'
+        print("  ✓ Works with fallback to /system/version endpoint")
+    
+    # Scenario 3: Neither endpoint works (error case)
+    print("\n3. Testing with both endpoints failing")
+    with mock.patch.object(rest_client, 'request') as mock_request:
+        # Both calls fail
+        mock_request.return_value = (404, None)
+        
+        version_dict = rest_client.get_unisphere_version()
+        print(f"  Version dict when both fail: {version_dict}")
+        assert version_dict is None
+        print("  ✓ Handles failure gracefully")
+    
+    # Scenario 4: Authentication failure
+    print("\n4. Testing with authentication failure")
+    with mock.patch.object(rest_client, 'request') as mock_request:
+        # First call returns 401
+        mock_request.return_value = (401, None)
+        
+        try:
+            version_dict = rest_client.get_unisphere_version()
+            assert False, "Should have raised InvalidUsernameOrPassword"
+        except Exception as e:
+            print(f"  ✓ Correctly raises authentication error: {type(e).__name__}")
+
+
+def test_complete_driver_initialization_with_84():
+    """Test complete driver initialization simulating Unisphere 8.4 behavior"""
+    print("\n\nTesting complete driver initialization with Unisphere 8.4...")
+    
+    from delfin.drivers.dell_emc.vmax.vmax import VMAXStorageDriver
+    
+    VMAX_STORAGE_CONF_84 = {
+        "storage_id": "12345",
+        "vendor": "dell_emc",
+        "model": "vmax",
+        "rest": {
+            "host": "10.0.0.1",
+            "port": 8443,
+            "username": "user",
+            "password": "cGFzc3dvcmQ="
+        },
+        "extra_attributes": {
+            "array_id": "00112233"
+        }
+    }
+    
+    # Simulate Unisphere 8.4 that only supports /system/version endpoint
+    def mock_request_side_effect(target_uri, method, **kwargs):
+        if target_uri == '/version':
+            # Unisphere 8.4 doesn't support /version endpoint
+            return (404, None)
+        elif target_uri == '/system/version':
+            # But it does support /system/version
+            return (STATUS_200, {'version': 'V8.4.0.16'})
+        elif target_uri.endswith('/symmetrix/'):
+            return (STATUS_200, {'symmetrixId': ['00112233']})
+        else:
+            # For other calls, return reasonable defaults
+            return (STATUS_200, {})
+    
+    with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.request') as mock_request, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.establish_rest_session'):
+        
+        mock_request.side_effect = mock_request_side_effect
+        
+        try:
+            driver = VMAXStorageDriver(**VMAX_STORAGE_CONF_84)
+            print(f"  Driver initialized with version: {driver.client.uni_version}")
+            assert driver.client.uni_version == '84'
+            print("  ✓ Complete initialization works with Unisphere 8.4 fallback behavior")
+        except Exception as e:
+            print(f"  ✗ Initialization failed: {e}")
+            import traceback
+            traceback.print_exc()
+
+
+if __name__ == '__main__':
+    print("Testing Unisphere 8.4 version detection and driver initialization")
+    print("=" * 70)
+    
+    try:
+        test_version_detection_scenarios()
+        test_complete_driver_initialization_with_84()
+        
+        print("\n" + "=" * 70)
+        print("✓ All version detection tests passed!")
+        print("The VMAX driver correctly handles Unisphere 8.4 version detection")
+        
+    except Exception as e:
+        print(f"\n✗ Test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

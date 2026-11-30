@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""
+Test that regular error responses (4xx, 5xx) still have schemas correctly
+"""
+
+import http
+from flask import Flask
+from flask_smorest import Api, Blueprint
+from tests.utils import get_responses, build_ref
+
+
+def test_regular_errors_still_have_schemas():
+    """Test that 4xx and 5xx errors still have schemas"""
+    print("=== Testing Regular Error Responses Still Have Schemas ===")
+    
+    # Create Flask app and API
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Create a blueprint that references some regular error codes
+    blp = Blueprint("test", "test", url_prefix="/test")
+    
+    # Reference some regular error status codes to force their registration
+    @blp.route("/trigger")
+    @blp.alt_response(400, "NOT_FOUND")      # 404 - should have schema
+    @blp.alt_response(400, "BAD_REQUEST")    # 400 - should have schema
+    @blp.alt_response(400, "INTERNAL_SERVER_ERROR")  # 500 - should have schema
+    def dummy():
+        pass
+    
+    api.register_blueprint(blp)
+    
+    responses = get_responses(api.spec)
+    
+    # Check regular error codes that SHOULD have schemas
+    regular_error_codes = [400, 401, 403, 404, 500, 502, 503]
+    all_correct = True
+    
+    print("Regular error codes that SHOULD have response schemas:")
+    for code in regular_error_codes:
+        try:
+            status = http.HTTPStatus(code)
+            response_name = status.name
+            
+            if response_name in responses:
+                response_def = responses[response_name]
+                print(f"  {code} ({response_name}):")
+                print(f"    Description: {response_def.get('description', 'N/A')}")
+                
+                # Check if it has schema/content (it should!)
+                if 'content' in response_def and 'application/json' in response_def['content']:
+                    schema_ref = response_def['content']['application/json'].get('schema', {})
+                    if schema_ref:
+                        print(f"    ✅ HAS SCHEMA (CORRECT!): {schema_ref}")
+                    else:
+                        print(f"    ❌ MISSING SCHEMA REFERENCE")
+                        all_correct = False
+                elif 'schema' in response_def:
+                    schema_ref = response_def['schema']
+                    if schema_ref:
+                        print(f"    ✅ HAS SCHEMA (CORRECT!): {schema_ref}")
+                    else:
+                        print(f"    ❌ MISSING SCHEMA REFERENCE")
+                        all_correct = False
+                else:
+                    print(f"    ❌ MISSING SCHEMA/CONTENT (should have)")
+                    all_correct = False
+            else:
+                print(f"  {code} ({response_name}): Not registered")
+        except ValueError:
+            print(f"  {code}: Invalid HTTP status code")
+    
+    return all_correct
+
+
+if __name__ == "__main__":
+    success = test_regular_errors_still_have_schemas()
+    if success:
+        print("\n✅ Regular error responses correctly maintain schemas!")
+    else:
+        print("\n❌ Some regular error responses are missing schemas!")
+        exit(1)

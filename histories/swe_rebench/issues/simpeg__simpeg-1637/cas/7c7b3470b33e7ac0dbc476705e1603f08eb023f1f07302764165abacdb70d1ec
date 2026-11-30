@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand matrix dimensions causing the issue.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+# Simple case that works
+print("=== SINGLE RECEIVER CASE ===")
+frequencies = np.array([382, 1822], dtype=float)  # Fewer frequencies for simplicity
+
+receiver_locations_single = np.array([10.0, 0.0, 30.0])  # Single location
+receiver_list_single = []
+receiver_list_single.append(
+    fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_single,
+        orientation="z",
+        data_type="ppm",
+        component="real",
+    )
+)
+
+source_list_single = []
+for freq in frequencies:
+    source_list_single.append(
+        fdem.sources.MagDipole(
+            receiver_list=receiver_list_single,
+            frequency=freq,
+            location=np.array([0.0, 0.0, 30.0]),
+            orientation="z",
+            moment=1.0,
+        )
+    )
+
+survey_single = fdem.survey.Survey(source_list_single)
+simulation_single = fdem.Simulation1DLayered(
+    survey=survey_single,
+    thicknesses=np.array([20.0, 40.0]),
+    sigmaMap=maps.IdentityMap(nP=3),
+)
+
+# Trigger coefficient computation
+simulation_single._compute_coefficients()
+print(f"C0s shape: {simulation_single._C0s.shape}")
+print(f"C1s shape: {simulation_single._C1s.shape}") 
+print(f"W shape: {simulation_single._W.shape}")
+print(f"lambs shape: {simulation_single._lambs.shape}")
+
+# Multiple receiver case that fails
+print("\n=== MULTIPLE RECEIVER LOCATIONS CASE ===")
+receiver_locations_multi = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # Two locations
+receiver_list_multi = []
+receiver_list_multi.append(
+    fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations_multi,
+        orientation="z",
+        data_type="ppm", 
+        component="real",
+    )
+)
+
+source_list_multi = []
+for freq in frequencies:
+    source_list_multi.append(
+        fdem.sources.MagDipole(
+            receiver_list=receiver_list_multi,
+            frequency=freq,
+            location=np.array([0.0, 0.0, 30.0]),
+            orientation="z",
+            moment=1.0,
+        )
+    )
+
+survey_multi = fdem.survey.Survey(source_list_multi)
+simulation_multi = fdem.Simulation1DLayered(
+    survey=survey_multi,
+    thicknesses=np.array([20.0, 40.0]),
+    sigmaMap=maps.IdentityMap(nP=3),
+)
+
+# Trigger coefficient computation
+simulation_multi._compute_coefficients()
+print(f"C0s shape: {simulation_multi._C0s.shape}")
+print(f"C1s shape: {simulation_multi._C1s.shape}")
+print(f"W shape: {simulation_multi._W.shape}")
+print(f"lambs shape: {simulation_multi._lambs.shape}")
+
+# Check filter dimensions
+print(f"\nFilter dimensions:")
+print(f"fhtfilt.j0 shape: {simulation_multi._fhtfilt.j0.shape}")
+print(f"fhtfilt.j1 shape: {simulation_multi._fhtfilt.j1.shape}")
+print(f"fhtfilt.base shape: {simulation_multi._fhtfilt.base.shape}")
+
+# Check what happens in fields method step by step
+print(f"\n=== FIELDS METHOD DIMENSION ANALYSIS ===")
+# Get intermediate values that would be used in fields method
+C0s = simulation_multi._C0s
+C1s = simulation_multi._C1s
+W = simulation_multi._W
+
+frequencies_array = np.array(survey_multi.frequencies)
+unique_lambs = simulation_multi._unique_lambs
+i_freq = simulation_multi._i_freq
+inv_lambs = simulation_multi._inv_lambs
+
+# Mock sigma and mu values for testing
+sig = np.ones((len(frequencies_array), 3)) * 0.1  # 3 layers, 2 frequencies
+mu = np.ones_like(sig) * 4*np.pi*1e-7
+
+print(f"Mock sigma shape: {sig.shape}")
+print(f"Mock mu shape: {mu.shape}")
+print(f"thicknesses shape: {simulation_multi.thicknesses.shape}")
+
+from geoana.kernels.tranverse_electric_reflections import rTE_forward
+
+try:
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation_multi.thicknesses)
+    print(f"rTE shape after forward: {rTE.shape}")
+    
+    rTE_selected = rTE[i_freq]
+    print(f"rTE shape after i_freq selection: {rTE_selected.shape}")
+    
+    rTE_final = np.take_along_axis(rTE_selected, inv_lambs, axis=1)
+    print(f"rTE shape after take_along_axis: {rTE_final.shape}")
+    
+    print(f"C0s shape: {C0s.shape}")
+    print(f"rTE_final shape: {rTE_final.shape}")
+    print(f"(C0s * rTE) shape: {(C0s * rTE_final).shape}")
+    print(f"j0 shape: {simulation_multi._fhtfilt.j0.shape}")
+    
+    term1 = (C0s * rTE_final) @ simulation_multi._fhtfilt.j0
+    print(f"term1 shape: {term1.shape}")
+    
+    term2 = (C1s * rTE_final) @ simulation_multi._fhtfilt.j1
+    print(f"term2 shape: {term2.shape}")
+    
+    combined = term1 + term2
+    print(f"combined shape: {combined.shape}")
+    
+    print(f"W shape: {W.shape}")
+    print(f"combined shape: {combined.shape}")
+    print("Attempting final matrix multiplication...")
+    v = W @ combined
+    print(f"Success! v shape: {v.shape}")
+    
+except Exception as e:
+    print(f"Error in computation: {e}")
+    import traceback
+    traceback.print_exc()

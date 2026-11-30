@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the CmaEsSampler issue where it uses independent sampler
+even for non-dynamic search spaces due to floating-point precision errors.
+"""
+
+import optuna
+import warnings
+
+
+def simple_objective(trial):
+    """Simple objective function for testing."""
+    num = trial.suggest_int("num", 0, 15, step=1)
+    denom = trial.suggest_int("denom", 1, 2, step=1)
+    x = num / denom
+    return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+
+def detailed_objective(trial):
+    """More detailed objective with various parameter types."""
+    # Integer parameters that are prone to boundary issues
+    base_filter_size_ln2 = trial.suggest_int("base_filter_size_ln2", 3, 6, step=1)
+    block_size = trial.suggest_int("block_size", 1, 2, step=1)
+    bottleneck_size = trial.suggest_int("bottleneck_size", 10, 150, step=10)
+    num_blocks = trial.suggest_int("num_blocks", 2, 5, step=1)
+    num_downsampling_steps = trial.suggest_int("num_downsampling_steps", 3, 7, step=1)
+    
+    # Float parameters
+    initial_learning_rate = trial.suggest_float("initial_learning_rate", 1e-05, 0.001, log=True)
+    learning_rate_decay_factor = trial.suggest_float("learning_rate_decay_factor", 0.8, 0.9999)
+    reg_scale_l1 = trial.suggest_float("reg_scale_l1", 0.0001, 0.1, log=True)
+    weight_decay = trial.suggest_float("weight_decay", 1e-06, 0.001, log=True)
+    
+    # Simple computation
+    score = (
+        base_filter_size_ln2 * 0.1 +
+        block_size * 0.2 +
+        bottleneck_size * 0.01 +
+        num_blocks * 0.3 +
+        num_downsampling_steps * 0.15 +
+        initial_learning_rate * 1000 +
+        learning_rate_decay_factor +
+        reg_scale_l1 * 100 +
+        weight_decay * 10000
+    )
+    
+    return score
+
+
+def test_with_warnings():
+    """Test with warnings enabled to see the issue."""
+    print("=== Testing with warnings ===")
+    
+    # Capture warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        
+        # Test simple case
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=42, warn_independent_sampling=True)
+        )
+        study.optimize(simple_objective, n_trials=100)
+        
+        print(f"Number of warnings for simple case: {len(w)}")
+        for warning in w[-5:]:  # Show last 5 warnings
+            print(f"Warning: {warning.message}")
+            
+    print()
+
+
+def test_detailed_case():
+    """Test with the detailed search space from the issue."""
+    print("=== Testing detailed case ===")
+    
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=42, warn_independent_sampling=True)
+        )
+        study.optimize(detailed_objective, n_trials=200)
+        
+        print(f"Number of warnings for detailed case: {len(w)}")
+        # Count warnings by parameter
+        param_warnings = {}
+        for warning in w:
+            msg = str(warning.message)
+            if "is sampled independently" in msg:
+                # Extract parameter name
+                import re
+                match = re.search(r"parameter '([^']+)'", msg)
+                if match:
+                    param = match.group(1)
+                    param_warnings[param] = param_warnings.get(param, 0) + 1
+                    
+        print("Warnings by parameter:")
+        for param, count in sorted(param_warnings.items()):
+            print(f"  {param}: {count} warnings")
+            
+    print()
+
+
+def debug_boundary_issues():
+    """Debug to see actual boundary violations."""
+    print("=== Debugging boundary issues ===")
+    
+    # Create a study and manually check some trials
+    sampler = optuna.samplers.CmaEsSampler(seed=42, warn_independent_sampling=False)
+    study = optuna.create_study(sampler=sampler)
+    
+    # Manually create a search space similar to the issue
+    search_space = {
+        'base_filter_size_ln2': optuna.distributions.IntUniformDistribution(high=6, low=3, step=1),
+        'block_size': optuna.distributions.IntUniformDistribution(high=2, low=1, step=1),
+    }
+    
+    # Let's see what happens when we sample
+    for i in range(10):
+        trial = study.ask()
+        # Force the relative search space
+        trial.relative_search_space = search_space
+        
+        # Simulate CMA-ES sampling slightly out of bounds
+        relative_params = {
+            'base_filter_size_ln2': 6.000000000000001,  # Slightly above upper bound
+            'block_size': 0.9999999999999999,           # Slightly below lower bound
+        }
+        trial.relative_params = relative_params
+        
+        try:
+            # This should trigger the _is_relative_param check
+            base_filter_size = trial.suggest_int("base_filter_size_ln2", 3, 6, step=1)
+            block_size = trial.suggest_int("block_size", 1, 2, step=1)
+            
+            print(f"Trial {i}: base_filter_size={base_filter_size}, block_size={block_size}")
+            print(f"  Relative params: {relative_params}")
+            print(f"  Search space: low={search_space['base_filter_size_ln2'].low}, high={search_space['base_filter_size_ln2'].high}")
+            
+            # Check containment manually
+            dist = search_space['base_filter_size_ln2']
+            value = relative_params['base_filter_size_ln2']
+            contained = dist._contains(dist.to_internal_repr(value))
+            print(f"  base_filter_size contained: {contained}")
+            
+            dist2 = search_space['block_size']
+            value2 = relative_params['block_size']
+            contained2 = dist2._contains(dist2.to_internal_repr(value2))
+            print(f"  block_size contained: {contained2}")
+            
+        except Exception as e:
+            print(f"Error in trial {i}: {e}")
+            
+        study.tell(trial, 1.0)  # Dummy value
+
+
+if __name__ == "__main__":
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    
+    print("Reproducing CmaEsSampler boundary issue...")
+    print()
+    
+    test_with_warnings()
+    test_detailed_case()
+    debug_boundary_issues()

@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test for the Mount url_path_for fix.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.responses import PlainTextResponse
+from starlette.routing import NoMatchFound
+
+
+class MockPathApp:
+    """Mock app that accepts path parameters for URL generation."""
+    
+    def __init__(self, name=None):
+        self.name = name
+        self.routes = []  # Make it compatible with Mount expectations
+        
+    def url_path_for(self, name, **path_params):
+        if name == self.name and "path" in path_params:
+            # Use the path parameter in the generated URL
+            return f"/{self.name}/{path_params['path']}"
+        raise NoMatchFound()
+
+
+def test_original_issue():
+    """Test the exact scenario from the issue description."""
+    print("=== Testing Original Issue Scenario ===")
+    
+    app = Starlette()
+    
+    # Mount without a name (the problematic case from the issue)
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=MockPathApp(name='static'), name='static'),
+    ]))
+    
+    try:
+        # This should now work with our fix
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        expected = '/stuff/static/css/bootstrap.min.css'
+        print(f"✅ SUCCESS: {result}")
+        assert result == expected, f"Expected {expected}, got {result}"
+        print(f"✅ Correct result: matches expected '{expected}'")
+    except Exception as e:
+        print(f"❌ FAILED: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+
+def test_named_mount_still_works():
+    """Test that named mounts still work correctly."""
+    print("\n=== Testing Named Mount Still Works ===")
+    
+    app = Starlette()
+    
+    # Mount WITH a name
+    app.mount('/stuff', app=Router(routes=[
+        Mount('/static', app=MockPathApp(name='static'), name='static'),
+    ]), name='stuff')
+    
+    try:
+        # Test the mount path itself (should consume path parameter)
+        result = app.url_path_for('stuff', path='anything')
+        expected = '/stuff/anything'
+        print(f"✅ Mount path works: {result}")
+        assert result == expected, f"Expected {expected}, got {result}"
+    except Exception as e:
+        print(f"❌ Mount path failed: {type(e).__name__}: {e}")
+        return False
+        
+    try:
+        # Test child access with colon notation
+        result = app.url_path_for('stuff:static', path='css/bootstrap.min.css')
+        # This should construct: /stuff + /static + /css/bootstrap.min.css
+        # But wait - let me think about this more carefully...
+        print(f"❓ Child access result: {result}")
+        # The exact result depends on how nested mounts work
+    except Exception as e:
+        print(f"ℹ️  Child access failed (may be expected): {type(e).__name__}: {e}")
+        # This might be expected depending on the nested structure
+        
+    return True
+
+
+def test_edge_cases():
+    """Test various edge cases."""
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test 1: Multiple levels of unnamed mounts
+    print("Test 1: Multiple unnamed mount levels")
+    app = Starlette()
+    app.mount('/level1', app=Router(routes=[
+        Mount('/level2', app=Router(routes=[
+            Mount('/final', app=MockPathApp(name='final'), name='final')
+        ]))
+    ]))
+    
+    try:
+        result = app.url_path_for('final', path='test/path')
+        expected = '/level1/level2/final/test/path'
+        print(f"✅ Multi-level unnamed: {result}")
+        assert result == expected, f"Expected {expected}, got {result}"
+    except Exception as e:
+        print(f"❌ Multi-level failed: {type(e).__name__}: {e}")
+        return False
+    
+    # Test 2: Mixed named and unnamed mounts
+    print("Test 2: Mixed named and unnamed mounts")
+    app2 = Starlette()
+    app2.mount('/named', app=Router(routes=[
+        Mount('/unnamed', app=Router(routes=[
+            Mount('/final', app=MockPathApp(name='endpoint'), name='endpoint')
+        ]))
+    ]), name='top')
+    
+    try:
+        # Test accessing the named mount's path
+        result = app2.url_path_for('top', path='test')
+        expected = '/named/test'
+        print(f"✅ Named mount path: {result}")
+        assert result == expected, f"Expected {expected}, got {result}"
+    except Exception as e:
+        print(f"❌ Named mount path failed: {type(e).__name__}: {e}")
+        return False
+    
+    return True
+
+
+def test_backward_compatibility():
+    """Test that existing functionality still works."""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Test basic named mount functionality from existing tests
+    mounted = Router([Mount("/users", lambda: None, name="users")])
+    
+    try:
+        result = mounted.url_path_for("users", path="/a")
+        expected = "/users/a"
+        print(f"✅ Basic named mount: {result}")
+        assert result == expected, f"Expected {expected}, got {result}"
+    except Exception as e:
+        print(f"❌ Basic named mount failed: {type(e).__name__}: {e}")
+        return False
+    
+    return True
+
+
+if __name__ == "__main__":
+    success = True
+    success &= test_original_issue()
+    success &= test_named_mount_still_works()
+    success &= test_edge_cases()
+    success &= test_backward_compatibility()
+    
+    if success:
+        print("\n🎉 All tests passed!")
+    else:
+        print("\n💥 Some tests failed!")
+        exit(1)

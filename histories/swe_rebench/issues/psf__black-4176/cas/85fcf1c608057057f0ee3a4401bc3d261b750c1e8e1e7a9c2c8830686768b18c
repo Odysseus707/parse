@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Script to reproduce the cache filename length issue."""
+
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import black
+from black.cache import get_cache_file, CACHE_DIR
+from black.mode import Mode
+
+
+def test_cache_filename_length():
+    """Test that cache filenames don't exceed filesystem limits."""
+    
+    # Create a mode with various settings to generate a long cache key
+    mode = Mode(
+        target_versions={black.TargetVersion.PY310, black.TargetVersion.PY311, black.TargetVersion.PY312},
+        line_length=88,
+        string_normalization=True,
+        is_pyi=False,
+        is_ipynb=False,
+        skip_source_first_line=False,
+        magic_trailing_comma=True,
+        python_cell_magics={"matplotlib", "plotly", "some_other_magic"},
+        preview=True,
+        unstable=False,
+        enabled_features={black.Preview.string_processing, black.Preview.wrap_long_dict_values_in_parens}
+    )
+    
+    # Get the cache file path
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    full_path = str(cache_file)
+    
+    print(f"Cache directory: {CACHE_DIR}")
+    print(f"Full path length: {len(full_path)} characters")
+    print(f"Filename: {filename}")
+    print(f"Filename length: {len(filename)} characters")
+    
+    # Check if it exceeds common limits
+    ecryptfs_limit = 143
+    if len(filename) > ecryptfs_limit:
+        print(f"❌ Filename exceeds eCryptFS limit ({ecryptfs_limit} chars) by {len(filename) - ecryptfs_limit} characters")
+        return False
+    else:
+        print(f"✅ Filename is within eCryptFS limit ({len(filename)}/{ecryptfs_limit} chars)")
+        return True
+
+
+def test_actual_file_creation():
+    """Test actual file creation with long filenames."""
+    mode = Mode(
+        target_versions={black.TargetVersion.PY310, black.TargetVersion.PY311, black.TargetVersion.PY312},
+        line_length=88,
+        string_normalization=True,
+        is_pyi=False,
+        is_ipynb=False,
+        skip_source_first_line=False,
+        magic_trailing_comma=True,
+        python_cell_magics={"matplotlib", "plotly", "some_other_magic", "another_magic", "yet_another"},
+        preview=True,
+        unstable=False,
+        enabled_features={black.Preview.string_processing, black.Preview.wrap_long_dict_values_in_parens}
+    )
+    
+    # Use a temporary directory to avoid polluting the actual cache
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cache_temp_dir = Path(temp_dir) / "black" / "24.1.0"
+        cache_temp_dir.mkdir(parents=True)
+        
+        with patch("black.cache.CACHE_DIR", cache_temp_dir):
+            cache_file = get_cache_file(mode)
+            filename = cache_file.name
+            
+            print(f"Testing with temporary cache dir: {cache_temp_dir}")
+            print(f"Filename to create: {filename}")
+            print(f"Filename length: {len(filename)} characters")
+            
+            # Try to create the file to simulate the actual error
+            try:
+                # This mimics what happens in cache.py line 67: cache_file.exists()
+                exists_result = cache_file.exists()
+                print(f"File exists check: {exists_result}")
+                
+                # Also try to actually create it
+                test_content = b"test"
+                with open(cache_file, "wb") as f:
+                    f.write(test_content)
+                print("✅ Successfully created file with long name")
+                return True
+                
+            except OSError as e:
+                if e.errno == 36:  # File name too long
+                    print(f"❌ Reproduced the issue: {e}")
+                    return False
+                else:
+                    print(f"⚠️ Other OS error: {e}")
+                    return False
+            except Exception as e:
+                print(f"⚠️ Unexpected error: {e}")
+                return False
+
+
+if __name__ == "__main__":
+    print("=== Testing cache filename length issue ===")
+    print()
+    
+    print("1. Checking cache filename length:")
+    test_cache_filename_length()
+    print()
+    
+    print("2. Testing actual file creation:")
+    test_actual_file_creation()

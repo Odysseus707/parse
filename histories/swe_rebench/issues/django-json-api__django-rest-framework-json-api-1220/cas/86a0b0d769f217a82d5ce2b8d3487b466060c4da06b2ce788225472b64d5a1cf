@@ -1,0 +1,152 @@
+#!/usr/bin/env python
+"""
+Specific test to reproduce the browsable API include parameter validation bug.
+"""
+
+import os
+import sys
+import django
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+def test_browsable_api_include_validation_bug():
+    """Test that reproduces the actual bug from the issue description"""
+    print("Testing browsable API include validation bug...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory, override_settings
+    from rest_framework.test import APIClient
+    from rest_framework.response import Response
+    from rest_framework.views import APIView
+    from rest_framework_json_api import serializers
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer, JSONRenderer
+    from tests.models import BasicModel
+    
+    # Create a simple serializer without included_serializers
+    class SimpleSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    # Create a simple view
+    class SimpleView(APIView):
+        renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
+        serializer_class = SimpleSerializer
+        
+        def get(self, request):
+            # Create some dummy data
+            data = [{'id': 1, 'text': 'test'}]
+            serializer = self.serializer_class(data, many=True)
+            return Response(serializer.data)
+    
+    # Test with APIClient to simulate real requests
+    client = APIClient()
+    
+    # Test 1: Direct API call should return 400 for invalid include
+    print("\n1. Testing direct API call with invalid include...")
+    try:
+        response = client.get('/test/', {'include': 'foo'})
+        print(f"   Status: {response.status_code}")
+        if response.status_code == 400:
+            print("   ✓ Correctly returns 400")
+        else:
+            print(f"   ? Returns {response.status_code}")
+    except Exception as e:
+        print(f"   ✗ Failed with: {type(e).__name__}: {e}")
+    
+    # Test 2: Browsable API call should also return 400 but may fail
+    print("\n2. Testing browsable API call with invalid include...")
+    try:
+        response = client.get('/test/', {'include': 'foo'}, HTTP_ACCEPT='text/html')
+        print(f"   Status: {response.status_code}")
+        if response.status_code == 400:
+            print("   ✓ Correctly returns 400")
+        elif response.status_code >= 500:
+            print("   ✗ Returns 500+ error (this is the bug!)")
+        else:
+            print(f"   ? Returns {response.status_code}")
+    except Exception as e:
+        print(f"   ✗ Failed with: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True  # Bug reproduced
+    
+    return False
+
+def test_manual_renderer_call():
+    """Test manual renderer call to isolate the issue"""
+    print("\n\nTesting manual renderer call...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework.response import Response
+    from rest_framework.views import APIView
+    from rest_framework_json_api import serializers
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer, JSONRenderer
+    from tests.models import BasicModel
+    
+    # Create a simple serializer without included_serializers
+    class SimpleSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    # Create a simple view instance
+    class SimpleView(APIView):
+        renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
+        serializer_class = SimpleSerializer
+    
+    # Create request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'foo'})
+    request = Request(django_request)
+    
+    # Create view instance
+    view = SimpleView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Create response
+    response_data = {'data': [], 'meta': {}}
+    response = Response(response_data)
+    
+    # Try to render with browsable API
+    try:
+        renderer = BrowsableAPIRenderer()
+        renderer_context = {
+            'view': view,
+            'request': request,
+            'response': response,
+            'args': (),
+            'kwargs': {}
+        }
+        
+        rendered = renderer.render(response_data, 'text/html', renderer_context)
+        print("   ✓ Rendering succeeded")
+        return False
+    except Exception as e:
+        print(f"   ✗ Rendering failed with: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True  # Bug reproduced
+
+if __name__ == '__main__':
+    print("Reproducing the browsable API include validation bug...\n")
+    
+    bug1 = test_browsable_api_include_validation_bug()
+    bug2 = test_manual_renderer_call()
+    
+    if bug1 or bug2:
+        print("\n✓ Successfully reproduced the bug!")
+    else:
+        print("\n? Could not reproduce the bug")
+    
+    print("\nDone!")

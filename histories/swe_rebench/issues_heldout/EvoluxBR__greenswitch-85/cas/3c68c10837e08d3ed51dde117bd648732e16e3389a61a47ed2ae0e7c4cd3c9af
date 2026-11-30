@@ -1,0 +1,152 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test script to verify the socket cleanup fix works correctly
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_socket_cleanup_fixed():
+    """Test that socket is properly cleaned up after connect failure"""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    
+    # Create an OutboundSession with the mocked socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    # Override the sock_file to use our mock
+    session.sock_file = mock_socket_file
+    
+    # Mock the send method to raise socket error on 'connect' command
+    def mock_send(data):
+        if not session.connected:
+            raise esl.NotConnectedError()
+        if data == 'connect':
+            # Simulate what happens when socket.send raises an exception
+            # This will propagate to the AsyncResult and become OutboundSessionHasGoneAway
+            from gevent.event import AsyncResult
+            async_result = AsyncResult()
+            async_result.set_exception(socket.error("Socket is closed"))
+            return async_result.get()  # This will raise the exception
+            
+    session.send = mock_send
+    
+    print(f"Before connect - session.connected: {session.connected}")
+    print(f"Before connect - session._outbound_connected: {session._outbound_connected}")
+    print(f"Socket close calls: {mock_socket.close.call_count}")
+    print(f"Socket file close calls: {mock_socket_file.close.call_count}")
+    
+    # Try to connect - this should fail and cleanup should happen
+    try:
+        session.connect()
+        print("ERROR: Connect should have failed!")
+        return False
+    except Exception as e:
+        print(f"Connect failed as expected with: {type(e).__name__}: {e}")
+        
+    print(f"After connect - session.connected: {session.connected}")
+    print(f"After connect - session._outbound_connected: {session._outbound_connected}")
+    print(f"Socket close calls: {mock_socket.close.call_count}")
+    print(f"Socket file close calls: {mock_socket_file.close.call_count}")
+    
+    # Verify cleanup happened
+    success = True
+    if session.connected != False:
+        print("ERROR: session.connected should be False after failure")
+        success = False
+    else:
+        print("SUCCESS: session.connected is properly set to False")
+        
+    if session._outbound_connected != False:
+        print("ERROR: session._outbound_connected should be False after failure")
+        success = False
+    else:
+        print("SUCCESS: session._outbound_connected is properly set to False")
+        
+    if mock_socket.close.call_count == 0:
+        print("ERROR: Socket close was not called")
+        success = False
+    else:
+        print("SUCCESS: Socket close was called")
+        
+    if mock_socket_file.close.call_count == 0:
+        print("ERROR: Socket file close was not called")
+        success = False
+    else:
+        print("SUCCESS: Socket file close was called")
+        
+    return success
+
+
+def test_successful_connect_still_works():
+    """Test that successful connect still works normally"""
+    
+    # Create mock socket
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    
+    # Create session
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    session.sock_file = mock_socket_file
+    
+    # Mock successful send
+    def mock_send_success(data):
+        if not session.connected:
+            raise esl.NotConnectedError()
+        if data == 'connect':
+            # Return a successful response
+            response_event = esl.ESLEvent('Content-Type: command/reply\nReply-Text: +OK\n')
+            return response_event
+        return esl.ESLEvent('')
+            
+    session.send = mock_send_success
+    
+    print("\nTesting successful connect...")
+    print(f"Before connect - session.connected: {session.connected}")
+    print(f"Before connect - session._outbound_connected: {session._outbound_connected}")
+    
+    try:
+        result = session.connect()
+        print(f"Connect succeeded, result: {result}")
+    except Exception as e:
+        print(f"ERROR: Connect should have succeeded: {type(e).__name__}: {e}")
+        return False
+        
+    print(f"After connect - session.connected: {session.connected}")
+    print(f"After connect - session._outbound_connected: {session._outbound_connected}")
+    
+    # Verify normal operation
+    if not session._outbound_connected:
+        print("ERROR: session._outbound_connected should be True after successful connect")
+        return False
+        
+    if mock_socket.close.call_count > 0:
+        print("ERROR: Socket should not be closed on successful connect")
+        return False
+        
+    print("SUCCESS: Successful connect works normally")
+    return True
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("TESTING SOCKET CLEANUP FIX")
+    print("=" * 60)
+    
+    test1_result = test_socket_cleanup_fixed()
+    test2_result = test_successful_connect_still_works()
+    
+    print()
+    print("=" * 60)
+    if test1_result and test2_result:
+        print("ALL TESTS PASSED - FIX IS WORKING CORRECTLY!")
+    else:
+        print("SOME TESTS FAILED")
+    print("=" * 60)

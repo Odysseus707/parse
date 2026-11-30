@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""
+Final validation script to demonstrate the fix is working correctly.
+"""
+
+import flask
+import http
+import json
+from flask_smorest import Api, Blueprint
+
+def validate_fix():
+    print("=== Final Validation of the Fix ===")
+    
+    # Create Flask app
+    app = flask.Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a simple blueprint to trigger spec generation
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/')
+    def test_func():
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec 
+    spec_dict = api.spec.to_dict()
+    
+    # Get responses section
+    components = spec_dict.get('components', {}).get('responses', {})
+    
+    print("Validating status codes that should NOT have response bodies:")
+    print("(These should have NO content/schema fields)")
+    print()
+    
+    no_body_codes = {
+        100: 'CONTINUE',
+        101: 'SWITCHING_PROTOCOLS', 
+        102: 'PROCESSING',
+        103: 'EARLY_HINTS',
+        204: 'NO_CONTENT',
+        304: 'NOT_MODIFIED'
+    }
+    
+    all_correct = True
+    
+    for code, name in no_body_codes.items():
+        status = http.HTTPStatus(code)
+        print(f"  {code} {name}: {status.phrase}")
+        
+        # Trigger lazy loading by accessing the response
+        try:
+            # Access the lazy component to force its creation
+            response_obj = api.spec.components.responses._load_lazy_component(name)
+            response_def = response_obj if isinstance(response_obj, dict) else {}
+        except:
+            response_def = components.get(name, {})
+        
+        has_content = 'content' in response_def
+        has_schema = 'schema' in response_def
+        
+        if has_content or has_schema:
+            print(f"    ❌ ISSUE: Still documents payload")
+            print(f"       Content: {has_content}, Schema: {has_schema}")
+            if response_def:
+                print(f"       Details: {json.dumps(response_def, indent=6)[:100]}...")
+            all_correct = False
+        else:
+            print(f"    ✅ FIXED: No payload documented")
+        print()
+    
+    print("Validating a few status codes that SHOULD have response bodies:")
+    print("(These should HAVE content fields)")
+    print()
+    
+    body_codes = {
+        400: 'BAD_REQUEST',
+        404: 'NOT_FOUND', 
+        500: 'INTERNAL_SERVER_ERROR'
+    }
+    
+    for code, name in body_codes.items():
+        status = http.HTTPStatus(code)
+        print(f"  {code} {name}: {status.phrase}")
+        
+        # Trigger lazy loading
+        try:
+            response_obj = api.spec.components.responses._load_lazy_component(name)
+            response_def = response_obj if isinstance(response_obj, dict) else {}
+        except:
+            response_def = components.get(name, {})
+        
+        has_content = 'content' in response_def
+        
+        if has_content:
+            print(f"    ✅ CORRECT: Documents payload")
+        else:
+            print(f"    ❌ ISSUE: Missing payload documentation")
+            all_correct = False
+        print()
+    
+    print("=" * 50)
+    if all_correct:
+        print("🎉 SUCCESS: All validations passed!")
+        print("✅ Status codes 1xx, 204, and 304 no longer document JSON payloads")
+        print("✅ Other status codes still correctly document payloads")
+    else:
+        print("❌ FAILURE: Some validations failed")
+    
+    return all_correct
+
+if __name__ == '__main__':
+    validate_fix()

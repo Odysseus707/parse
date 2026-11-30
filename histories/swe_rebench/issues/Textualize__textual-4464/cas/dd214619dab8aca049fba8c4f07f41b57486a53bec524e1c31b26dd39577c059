@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Test to verify the SelectionList fix for the reported issue.
+This test specifically checks that _values dictionary is correctly updated
+when options are removed, preventing the bugs described in the issue.
+"""
+
+import asyncio
+from textual.app import App, ComposeResult
+from textual.geometry import Offset
+from textual.widgets import SelectionList
+from textual.widgets.selection_list import Selection
+
+
+class FixVerificationApp(App[None]):
+    """App to verify the fix works correctly."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.removed_options = []
+
+    def compose(self) -> ComposeResult:
+        yield SelectionList[str](
+            Selection("A", "value_a", False, "id_a"),
+            Selection("B", "value_b", False, "id_b"), 
+            Selection("C", "value_c", False, "id_c"),
+            Selection("D", "value_d", False, "id_d"),
+        )
+
+    def on_selection_list_selection_toggled(self, event: SelectionList.SelectionToggled) -> None:
+        """Remove the toggled option - this is where the bug occurred."""
+        id_ = event.selection.id
+        if id_ is not None:
+            self.removed_options.append(id_)
+            event.selection_list.remove_option(id_)
+
+
+async def test_values_mapping_after_removal():
+    """Test that _values mapping is correct after option removal."""
+    async with FixVerificationApp().run_test() as pilot:
+        app = pilot.app
+        selection_list = app.query_one(SelectionList)
+        
+        # Initial state
+        assert dict(selection_list._values) == {
+            "value_a": 0, "value_b": 1, "value_c": 2, "value_d": 3
+        }
+        
+        # Remove first option (A)
+        await pilot.click(SelectionList, Offset(3, 0))  # Find the right offset
+        await pilot.pause()
+        
+        # After removing first option, indices should be adjusted
+        assert dict(selection_list._values) == {
+            "value_b": 0, "value_c": 1, "value_d": 2
+        }, f"Expected adjusted indices, got {dict(selection_list._values)}"
+        
+        # Verify we can correctly access options by value
+        assert selection_list.get_option_at_index(selection_list._values["value_b"]).id == "id_b"
+        assert selection_list.get_option_at_index(selection_list._values["value_c"]).id == "id_c" 
+        assert selection_list.get_option_at_index(selection_list._values["value_d"]).id == "id_d"
+        
+        # Remove another option (now B is first)
+        await pilot.click(SelectionList, Offset(3, 0))
+        await pilot.pause()
+        
+        # Indices should be adjusted again
+        assert dict(selection_list._values) == {
+            "value_c": 0, "value_d": 1
+        }, f"Expected adjusted indices, got {dict(selection_list._values)}"
+        
+        # Verify access still works
+        assert selection_list.get_option_at_index(selection_list._values["value_c"]).id == "id_c"
+        assert selection_list.get_option_at_index(selection_list._values["value_d"]).id == "id_d"
+
+
+async def test_original_issue_scenario():
+    """Test the exact scenario from the original issue report."""
+    # Create app with many options like the original issue
+    class OriginalIssueApp(App[None]):
+        def compose(self):
+            from string import ascii_lowercase
+            yield SelectionList[str](
+                *[Selection(letter, letter, True, letter) for letter in ascii_lowercase[:5]]
+            )
+            
+        def on_selection_list_selection_toggled(self, event):
+            id_ = event.selection.id
+            if id_ is not None:
+                event.selection_list.remove_option(id_)
+    
+    async with OriginalIssueApp().run_test() as pilot:
+        selection_list = pilot.app.query_one(SelectionList)
+        
+        # Should start with 5 options
+        assert len(selection_list._options) == 5
+        assert len(selection_list._values) == 5
+        
+        # Remove first option
+        await pilot.click(SelectionList, Offset(3, 0))
+        await pilot.pause()
+        
+        # Should have 4 options left with correct indices
+        assert len(selection_list._options) == 4
+        assert len(selection_list._values) == 4
+        expected_values = {"b": 0, "c": 1, "d": 2, "e": 3}
+        assert dict(selection_list._values) == expected_values
+        
+        # Remove another option
+        await pilot.click(SelectionList, Offset(3, 0))
+        await pilot.pause()
+        
+        # Should have 3 options left with correct indices
+        assert len(selection_list._options) == 3
+        assert len(selection_list._values) == 3
+        expected_values = {"c": 0, "d": 1, "e": 2}
+        assert dict(selection_list._values) == expected_values
+
+
+if __name__ == "__main__":
+    print("Testing fix for SelectionList values mapping bug...")
+    
+    # Run the verification tests
+    asyncio.run(test_values_mapping_after_removal())
+    print("✓ Values mapping test passed")
+    
+    asyncio.run(test_original_issue_scenario())
+    print("✓ Original issue scenario test passed")
+    
+    print("All tests passed! The fix is working correctly.")

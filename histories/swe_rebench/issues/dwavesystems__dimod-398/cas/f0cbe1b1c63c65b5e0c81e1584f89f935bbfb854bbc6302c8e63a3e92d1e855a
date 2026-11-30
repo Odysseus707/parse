@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+
+import dimod
+import numpy as np
+
+print("=== Testing When Mapping Is Needed ===")
+
+# Test case where variables are NOT in [0,1,2,...] order originally
+print("--- Case 1: Original BQM has variables [2, 0, 1] ---")
+bqm1 = dimod.BinaryQuadraticModel({2: 0.0, 0: 0.0, 1: 0.0}, 
+                                  {(2, 0): -1.0, (0, 1): 1.0}, 
+                                  0.0, dimod.SPIN)
+
+response1 = dimod.ExactSolver().sample(bqm1)
+
+print(f"Original BQM variables: {list(bqm1.variables)}")
+print(f"Response variables: {list(response1.variables)}")  
+print(f"Variable index mapping: {dict(response1.variables.index)}")
+
+# Because of @bqm_index_labels decorator, variables get relabeled to [0,1,2]
+# But the mapping shows: {0: 0, 1: 1, 2: 2}
+# This means variable 0 is in column 0, variable 1 in column 1, variable 2 in column 2
+# So direct access SHOULD work!
+
+print("\nChecking if direct access works:")
+for var in response1.variables:
+    direct_access = response1.record.sample[:, var]  # Direct: column var
+    mapped_access = response1.record.sample[:, response1.variables.index[var]]  # Mapped
+    match = np.array_equal(direct_access, mapped_access)
+    print(f"Var {var}: direct[:, {var}] == mapped[:, {response1.variables.index[var]}]? {match}")
+
+# But what if the relabeling creates a different mapping?
+print("\n--- Case 2: Let's trace what @bqm_index_labels does ---")
+
+# Simulate the relabeling process
+original_linear = bqm1.linear
+print(f"Original linear: {original_linear}")
+
+# Check if already index-labeled (line 47 in decorators.py)
+is_index_labeled = all(v in original_linear for v in range(len(bqm1)))
+print(f"Is already index-labeled? {is_index_labeled}")
+
+if not is_index_labeled:
+    # This is what happens in the decorator
+    try:
+        inverse_mapping = dict(enumerate(sorted(original_linear)))
+    except TypeError:
+        inverse_mapping = dict(enumerate(original_linear))
+    mapping = {v: i for i, v in inverse_mapping.items()}
+    
+    print(f"Inverse mapping (solver vars -> original vars): {inverse_mapping}")
+    print(f"Forward mapping (original vars -> solver vars): {mapping}")
+    
+    # The solver works with relabeled BQM
+    relabeled_bqm = bqm1.relabel_variables(mapping, inplace=False)
+    print(f"Relabeled BQM variables: {list(relabeled_bqm.variables)}")
+    
+    # Solver generates response with relabeled variables
+    solver_response = dimod.ExactSolver().sample(relabeled_bqm)
+    print(f"Solver response variables: {list(solver_response.variables)}")
+    
+    # Then it gets relabeled back
+    final_response = solver_response.relabel_variables(inverse_mapping, inplace=True)
+    print(f"Final response variables: {list(final_response.variables)}")
+    print(f"Final variable index mapping: {dict(final_response.variables.index)}")
+    
+    # NOW check if direct access works
+    print("\nChecking final response:")
+    for var in final_response.variables:
+        direct_access = final_response.record.sample[:, var]  
+        mapped_access = final_response.record.sample[:, final_response.variables.index[var]]
+        match = np.array_equal(direct_access, mapped_access)
+        print(f"Var {var}: direct[:, {var}] == mapped[:, {final_response.variables.index[var]}]? {match}")
+        if var == 0:
+            print(f"  For var 0: direct access column {var}, mapped access column {final_response.variables.index[var]}")
+
+print("\n=== The Real Issue ===")
+print("The issue occurs when:")
+print("1. Original BQM variables are NOT [0,1,2,...,n-1]")
+print("2. @bqm_index_labels relabels them to [0,1,2,...,n-1] for solving") 
+print("3. The response gets relabeled back to original variable names")
+print("4. BUT the COLUMN ORDER in record.sample stays as [0,1,2,...,n-1]")
+print("5. So variable 0 (originally maybe variable 5) is in column 0")
+print("6. User expects variable 0 to be accessible via response.record.sample[:, 0]")
+print("7. But if variable 0 is actually in a different column, this fails")
+
+print("\nThis means the issue is that the column order should match the VARIABLE NAMES,")
+print("not the internal solver variable indices.")

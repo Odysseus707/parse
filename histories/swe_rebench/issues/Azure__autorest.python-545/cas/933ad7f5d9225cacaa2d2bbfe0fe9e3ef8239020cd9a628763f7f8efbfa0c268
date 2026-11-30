@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+
+"""
+Definitive test to reproduce the syntax error caused by incorrect parameter ordering.
+"""
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    """Create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def test_syntax_error_reproduction():
+    """Create the exact scenario that causes Python syntax errors."""
+    
+    print("=== Reproducing Python Syntax Error ===")
+    
+    # The bug scenario:
+    # 1. Required parameter WITH client default value -> Will have default in signature
+    # 2. Required parameter WITHOUT client default value -> Will NOT have default in signature
+    
+    required_with_default = get_parameter(
+        name="required_with_default",
+        required=True,
+        default_value="client_default_value"  # This gives it a default in signature
+    )
+    
+    required_no_default = get_parameter(
+        name="required_no_default", 
+        required=True,
+        default_value=None  # This means no default in signature
+    )
+    
+    print("Parameters:")
+    print(f"  required_with_default: required={required_with_default.required}, client_default_value='{required_with_default.client_default_value}'")
+    print(f"  required_no_default: required={required_no_default.required}, client_default_value={required_no_default.client_default_value}")
+    
+    # Check signature behavior:
+    dv1, dd1, _ = required_with_default._default_value()
+    has_default1 = (dv1 is not None or not required_with_default.required)
+    print(f"\nrequired_with_default signature analysis:")
+    print(f"  _default_value(): ({dv1}, '{dd1}')")
+    print(f"  has_default_in_signature: ({dv1} is not None or not {required_with_default.required}) = {has_default1}")
+    print(f"  Would generate signature: '{required_with_default.sync_method_signature}'")
+    
+    dv2, dd2, _ = required_no_default._default_value()
+    has_default2 = (dv2 is not None or not required_no_default.required)
+    print(f"\nrequired_no_default signature analysis:")
+    print(f"  _default_value(): ({dv2}, '{dd2}')")
+    print(f"  has_default_in_signature: ({dv2} is not None or not {required_no_default.required}) = {has_default2}")
+    print(f"  Would generate signature: '{required_no_default.sync_method_signature}'")
+    
+    # The critical test: what order does the current implementation produce?
+    print(f"\n=== Testing Current Implementation ===")
+    
+    # Input order: [required_with_default, required_no_default]
+    # This order might occur naturally in swagger specs
+    parameter_list = [required_with_default, required_no_default]
+    ordered_params = ParameterList(parameter_list).method
+    
+    print(f"Input order: {[p.serialized_name for p in parameter_list]}")
+    print(f"Output order: {[p.serialized_name for p in ordered_params]}")
+    
+    # Generate the function signature that would be produced
+    signatures = [p.sync_method_signature.split(',')[0] for p in ordered_params]  # Just the param part
+    func_signature = f"def test_func({', '.join(signatures)}):"
+    
+    print(f"\nGenerated function signature:")
+    print(f"{func_signature}")
+    print("    pass")
+    
+    # Test if this is valid Python syntax
+    try:
+        exec(compile(func_signature + "\n    pass", '<string>', 'exec'))
+        print("\n✓ Valid Python syntax")
+    except SyntaxError as e:
+        print(f"\n✗ INVALID Python syntax: {e}")
+        print("This is the bug we need to fix!")
+        return True  # Bug reproduced
+    
+    # Let's also test the reverse input order to see if it works correctly
+    print(f"\n=== Testing Reverse Input Order ===")
+    parameter_list2 = [required_no_default, required_with_default]
+    ordered_params2 = ParameterList(parameter_list2).method
+    
+    print(f"Input order: {[p.serialized_name for p in parameter_list2]}")
+    print(f"Output order: {[p.serialized_name for p in ordered_params2]}")
+    
+    signatures2 = [p.sync_method_signature.split(',')[0] for p in ordered_params2]
+    func_signature2 = f"def test_func({', '.join(signatures2)}):"
+    
+    print(f"\nGenerated function signature:")
+    print(f"{func_signature2}")
+    print("    pass")
+    
+    try:
+        exec(compile(func_signature2 + "\n    pass", '<string>', 'exec'))
+        print("\n✓ Valid Python syntax")
+        return False  # No bug in this case
+    except SyntaxError as e:
+        print(f"\n✗ INVALID Python syntax: {e}")
+        return True  # Bug reproduced
+
+def demonstrate_correct_logic():
+    """Show what the correct logic should be."""
+    
+    print("\n=== Correct Logic Should Be ===")
+    print("# Group parameters by whether they will have defaults in the signature:")
+    print("#   Group 1: No defaults in signature (default_value is None AND required is True)")  
+    print("#   Group 2: Have defaults in signature (default_value is not None OR required is False)")
+    print()
+    print("# Then order: Group 1 first, then Group 2")
+
+if __name__ == "__main__":
+    bug_found = test_syntax_error_reproduction()
+    demonstrate_correct_logic()
+    
+    if bug_found:
+        print("\n🐛 BUG REPRODUCED: Invalid Python syntax generated!")
+        exit(1)
+    else:
+        print("\n✅ No syntax error found with current ordering")
+        exit(0)

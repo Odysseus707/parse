@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Test that exactly replicates the issue described in the GitHub issue.
+"""
+
+import sys
+import os
+import tempfile
+import csv
+sys.path.insert(0, '/workspace/doccano__doccano__1.5/backend')
+
+from api.views.download.writer import CsvWriter
+from api.views.download.data import Record
+
+def test_exact_github_issue():
+    """
+    Test the exact scenario from the GitHub issue:
+    - DocumentClassification project
+    - JSON data format: {"text":"...", "hidden":"..."}  
+    - Multiple labeled sentences
+    - Export as CSV should not repeat Metadata column
+    """
+    
+    print("=== Testing Exact GitHub Issue Scenario ===")
+    
+    # Create temporary directory
+    tmpdir = tempfile.mkdtemp()
+    
+    # Simulate the exact JSON format mentioned in the issue
+    # {"text":"The ravioli was excellent" , "hidden":"The FOOD was excellent"} 
+    sample_data = [
+        {"text": "The ravioli was excellent", "hidden": "The FOOD was excellent"},
+        {"text": "The pasta was delicious", "hidden": "The PASTA was delicious"},
+        {"text": "The service was slow", "hidden": "The SERVICE was slow"},
+        {"text": "Great atmosphere", "hidden": "Great ATMOSPHERE"},
+        {"text": "Will come back again", "hidden": "Will come back AGAIN"},
+        {"text": "Overpriced menu", "hidden": "Overpriced MENU"},
+        {"text": "Friendly staff", "hidden": "Friendly STAFF"},
+        {"text": "Poor hygiene", "hidden": "Poor HYGIENE"},
+        {"text": "Amazing dessert", "hidden": "Amazing DESSERT"},
+        {"text": "Terrible noise", "hidden": "Terrible NOISE"}
+    ]
+    
+    print(f"Creating {len(sample_data)} labeled examples...")
+    
+    # Convert to Records as they would be in the system
+    records = []
+    for i, data_item in enumerate(sample_data):
+        record = Record(
+            id=i+1,
+            data=data_item["text"],
+            label=["positive"],  # Assume they've been labeled
+            user="admin",
+            metadata={"hidden": data_item["hidden"]}  # The "hidden" becomes metadata
+        )
+        records.append(record)
+    
+    # Show what the old buggy behavior would produce
+    print("\n--- OLD (Buggy) Behavior Simulation ---")
+    import itertools
+    old_header = ['id', 'data', 'label']
+    old_header += list(itertools.chain(*[r.metadata.keys() for r in records]))
+    print(f"Old header would be: {old_header}")
+    print(f"Old header length: {len(old_header)}")
+    old_hidden_count = old_header.count('hidden')
+    print(f"Old 'hidden' column count: {old_hidden_count}")
+    
+    # Show what our fix produces
+    print("\n--- NEW (Fixed) Behavior ---")
+    writer = CsvWriter(tmpdir)
+    new_header = list(writer.create_header(records))
+    print(f"New header is: {new_header}")
+    print(f"New header length: {len(new_header)}")
+    new_hidden_count = new_header.count('hidden')
+    print(f"New 'hidden' column count: {new_hidden_count}")
+    
+    # Validate the fix
+    if old_hidden_count > 1 and new_hidden_count == 1:
+        print("\n✅ SUCCESS: Fixed the metadata column repetition issue!")
+        print(f"   Before: {old_hidden_count} repeated 'hidden' columns")
+        print(f"   After:  {new_hidden_count} unique 'hidden' column")
+        
+        # Test actual CSV generation
+        print("\n--- Testing Actual CSV Generation ---")
+        zip_file_path = writer.write(iter(records))
+        print(f"Generated ZIP: {zip_file_path}")
+        
+        # Extract and verify
+        import zipfile
+        with zipfile.ZipFile(zip_file_path, 'r') as zip_ref:
+            zip_ref.extractall(tmpdir)
+            
+            import glob
+            csv_files = glob.glob(os.path.join(tmpdir, "*.csv"))
+            csv_file = csv_files[0]
+            
+            with open(csv_file, 'r', encoding='utf-8') as f:
+                reader = csv.reader(f)
+                header_row = next(reader)
+                first_data_row = next(reader)
+                
+            print(f"Actual CSV header: {header_row}")
+            print(f"First data row: {first_data_row}")
+            print(f"Number of columns in header: {len(header_row)}")
+            print(f"Number of columns in first row: {len(first_data_row)}")
+            
+            # Final validation
+            assert len(header_row) == len(first_data_row), "Header and data row column count mismatch!"
+            assert header_row.count('hidden') == 1, "CSV still has repeated 'hidden' columns!"
+            
+            print("\n🎉 COMPLETE SUCCESS: CSV export now works correctly!")
+            return True
+    else:
+        print("\n❌ ISSUE NOT FIXED")
+        return False
+
+if __name__ == "__main__":
+    success = test_exact_github_issue()
+    sys.exit(0 if success else 1)

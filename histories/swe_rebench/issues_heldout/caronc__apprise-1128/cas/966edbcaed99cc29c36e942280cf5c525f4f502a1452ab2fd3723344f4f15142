@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""
+Test transaction IDs with multiple rooms.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+import requests
+
+
+def test_multiple_rooms():
+    """Test transaction IDs when sending to multiple rooms."""
+    
+    print("=== Multiple Rooms Transaction ID Test ===")
+    
+    # Create a Matrix notification instance with multiple rooms
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#room1', '#room2', '#room3'],
+        version='3'  # Matrix v3
+    )
+    
+    # Mock responses
+    response_obj_base = {
+        'joined_rooms': ['!room1:localhost', '!room2:localhost', '!room3:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    room_responses = {
+        '#room1': {'room_id': '!room1:localhost', 'room_alias': '#room1:localhost'},
+        '#room2': {'room_id': '!room2:localhost', 'room_alias': '#room2:localhost'},
+        '#room3': {'room_id': '!room3:localhost', 'room_alias': '#room3:localhost'}
+    }
+    
+    def mock_response_func(url, *args, **kwargs):
+        """Generate appropriate mock responses."""
+        mock_response = MagicMock()
+        mock_response.status_code = requests.codes.ok
+        
+        if '/join/' in url:
+            # Room join response
+            room_alias_encoded = url.split('/join/')[-1]
+            room_alias = room_alias_encoded.replace('%23', '#').replace('%3A', ':').replace('%21', '!')
+            if room_alias in room_responses:
+                response_data = {**response_obj_base, **room_responses[room_alias]}
+            else:
+                response_data = response_obj_base
+        elif '/login' in url:
+            # Login response
+            response_data = response_obj_base
+        else:
+            # Other responses
+            response_data = response_obj_base
+            
+        mock_response.content = str(response_data).replace("'", '"').encode('utf-8')
+        return mock_response
+    
+    # Track transaction IDs and rooms
+    transaction_log = []  # List of (room_id, txn_id) tuples
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests to capture room and transaction IDs."""
+        if '/send/m.room.message/' in url:
+            # Extract room ID and transaction ID
+            parts = url.split('/')
+            room_id_encoded = None
+            txn_id = None
+            
+            for i, part in enumerate(parts):
+                if part == 'rooms':
+                    room_id_encoded = parts[i+1]
+                elif part == 'send' and i+2 < len(parts):
+                    txn_id = parts[i+3].split('?')[0]  # Remove query params
+            
+            if room_id_encoded and txn_id:
+                room_id = room_id_encoded.replace('%21', '!').replace('%3A', ':')
+                transaction_log.append((room_id, int(txn_id)))
+                print(f"Room {room_id} - Transaction ID: {txn_id}")
+                
+        return mock_response_func(url, *args, **kwargs)
+    
+    def track_post(url, *args, **kwargs):
+        """Track POST requests."""
+        return mock_response_func(url, *args, **kwargs)
+        
+    def track_get(url, *args, **kwargs):
+        """Track GET requests."""
+        return mock_response_func(url, *args, **kwargs)
+    
+    print("\n--- Sending message to all rooms ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        result = obj.send(body="Broadcast message")
+        print(f"Broadcast result: {'✓ Success' if result else '✗ Failed'}")
+    
+    print(f"\nTransaction log: {transaction_log}")
+    
+    # Verify we sent to 3 rooms
+    if len(transaction_log) != 3:
+        print(f"❌ Expected 3 transactions, got {len(transaction_log)}")
+        return False
+    
+    # Verify all transaction IDs are unique and sequential (0, 1, 2)
+    txn_ids = [entry[1] for entry in transaction_log]
+    expected_ids = [0, 1, 2]
+    
+    if sorted(txn_ids) == expected_ids:
+        print("✅ All rooms received messages with sequential transaction IDs")
+        
+        # Verify each room got exactly one message
+        room_ids = [entry[0] for entry in transaction_log]
+        unique_rooms = set(room_ids)
+        if len(unique_rooms) == 3:
+            print("✅ Each room received exactly one message")
+            return True
+        else:
+            print(f"❌ Expected 3 unique rooms, got {len(unique_rooms)}")
+            return False
+    else:
+        print(f"❌ Transaction IDs not sequential. Expected: {expected_ids}, Got: {sorted(txn_ids)}")
+        return False
+
+
+def test_multiple_messages_multiple_rooms():
+    """Test multiple messages to multiple rooms."""
+    
+    print("\n=== Multiple Messages to Multiple Rooms Test ===")
+    
+    # Create a Matrix notification instance with multiple rooms
+    obj = NotifyMatrix(
+        host='localhost',
+        user='testuser',
+        password='testpass',
+        targets=['#room1', '#room2'],
+        version='3'  # Matrix v3
+    )
+    
+    # Mock responses
+    response_obj_base = {
+        'joined_rooms': ['!room1:localhost', '!room2:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@testuser:localhost'
+    }
+    
+    room_responses = {
+        '#room1': {'room_id': '!room1:localhost', 'room_alias': '#room1:localhost'},
+        '#room2': {'room_id': '!room2:localhost', 'room_alias': '#room2:localhost'}
+    }
+    
+    def mock_response_func(url, *args, **kwargs):
+        """Generate appropriate mock responses."""
+        mock_response = MagicMock()
+        mock_response.status_code = requests.codes.ok
+        
+        if '/join/' in url:
+            room_alias_encoded = url.split('/join/')[-1]
+            room_alias = room_alias_encoded.replace('%23', '#').replace('%3A', ':').replace('%21', '!')
+            if room_alias in room_responses:
+                response_data = {**response_obj_base, **room_responses[room_alias]}
+            else:
+                response_data = response_obj_base
+        elif '/login' in url:
+            response_data = response_obj_base
+        else:
+            response_data = response_obj_base
+            
+        mock_response.content = str(response_data).replace("'", '"').encode('utf-8')
+        return mock_response
+    
+    # Track all transactions
+    transaction_log = []
+    
+    def track_put(url, *args, **kwargs):
+        """Track PUT requests."""
+        if '/send/m.room.message/' in url:
+            parts = url.split('/')
+            room_id_encoded = None
+            txn_id = None
+            
+            for i, part in enumerate(parts):
+                if part == 'rooms':
+                    room_id_encoded = parts[i+1]
+                elif part == 'send' and i+2 < len(parts):
+                    txn_id = parts[i+3].split('?')[0]
+            
+            if room_id_encoded and txn_id:
+                room_id = room_id_encoded.replace('%21', '!').replace('%3A', ':')
+                transaction_log.append((room_id, int(txn_id)))
+                print(f"Room {room_id} - Transaction ID: {txn_id}")
+                
+        return mock_response_func(url, *args, **kwargs)
+    
+    def track_post(url, *args, **kwargs):
+        return mock_response_func(url, *args, **kwargs)
+        
+    def track_get(url, *args, **kwargs):
+        return mock_response_func(url, *args, **kwargs)
+    
+    print("\n--- Sending 3 messages to 2 rooms each ---")
+    with patch('requests.put', side_effect=track_put), \
+         patch('requests.post', side_effect=track_post), \
+         patch('requests.get', side_effect=track_get):
+        
+        for i in range(3):
+            result = obj.send(body=f"Message {i+1}")
+            print(f"Message {i+1} result: {'✓ Success' if result else '✗ Failed'}")
+    
+    print(f"\nComplete transaction log: {transaction_log}")
+    print(f"Total transactions: {len(transaction_log)}")
+    
+    # Should be 6 total transactions (3 messages × 2 rooms)
+    if len(transaction_log) != 6:
+        print(f"❌ Expected 6 transactions, got {len(transaction_log)}")
+        return False
+    
+    # Extract all transaction IDs
+    all_txn_ids = [entry[1] for entry in transaction_log]
+    print(f"All transaction IDs: {all_txn_ids}")
+    
+    # Verify all IDs are unique and sequential from 0 to 5
+    expected_ids = list(range(6))
+    if sorted(all_txn_ids) == expected_ids:
+        print("✅ All transaction IDs are unique and sequential")
+        
+        # Verify each message round used consecutive IDs
+        # Message 1: IDs 0,1 (two rooms)
+        # Message 2: IDs 2,3 (two rooms) 
+        # Message 3: IDs 4,5 (two rooms)
+        
+        rounds = [all_txn_ids[i:i+2] for i in range(0, len(all_txn_ids), 2)]
+        print(f"Transaction ID rounds: {rounds}")
+        
+        for i, round_ids in enumerate(rounds):
+            expected_round = [i*2, i*2+1]
+            if sorted(round_ids) != expected_round:
+                print(f"❌ Round {i+1} IDs incorrect. Expected: {expected_round}, Got: {sorted(round_ids)}")
+                return False
+        
+        print("✅ Each message round used correct consecutive transaction IDs")
+        return True
+    else:
+        print(f"❌ Transaction IDs not correct sequence. Expected: {expected_ids}, Got: {sorted(all_txn_ids)}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_multiple_rooms()
+    success2 = test_multiple_messages_multiple_rooms()
+    
+    if success1 and success2:
+        print("\n🎉 All multiple rooms tests passed!")
+        sys.exit(0)
+    else:
+        print("\n💥 Some multiple rooms tests failed!")
+        sys.exit(1)

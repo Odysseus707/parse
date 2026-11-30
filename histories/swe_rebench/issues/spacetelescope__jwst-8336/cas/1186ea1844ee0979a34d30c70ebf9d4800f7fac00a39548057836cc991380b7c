@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the CHARGELOSS propagation issue.
+
+The issue: When a group is flagged with CHARGELOSS, all subsequent groups 
+in the same integration should also be flagged with CHARGELOSS.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_test_ramp():
+    """Create a test ramp where early groups exceed threshold but later groups don't."""
+    ngroups, nints, nrows, ncols = 10, 1, 1, 1
+    
+    # Create arrays
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    # Populate data - make group 3 exceed threshold, but later groups don't
+    signal_threshold = 20000.0
+    
+    # Set all groups to low signal except group 3
+    data[0, :, 0, 0] = 10000.0  # All groups start with low signal
+    data[0, 3, 0, 0] = 25000.0  # Group 3 exceeds threshold -> should get CHARGELOSS
+    data[0, 4:, 0, 0] = 15000.0  # Later groups are below threshold but should still get CHARGELOSS
+    
+    # Create ramp model
+    ramp_model = RampModel(data=data, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    return ramp_model, signal_threshold
+
+def test_current_behavior():
+    """Test the current behavior - should show the issue."""
+    print("Testing current CHARGELOSS behavior...")
+    
+    ramp_model, signal_threshold = create_test_ramp()
+    
+    print(f"Input data shape: {ramp_model.data.shape}")
+    print(f"Signal threshold: {signal_threshold}")
+    print(f"Input data values:")
+    for i in range(ramp_model.data.shape[1]):
+        print(f"  Group {i}: {ramp_model.data[0, i, 0, 0]}")
+    
+    # Check which groups exceed threshold
+    exceeds_threshold = ramp_model.data[0, :, 0, 0] > signal_threshold
+    print(f"Groups exceeding threshold: {[i for i, x in enumerate(exceeds_threshold) if x]}")
+    
+    # Apply charge migration
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    print(f"\nOutput GROUPDQ flags:")
+    CHLO = dqflags.group["CHARGELOSS"]
+    DNU = dqflags.group["DO_NOT_USE"]
+    CHLO_DNU = CHLO + DNU
+    
+    for i in range(result.groupdq.shape[1]):
+        flags = result.groupdq[0, i, 0, 0]
+        has_chargeloss = bool(flags & CHLO)
+        has_dnu = bool(flags & DNU)
+        print(f"  Group {i}: flags={flags}, CHARGELOSS={has_chargeloss}, DNU={has_dnu}")
+        
+    # Check if the issue exists
+    chargeloss_groups = []
+    for i in range(result.groupdq.shape[1]):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            chargeloss_groups.append(i)
+    
+    print(f"\nGroups flagged with CHARGELOSS: {chargeloss_groups}")
+    
+    # The issue: only group 3 should be flagged in current implementation,
+    # but groups 3, 4, 5, 6, 7, 8, 9 should all be flagged after fix
+    expected_chargeloss_groups = list(range(3, 10))  # groups 3 through 9
+    print(f"Expected CHARGELOSS groups (after fix): {expected_chargeloss_groups}")
+    
+    if chargeloss_groups == [3]:
+        print("\n❌ ISSUE CONFIRMED: Only group 3 is flagged, but groups 3-9 should be flagged")
+        return False
+    elif chargeloss_groups == expected_chargeloss_groups:
+        print("\n✅ ISSUE FIXED: All subsequent groups are properly flagged")
+        return True
+    else:
+        print(f"\n❓ UNEXPECTED: Groups {chargeloss_groups} are flagged")
+        return False
+
+def test_edge_cases():
+    """Test edge cases."""
+    print("\n" + "="*50)
+    print("Testing edge cases...")
+    
+    # Test case 1: CHARGELOSS in first group
+    print("\n--- Test 1: CHARGELOSS in first group ---")
+    ngroups, nints, nrows, ncols = 5, 1, 1, 1
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    signal_threshold = 20000.0
+    data[0, 0, 0, 0] = 25000.0  # First group exceeds threshold
+    data[0, 1:, 0, 0] = 15000.0  # Later groups don't
+    
+    ramp_model = RampModel(data=data, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    chargeloss_groups = []
+    for i in range(result.groupdq.shape[1]):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            chargeloss_groups.append(i)
+    
+    print(f"Groups with CHARGELOSS: {chargeloss_groups}")
+    expected = list(range(0, 5))  # All groups should be flagged
+    print(f"Expected: {expected}")
+    
+    # Test case 2: CHARGELOSS in last group (no propagation needed)
+    print("\n--- Test 2: CHARGELOSS in last group ---")
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    data[0, -1, 0, 0] = 25000.0  # Last group exceeds threshold
+    data[0, :-1, 0, 0] = 15000.0  # Earlier groups don't
+    
+    ramp_model = RampModel(data=data, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    chargeloss_groups = []
+    for i in range(result.groupdq.shape[1]):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            chargeloss_groups.append(i)
+    
+    print(f"Groups with CHARGELOSS: {chargeloss_groups}")
+    expected = [4]  # Only last group
+    print(f"Expected: {expected}")
+
+if __name__ == "__main__":
+    success = test_current_behavior()
+    test_edge_cases()
+    
+    if not success:
+        print("\n🔍 Issue reproduction successful - ready to implement fix!")
+    else:
+        print("\n✅ Issue appears to be already fixed!")

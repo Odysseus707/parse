@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""More accurate reproduction script for the --no-pip issue"""
+
+import os
+import shutil
+import subprocess
+import tempfile
+import sys
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, returncode"""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    return result.stdout, result.stderr, result.returncode
+
+def test_exact_scenario():
+    """Test the exact scenario from the bug report"""
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        print(f"Working in: {temp_dir}")
+        
+        # Step 1: Create first environment using system python (as in the bug report)
+        env_one = os.path.join(temp_dir, "one")
+        print("\n=== Step 1: Creating first environment ===")
+        stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", env_one])
+        if rc != 0:
+            print("Failed to create first environment!")
+            return False
+            
+        # Step 2: Install virtualenv in first environment 
+        print("\n=== Step 2: Installing virtualenv in first environment ===")
+        pip_path = os.path.join(env_one, "bin", "pip")
+        stdout, stderr, rc = run_cmd([pip_path, "install", "virtualenv"])
+        if rc != 0:
+            print("Failed to install virtualenv in first environment!")
+            return False
+            
+        # Step 3: Create second environment with --no-pip from first environment
+        print("\n=== Step 3: Creating second environment with --no-pip ===")
+        python_one = os.path.join(env_one, "bin", "python")
+        env_two = os.path.join(temp_dir, "two")
+        
+        # Use the exact command from the bug report with -v flag
+        stdout, stderr, rc = run_cmd([python_one, "-m", "virtualenv", env_two, "--no-pip", "-v"])
+        if rc != 0:
+            print("Failed to create second environment!")
+            return False
+            
+        # Parse the output to see what was actually installed
+        print("\n=== Analyzing installation output ===")
+        if "changing mode of" in stdout and "pip" in stdout:
+            print("WARNING: pip-related files were processed!")
+            
+        if "added seed packages:" in stdout:
+            seed_line = [line for line in stdout.split('\n') if "added seed packages:" in line][0]
+            print(f"Seed packages line: {seed_line}")
+            if "pip" in seed_line:
+                print("BUG CONFIRMED: pip was listed as installed!")
+                return True
+        
+        # Step 4: Check if pip executable exists
+        print("\n=== Step 4: Checking for pip executable ===")
+        pip_executables = [
+            os.path.join(env_two, "bin", "pip"),
+            os.path.join(env_two, "bin", "pip3"), 
+            os.path.join(env_two, "bin", "pip-3.8")  # adjust for python version
+        ]
+        
+        pip_found = False
+        for pip_exe in pip_executables:
+            if os.path.exists(pip_exe):
+                print(f"Found pip executable: {pip_exe}")
+                pip_found = True
+                
+        if pip_found:
+            print("BUG CONFIRMED: pip executable exists despite --no-pip!")
+            return True
+            
+        # Step 5: Try to import pip as module
+        print("\n=== Step 5: Trying to import pip as module ===")
+        python_two = os.path.join(env_two, "bin", "python")
+        stdout, stderr, rc = run_cmd([python_two, "-c", "import pip; print('pip imported successfully')"])
+        if rc == 0:
+            print("BUG CONFIRMED: pip module can be imported!")
+            return True
+        else:
+            print("pip module could not be imported (good)")
+            
+        # Step 6: Try pip --version command
+        print("\n=== Step 6: Trying pip --version command ===")
+        stdout, stderr, rc = run_cmd([python_two, "-m", "pip", "--version"])
+        if rc == 0:
+            print("BUG CONFIRMED: pip command works!")
+            return True
+        else:
+            print("pip command failed as expected (good)")
+            
+        print("No bug detected in this test.")
+        return False
+
+if __name__ == "__main__":
+    print("Testing exact scenario from bug report...")
+    
+    bug_reproduced = test_exact_scenario()
+    
+    if bug_reproduced:
+        print("\n*** BUG REPRODUCED SUCCESSFULLY ***")
+        sys.exit(1)
+    else:
+        print("\n*** BUG NOT REPRODUCED IN THIS TEST ***")
+        sys.exit(0)

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Verification script to test that the MKS937B check_set_errors fix works correctly.
+"""
+
+import re
+from pymeasure.instruments.mksinst.mks937b import MKS937B
+from pymeasure.adapters import FakeAdapter
+
+
+def patch_method(obj, method_name, new_method):
+    """Helper to temporarily patch a method."""
+    original = getattr(obj, method_name)
+    setattr(obj, method_name, new_method)
+    return original
+
+
+def test_successful_case():
+    """Test that successful ACK returns empty list."""
+    print("Testing successful ACK case...")
+    
+    adapter = FakeAdapter()
+    instrument = MKS937B(adapter, address=253)
+    
+    # Mock the methods to simulate successful response
+    def mock_super_read():
+        return f"@{instrument.address:03d}ACK"
+        
+    def mock_read_bytes(count):
+        if count == 2:
+            return b'FF'
+        return b''
+    
+    # Patch the methods
+    original_super_read = patch_method(instrument.__class__.__bases__[0], 'read', mock_super_read)
+    original_read_bytes = patch_method(adapter, 'read_bytes', mock_read_bytes)
+    
+    try:
+        result = instrument.check_set_errors()
+        print(f"  Result: {result}")
+        print(f"  Type: {type(result)}")
+        
+        # Verify it's a list
+        if isinstance(result, list) and len(result) == 0:
+            print("  ✓ SUCCESS: Returns empty list for successful case")
+            return True
+        else:
+            print(f"  ✗ FAILURE: Expected empty list, got {result}")
+            return False
+            
+    except Exception as e:
+        print(f"  ✗ ERROR: Exception occurred: {e}")
+        return False
+    finally:
+        # Restore original methods
+        patch_method(instrument.__class__.__bases__[0], 'read', original_super_read)
+        patch_method(adapter, 'read_bytes', original_read_bytes)
+
+
+def test_error_case():
+    """Test that invalid response still raises ValueError."""
+    print("\nTesting error case...")
+    
+    adapter = FakeAdapter()
+    instrument = MKS937B(adapter, address=253)
+    
+    # Mock the methods to simulate failed response
+    def mock_super_read():
+        return f"@{instrument.address:03d}NAK"
+        
+    def mock_read_bytes(count):
+        if count == 2:
+            return b'FF'
+        return b''
+    
+    # Patch the methods
+    original_super_read = patch_method(instrument.__class__.__bases__[0], 'read', mock_super_read)
+    original_read_bytes = patch_method(adapter, 'read_bytes', mock_read_bytes)
+    
+    try:
+        result = instrument.check_set_errors()
+        print(f"  ✗ FAILURE: Expected ValueError, but got result: {result}")
+        return False
+    except ValueError as e:
+        print(f"  ✓ SUCCESS: ValueError raised as expected: {e}")
+        return True
+    except Exception as e:
+        print(f"  ? UNEXPECTED: Different exception type: {e}")
+        return False
+    finally:
+        # Restore original methods
+        patch_method(instrument.__class__.__bases__[0], 'read', original_super_read)
+        patch_method(adapter, 'read_bytes', original_read_bytes)
+
+
+def test_integration_with_property_setting():
+    """Test that the fix works when integrated with property setting."""
+    print("\nTesting integration with property setting...")
+    
+    try:
+        # This test verifies that the fix allows property setting to work
+        # without breaking due to return type expectations
+        
+        from pymeasure.test import expected_protocol
+        
+        # Test that setting a property with check_set_errors=True works
+        with expected_protocol(
+            MKS937B,
+            [("@253U!TORR", "@253ACK"),  # Set unit command
+             (None, b"FF")],              # Extra termination
+        ) as inst:
+            # This should work without issues now
+            inst.unit = "Torr"
+            print("  ✓ SUCCESS: Property setting with check_set_errors works")
+            return True
+            
+    except Exception as e:
+        print(f"  ✗ FAILURE: Integration test failed: {e}")
+        return False
+
+
+def main():
+    print("=" * 60)
+    print("VERIFYING MKS937B check_set_errors FIX")
+    print("=" * 60)
+    
+    test1 = test_successful_case()
+    test2 = test_error_case() 
+    test3 = test_integration_with_property_setting()
+    
+    print("\n" + "=" * 60)
+    print("VERIFICATION RESULTS:")
+    print(f"  Test 1 (successful case):     {'PASS' if test1 else 'FAIL'}")
+    print(f"  Test 2 (error case):          {'PASS' if test2 else 'FAIL'}")
+    print(f"  Test 3 (integration):         {'PASS' if test3 else 'FAIL'}")
+    
+    if all([test1, test2, test3]):
+        print("\n  🎉 ALL TESTS PASSED! Fix is working correctly.")
+        return 0
+    else:
+        print("\n  ❌ SOME TESTS FAILED! Fix needs revision.")
+        return 1
+
+
+if __name__ == "__main__":
+    exit(main())

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""
+Final validation test that closely mimics the original issue scenario.
+"""
+
+import sys
+import os
+import tempfile
+import csv
+import io
+
+# Add the backend directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'backend'))
+
+from api.views.download.writer import CsvWriter
+from api.views.download.data import Record
+
+
+def test_original_issue_scenario():
+    """
+    Test the exact scenario described in the issue:
+    - DocumentClassification project
+    - JSON data with text and hidden fields
+    - Multiple labeled sentences
+    - CSV export should not repeat metadata columns
+    """
+    print("=== Testing Original Issue Scenario ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        writer = CsvWriter(tmpdir)
+        
+        # Simulate the exact JSON format mentioned in the issue:
+        # {"text":"The ravioli was excellent" , "hidden":"The FOOD was excellent"}
+        # When imported, "hidden" becomes metadata
+        
+        records = []
+        sample_texts = [
+            ("The ravioli was excellent", "The FOOD was excellent"),
+            ("The service was terrible", "The SERVICE was terrible"),
+            ("Average dining experience", "The EXPERIENCE was average"),
+            ("Great atmosphere", "The ATMOSPHERE was great"),
+            ("Poor quality food", "The FOOD was poor"),
+            ("Fast service", "The SERVICE was fast"),
+            ("Overpriced menu", "The MENU was overpriced"),
+            ("Friendly staff", "The STAFF was friendly"),
+            ("Clean restaurant", "The ENVIRONMENT was clean"),
+            ("Will visit again", "The OVERALL experience was good")
+        ]
+        
+        # Create 10 labeled records (as mentioned in the issue)
+        for i, (text, hidden_meta) in enumerate(sample_texts, 1):
+            record = Record(
+                id=i,
+                data=text,
+                label=["positive"] if "excellent" in text or "great" in text or "friendly" in text or "good" in text else 
+                      ["negative"] if "terrible" in text or "poor" in text else ["neutral"],
+                user="annotator1",
+                metadata={"hidden": hidden_meta}  # This simulates the imported "hidden" field becoming metadata
+            )
+            records.append(record)
+        
+        print(f"Created {len(records)} records with identical metadata key 'hidden'")
+        
+        # Test header creation
+        header = list(writer.create_header(records))
+        print(f"Generated header: {header}")
+        
+        # Validate the fix
+        hidden_count = header.count('hidden')
+        print(f"Count of 'hidden' column in header: {hidden_count}")
+        
+        if hidden_count != 1:
+            raise AssertionError(f"Expected exactly 1 'hidden' column, but found {hidden_count}")
+        
+        if len(header) != 4:  # id, data, label, hidden
+            raise AssertionError(f"Expected 4 columns total, but got {len(header)}: {header}")
+        
+        expected_header = ['id', 'data', 'label', 'hidden']
+        if header != expected_header:
+            print(f"Warning: Header order differs. Expected: {expected_header}, Got: {header}")
+            # The order might differ but content should be correct
+            if set(header) != set(expected_header):
+                raise AssertionError(f"Header content mismatch. Expected: {set(expected_header)}, Got: {set(header)}")
+        
+        # Test that each record's line has the correct structure
+        print("\nTesting individual record line creation:")
+        for i, record in enumerate(records[:3]):  # Test first 3 records
+            line = writer.create_line(record)
+            print(f"Record {i+1}: {line}")
+            # Each line should have exactly 4 keys: id, data, label, hidden
+            if len(line.keys()) != 4:
+                raise AssertionError(f"Record line has {len(line.keys())} keys instead of 4: {line.keys()}")
+        
+        print("✅ Original issue scenario test PASSED!")
+
+
+def test_csv_file_generation():
+    """Test that actual CSV file generation works correctly."""
+    print("\n=== Testing CSV File Generation ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        writer = CsvWriter(tmpdir)
+        
+        records = [
+            Record(id=1, data="text1", label=["positive"], user="user1", metadata={"hidden": "meta1"}),
+            Record(id=2, data="text2", label=["negative"], user="user1", metadata={"hidden": "meta2"})
+        ]
+        
+        # This mimics what happens in the write method
+        header = list(writer.create_header(records))
+        print(f"Header for CSV: {header}")
+        
+        # Simulate writing to CSV
+        output = io.StringIO()
+        csv_writer = csv.DictWriter(output, fieldnames=header)
+        csv_writer.writeheader()
+        
+        for record in records:
+            line = writer.create_line(record)
+            csv_writer.writerow(line)
+        
+        csv_content = output.getvalue()
+        print("Generated CSV content:")
+        print(csv_content)
+        
+        # Validate CSV structure
+        lines = csv_content.strip().split('\n')
+        if len(lines) != 3:  # header + 2 data rows
+            raise AssertionError(f"Expected 3 lines, got {len(lines)}")
+        
+        # Check that each data row has the same number of columns as header
+        header_cols = lines[0].split(',')
+        for i, line in enumerate(lines[1:], 1):
+            cols = line.split(',')
+            if len(cols) != len(header_cols):
+                raise AssertionError(f"Row {i} has {len(cols)} columns, header has {len(header_cols)}")
+        
+        print("✅ CSV file generation test PASSED!")
+
+
+if __name__ == "__main__":
+    try:
+        test_original_issue_scenario()
+        test_csv_file_generation()
+        print("\n🎉 ALL FINAL VALIDATION TESTS PASSED!")
+        print("✅ The metadata column duplication issue has been FIXED!")
+    except Exception as e:
+        print(f"\n💥 FINAL VALIDATION FAILED: {e}")
+        sys.exit(1)

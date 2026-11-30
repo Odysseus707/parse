@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Complete test of the fix implementation."""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+# Add current directory to path
+sys.path.insert(0, '/workspace/smarr__ReBench__1.0')
+
+def create_test_config(tmp_dir, enable_rebenchdb=True):
+    """Create a test configuration file."""
+    if enable_rebenchdb:
+        rebenchdb_config = """
+  rebenchdb:
+    db_url: http://localhost:12345/rebenchdb
+    project_name: TestProject
+    record_all: true
+"""
+    else:
+        rebenchdb_config = ""
+    
+    config_content = f"""
+# Test config
+default_experiment: Test
+default_data_file: 'test.data'
+
+reporting:
+{rebenchdb_config}
+
+benchmark_suites:
+  TestSuite:
+    invocations: 1
+    iterations: 1
+    min_iteration_time: 1
+    gauge_adapter: Time
+    command: echo "Test output"
+    benchmarks:
+      - TestBench
+
+executors:
+  TestExecutor:
+    path: .
+    executable: echo
+    cores: [1]
+
+experiments:
+  Test:
+    suites:
+      - TestSuite
+    executions:
+      - TestExecutor
+"""
+    
+    config_file = tmp_dir / "test.conf"
+    config_file.write_text(config_content)
+    return config_file
+
+def test_rebench_fails_when_source_missing():
+    """Test that ReBench fails when source info missing but ReBenchDB enabled."""
+    print("=== Test: ReBench should FAIL when source info missing but ReBenchDB enabled ===")
+    
+    with tempfile.TemporaryDirectory() as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        original_cwd = os.getcwd()
+        os.chdir(tmp_dir)
+        
+        try:
+            # Create config with ReBenchDB enabled
+            config_file = create_test_config(tmp_dir, enable_rebenchdb=True)
+            
+            # Clear environment cache
+            import rebench.environment as env_module
+            env_module._source = None
+            env_module._source_location = None
+            
+            # Import and test
+            from rebench.configurator import Configurator, load_config
+            from rebench.persistence import DataStore
+            from rebench.ui import TestDummyUI
+            
+            try:
+                config = load_config(str(config_file))
+                data_store = DataStore(TestDummyUI())
+                
+                # This should fail due to our validation
+                configurator = Configurator(config, data_store, TestDummyUI(), None, None, 'Test', 'test.data')
+                
+                # Try to get persistence - this should trigger the validation
+                persistence = data_store.get('test.data', configurator)
+                print("❌ ERROR: Should have failed but didn't!")
+                return False
+                
+            except Exception as e:
+                error_msg = str(e)
+                print(f"Exception caught (expected): {error_msg}")
+                
+                # Check if it's our validation error
+                if "ReBenchDB reporting is enabled but source information cannot be obtained" in error_msg:
+                    print("✅ Correctly failed due to missing source info with ReBenchDB enabled")
+                    return True
+                else:
+                    print("❓ Failed for different reason than expected")
+                    return False
+                    
+        finally:
+            os.chdir(original_cwd)
+
+def test_rebench_works_with_source_location():
+    """Test that ReBench works when source location is provided."""
+    print("\n=== Test: ReBench should WORK when source location is provided ===")
+    
+    with tempfile.TemporaryDirectory() as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        original_cwd = os.getcwd()
+        os.chdir(tmp_dir)
+        
+        try:
+            # Create config with ReBenchDB enabled
+            config_file = create_test_config(tmp_dir, enable_rebenchdb=True)
+            
+            # Clear environment cache
+            import rebench.environment as env_module
+            env_module._source = None
+            env_module._source_location = None
+            
+            # Import and test
+            from rebench.configurator import Configurator, load_config
+            from rebench.persistence import DataStore
+            from rebench.ui import TestDummyUI
+            import argparse
+            
+            try:
+                config = load_config(str(config_file))
+                data_store = DataStore(TestDummyUI())
+                
+                # Create fake options with source_location pointing to the real repo
+                options = argparse.Namespace()
+                options.source_location = '/workspace/smarr__ReBench__1.0'
+                options.experiment_name = 'test-exp'
+                options.branch = None
+                options.use_data_reporting = True
+                
+                # This should work now
+                configurator = Configurator(config, data_store, TestDummyUI(), options, None, 'Test', 'test.data')
+                
+                # Try to get persistence - this should work with source location
+                persistence = data_store.get('test.data', configurator)
+                print("✅ Correctly worked with source location provided")
+                return True
+                
+            except Exception as e:
+                error_msg = str(e)
+                print(f"❌ Unexpected exception: {error_msg}")
+                return False
+                    
+        finally:
+            os.chdir(original_cwd)
+
+def test_rebench_works_without_rebenchdb():
+    """Test that ReBench works normally when ReBenchDB is disabled."""
+    print("\n=== Test: ReBench should WORK normally when ReBenchDB is disabled ===")
+    
+    with tempfile.TemporaryDirectory() as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        original_cwd = os.getcwd()
+        os.chdir(tmp_dir)
+        
+        try:
+            # Create config WITHOUT ReBenchDB enabled
+            config_file = create_test_config(tmp_dir, enable_rebenchdb=False)
+            
+            # Clear environment cache
+            import rebench.environment as env_module
+            env_module._source = None
+            env_module._source_location = None
+            
+            # Import and test
+            from rebench.configurator import Configurator, load_config
+            from rebench.persistence import DataStore
+            from rebench.ui import TestDummyUI
+            
+            try:
+                config = load_config(str(config_file))
+                data_store = DataStore(TestDummyUI())
+                
+                # This should work fine (no ReBenchDB = no validation)
+                configurator = Configurator(config, data_store, TestDummyUI(), None, None, 'Test', 'test.data')
+                
+                # Try to get persistence - this should work
+                persistence = data_store.get('test.data', configurator)
+                print("✅ Correctly worked when ReBenchDB is disabled")
+                return True
+                
+            except Exception as e:
+                error_msg = str(e)
+                print(f"❌ Unexpected exception: {error_msg}")
+                return False
+                    
+        finally:
+            os.chdir(original_cwd)
+
+if __name__ == "__main__":
+    print("🧪 Running Complete Fix Verification Tests\n")
+    
+    test1 = test_rebench_fails_when_source_missing()
+    test2 = test_rebench_works_with_source_location()
+    test3 = test_rebench_works_without_rebenchdb()
+    
+    print(f"\n📊 Results:")
+    print(f"Test 1 (fail when source missing + ReBenchDB): {'✅ PASS' if test1 else '❌ FAIL'}")
+    print(f"Test 2 (work with source location): {'✅ PASS' if test2 else '❌ FAIL'}")
+    print(f"Test 3 (work when ReBenchDB disabled): {'✅ PASS' if test3 else '❌ FAIL'}")
+    
+    if test1 and test2 and test3:
+        print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")
+        sys.exit(0)
+    else:
+        print("\n💥 SOME TESTS FAILED - Fix needs more work")
+        sys.exit(1)

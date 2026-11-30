@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario that causes the error
+"""
+
+import traceback
+import warnings
+import numpy as np
+from astropy import units as u
+from astropy.table import vstack
+from astropy.units import Quantity
+
+try:
+    from lightkurve.lightcurve import QColumn
+    
+    print("Testing the exact error scenario")
+    
+    # The error message says: "unmergeable object classes ['Quantity', 'QColumn']"
+    # This means we have actual astropy Quantity objects and lightkurve QColumn objects
+    
+    # Create actual Quantity objects (not Table columns)
+    flux_quantity = u.Quantity([1.0, 1.1, 0.9, 1.05, 0.95], 'electron/s')
+    flux_err_quantity = u.Quantity([0.01, 0.01, 0.01, 0.01, 0.01], 'electron/s')
+    
+    # Create QColumn objects
+    flux_qcolumn = QColumn([2.0, 2.1, 1.9, 2.05, 1.95], name='flux', unit=u.Unit('electron/s'))
+    flux_err_qcolumn = QColumn([0.02, 0.02, 0.02, 0.02, 0.02], name='flux_err', unit=u.Unit('electron/s'))
+    
+    print("Object types:")
+    print("flux_quantity:", type(flux_quantity))
+    print("flux_qcolumn:", type(flux_qcolumn))
+    
+    # Try to create tables with these mixed types
+    from astropy.table import Table
+    
+    # Table 1 with actual Quantity objects
+    t1 = Table()
+    t1['time'] = np.linspace(0, 10, 5)
+    t1['flux'] = flux_quantity
+    t1['flux_err'] = flux_err_quantity
+    
+    # Table 2 with QColumn objects
+    t2 = Table()
+    t2['time'] = np.linspace(10.1, 20, 5)
+    t2['flux'] = flux_qcolumn
+    t2['flux_err'] = flux_err_qcolumn
+    
+    print("\nTable column types:")
+    print("T1 flux:", type(t1['flux']))
+    print("T2 flux:", type(t2['flux']))
+    
+    # Test direct vstack (this should trigger the error)
+    print("\nTesting vstack that should fail...")
+    try:
+        result = vstack([t1, t2], join_type='inner', metadata_conflicts='silent')
+        print("UNEXPECTED: vstack succeeded")
+        print("Result flux type:", type(result['flux']))
+    except Exception as e:
+        print(f"SUCCESS: Got expected error: {e}")
+        
+        # Now test our fix
+        print("\nTesting with our fix...")
+        
+        # Apply conversion logic
+        normalized_tables = []
+        for table in [t1, t2]:
+            normalized_table = table.copy()
+            for colname in normalized_table.colnames:
+                col = normalized_table[colname]
+                # Convert QColumn to Quantity if the column has units
+                if isinstance(col, QColumn) and col.unit is not None:
+                    quantity = Quantity(col.data, unit=col.unit, copy=False)
+                    # Preserve metadata
+                    quantity.info.name = col.name
+                    quantity.info.description = col.description
+                    quantity.info.format = col.format
+                    quantity.info.meta = col.meta
+                    normalized_table[colname] = quantity
+                    print(f"Converted {colname} from {type(col).__name__} to {type(quantity).__name__}")
+            normalized_tables.append(normalized_table)
+        
+        # Test vstack with converted data
+        try:
+            result_fixed = vstack(normalized_tables, join_type='inner', metadata_conflicts='silent')
+            print("SUCCESS: Fixed vstack worked!")
+            print("Result flux type:", type(result_fixed['flux']))
+        except Exception as e2:
+            print(f"FAILED: Fix didn't work: {e2}")
+            traceback.print_exc()
+
+except Exception as e:
+    print(f"Error occurred: {e}")
+    traceback.print_exc()

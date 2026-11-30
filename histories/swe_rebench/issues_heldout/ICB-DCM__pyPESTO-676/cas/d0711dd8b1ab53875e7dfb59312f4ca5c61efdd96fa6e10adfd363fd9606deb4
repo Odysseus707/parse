@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""
+Proper test to validate the mathematical behavior of validation intervals.
+Based on the issue description, we want to verify:
+
+1. When validation data is consistent with training (at optimum), we get high significance
+2. When validation data deviates significantly, we get low significance  
+
+However, I need to understand what "significance" means in this context.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def lsq_residual_objective(d: float):
+    """Returns an objective for the function f(x) = (x-d)^2"""
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def analyze_validation_mathematics():
+    """
+    Understand the core mathematics:
+    - nllh_new = objective value at optimum of FULL data  
+    - nllh_old = objective value at optimum of TRAINING data, evaluated on FULL data
+    - Difference = nllh_new - nllh_old
+    - If difference < 0: new fit is better, validation data consistent
+    - If difference > 0: new fit is worse, validation data inconsistent
+    """
+    print("=== Mathematical Analysis ===")
+    
+    lb = np.array([-20])
+    ub = np.array([20])
+    
+    # Case 1: Training data centered at 0
+    # Validation data also centered at 0 (perfect consistency)
+    problem_training = pypesto.Problem(lsq_residual_objective(0), lb, ub)
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    
+    problem_full_consistent = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),  # training
+            lsq_residual_objective(0)   # validation (same)
+        ]), lb, ub)
+    
+    result_full_consistent = optimize.minimize(problem_full_consistent, n_starts=1)
+    
+    # Manual calculation
+    nllh_new_consistent = result_full_consistent.optimize_result.get_for_key('fval')[0]
+    nllh_old_consistent = problem_full_consistent.objective(
+        problem_full_consistent.get_reduced_vector(
+            result_training.optimize_result.get_for_key('x')[0]))
+    
+    diff_consistent = nllh_new_consistent - nllh_old_consistent
+    sig_consistent = chi2.sf(2 * abs(diff_consistent), 1)
+    
+    print(f"Consistent case:")
+    print(f"  nllh_new: {nllh_new_consistent}")
+    print(f"  nllh_old: {nllh_old_consistent}")  
+    print(f"  difference: {diff_consistent}")
+    print(f"  significance: {sig_consistent}")
+    
+    # Case 2: Training data at 0, validation data far at 10 (inconsistent)
+    problem_full_inconsistent = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(0),   # training
+            lsq_residual_objective(10)   # validation (far)
+        ]), lb, ub)
+    
+    result_full_inconsistent = optimize.minimize(problem_full_inconsistent, n_starts=1)
+    
+    nllh_new_inconsistent = result_full_inconsistent.optimize_result.get_for_key('fval')[0]
+    nllh_old_inconsistent = problem_full_inconsistent.objective(
+        problem_full_inconsistent.get_reduced_vector(
+            result_training.optimize_result.get_for_key('x')[0]))
+    
+    diff_inconsistent = nllh_new_inconsistent - nllh_old_inconsistent
+    sig_inconsistent = chi2.sf(2 * abs(diff_inconsistent), 1)
+    
+    print(f"\nInconsistent case:")
+    print(f"  nllh_new: {nllh_new_inconsistent}")
+    print(f"  nllh_old: {nllh_old_inconsistent}")
+    print(f"  difference: {diff_inconsistent}")
+    print(f"  significance: {sig_inconsistent}")
+
+
+def test_validation_behavior_comprehensive():
+    """Comprehensive test of validation behavior"""
+    print("\n=== Comprehensive Validation Behavior Test ===")
+    
+    lb = np.array([-30])
+    ub = np.array([30])
+    
+    # Training data optimal at x=5
+    problem_training = pypesto.Problem(lsq_residual_objective(5), lb, ub)
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_train_opt = result_training.optimize_result.get_for_key('x')[0][0]
+    print(f"Training optimum: {x_train_opt}")
+    
+    # Test different validation positions
+    validation_positions = [5, 6, 7, 9, 12, 17, 25]  # increasing deviation from 5
+    significances = []
+    differences = []
+    
+    for val_pos in validation_positions:
+        problem_full = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(5),      # training
+                lsq_residual_objective(val_pos) # validation
+            ]), lb, ub)
+        
+        result_full = optimize.minimize(problem_full, n_starts=1)
+        
+        # Calculate the key quantities
+        nllh_new = result_full.optimize_result.get_for_key('fval')[0]
+        nllh_old = problem_full.objective(
+            problem_full.get_reduced_vector(
+                result_training.optimize_result.get_for_key('x')[0]))
+        
+        difference = nllh_new - nllh_old
+        significance = profile.validation_profile_significance(
+            problem_full, result_training, result_full)
+        
+        significances.append(significance)
+        differences.append(difference)
+        
+        print(f"Validation at {val_pos:2d}: diff={difference:8.3f}, sig={significance:.6f}")
+    
+    print(f"\nAnalysis of trends:")
+    print(f"Deviations: {[abs(pos - 5) for pos in validation_positions]}")
+    print(f"Significances: {[f'{s:.6f}' for s in significances]}")
+    print(f"Differences: {[f'{d:8.3f}' for d in differences]}")
+    
+    # Check if we see the expected behavior
+    # When validation is at training optimum (first case), should have high significance
+    # As validation moves away, significance should generally decrease
+    
+    # Note: the relationship isn't strictly monotonic due to the complex optimization landscape
+    # but we should see a general trend
+
+
+def test_issue_requirements_directly():
+    """
+    Test the specific requirements from the issue:
+    1. Prediction for x_opt leads to significance 1  
+    2. Significance approaches zero for larger deviations
+    """
+    print("\n=== Testing Issue Requirements Directly ===")
+    
+    lb = np.array([-20])
+    ub = np.array([20])
+    
+    # Requirement 1: x_opt should lead to significance 1
+    print("1. Testing that x_opt leads to significance near 1...")
+    
+    # Training optimal at x=3
+    problem_training = pypesto.Problem(lsq_residual_objective(3), lb, ub)
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt = result_training.optimize_result.get_for_key('x')[0][0]
+    
+    # Validation data also at x=3 (exactly at optimum)
+    problem_full = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            lsq_residual_objective(3),
+            lsq_residual_objective(3)  # Same as training optimum
+        ]), lb, ub)
+    
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    
+    significance = profile.validation_profile_significance(
+        problem_full, result_training, result_full)
+    
+    print(f"   At x_opt ({x_opt}): significance = {significance:.10f}")
+    
+    # This should be close to 1, but might not be exactly 1 due to numerical issues
+    # The issue might be expecting this behavior
+    
+    # Requirement 2: Larger deviations should approach significance 0
+    print("2. Testing that larger deviations approach significance 0...")
+    
+    deviations = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
+    significances = []
+    
+    for dev in deviations:
+        # Training at 0, validation at increasing distances
+        problem_training_0 = pypesto.Problem(lsq_residual_objective(0), lb, ub)
+        result_training_0 = optimize.minimize(problem_training_0, n_starts=1)
+        
+        problem_full_dev = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                lsq_residual_objective(0),
+                lsq_residual_objective(dev)  # Increasing distance
+            ]), lb, ub)
+        
+        result_full_dev = optimize.minimize(problem_full_dev, n_starts=1)
+        
+        sig = profile.validation_profile_significance(
+            problem_full_dev, result_training_0, result_full_dev)
+        
+        significances.append(sig)
+        print(f"   Deviation {dev:5.1f}: significance = {sig:.10f}")
+    
+    # Check trend - significance should generally decrease
+    print(f"   Trend analysis: {significances}")
+    
+    # The mathematical behavior might not be exactly as described in plain terms
+    # We should create tests that verify the correct mathematical behavior
+
+
+def main():
+    analyze_validation_mathematics()
+    test_validation_behavior_comprehensive() 
+    test_issue_requirements_directly()
+    print("\n✅ Analysis complete - ready to create proper tests")
+
+
+if __name__ == "__main__":
+    main()

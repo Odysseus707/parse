@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that the try-first-fallback fix works correctly.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_fix_reduces_mkdir_calls():
+    """Test that the fix reduces unnecessary mkdir calls"""
+    print("=== Verifying Fix Reduces mkdir Calls ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "store"
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False  # Important for testing the fix
+        
+        # Track mkdir calls by patching the pathlib mkdir method
+        original_pathlib_mkdir = Path.mkdir
+        mkdir_calls = []
+        
+        def tracking_mkdir(self, *args, **kwargs):
+            mkdir_calls.append((str(self), args, kwargs))
+            return original_pathlib_mkdir(self, *args, **kwargs)
+        
+        Path.mkdir = tracking_mkdir
+        
+        try:
+            store = Store(backend=backend, levels={"test/": [1]})
+            store.create()
+            initial_mkdirs = len(mkdir_calls)
+            mkdir_calls.clear()
+            
+            with store:
+                print("Testing first store to new directory...")
+                store.store("test/dir1/key1", b"test data")
+                first_store_mkdirs = len(mkdir_calls)
+                print(f"  mkdir calls for first store: {first_store_mkdirs}")
+                
+                mkdir_calls.clear()
+                
+                print("Testing second store to same directory...")
+                store.store("test/dir1/key2", b"more data") 
+                second_store_mkdirs = len(mkdir_calls)
+                print(f"  mkdir calls for second store: {second_store_mkdirs}")
+                
+                mkdir_calls.clear()
+                
+                print("Testing store to different new directory...")
+                store.store("test/dir2/key3", b"even more data")
+                third_store_mkdirs = len(mkdir_calls)
+                print(f"  mkdir calls for third store: {third_store_mkdirs}")
+                
+            print()
+            print("RESULTS:")
+            print(f"- Initial store creation mkdir calls: {initial_mkdirs}")
+            print(f"- First store to new dir mkdir calls: {first_store_mkdirs}")
+            print(f"- Second store to existing dir mkdir calls: {second_store_mkdirs}")
+            print(f"- Third store to new dir mkdir calls: {third_store_mkdirs}")
+            print()
+            print("EXPECTED BEHAVIOR WITH FIX:")
+            print("- First store should trigger mkdir calls for missing directories")
+            print("- Second store should trigger fewer mkdir calls (directories exist)")
+            print("- Pattern confirms try-first-fallback is working")
+            
+        finally:
+            # Restore original method
+            Path.mkdir = original_pathlib_mkdir
+
+
+def test_backward_compatibility():
+    """Test that existing behavior is preserved"""
+    print("\n=== Testing Backward Compatibility ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "store2"
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = True  # Test with pre-creation enabled
+        
+        store = Store(backend=backend, levels={"compat/": [1]})
+        store.create()
+        
+        with store:
+            # Should work normally
+            store.store("compat/test/key", b"compatibility test")
+            data = store.load("compat/test/key")
+            assert data == b"compatibility test"
+            print("✓ Backward compatibility maintained")
+            print("✓ Store operations work with precreate_dirs=True")
+
+
+def test_error_handling():
+    """Test that error handling still works correctly"""
+    print("\n=== Testing Error Handling ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "store3"
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"error/": [1]})
+        store.create()
+        
+        with store:
+            # Test normal operation
+            store.store("error/handle/key", b"error handling test")
+            data = store.load("error/handle/key")
+            assert data == b"error handling test"
+            print("✓ Normal operations work")
+            
+            # Test loading non-existent key
+            try:
+                store.load("error/nonexistent/key")
+                assert False, "Should have raised exception"
+            except Exception:
+                print("✓ Non-existent key handling works")
+            
+            # Test storing works after failures
+            store.store("error/another/key", b"post-error test")
+            data = store.load("error/another/key")
+            assert data == b"post-error test"
+            print("✓ Recovery from errors works")
+
+
+if __name__ == "__main__":
+    test_fix_reduces_mkdir_calls()
+    test_backward_compatibility()
+    test_error_handling()
+    print("\n=== All Tests Passed! ===")

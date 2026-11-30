@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for swapped author names in ISBN citoid processing.
+"""
+
+import json
+from unittest.mock import patch
+from manubot.cite.isbn import get_isbn_csl_item_citoid, get_isbn_csl_item
+
+
+def create_mock_mediawiki_response_with_swapped_names():
+    """Create a mock mediawiki response with swapped author names (the bug scenario)."""
+    return [{
+        "itemType": "book",
+        "title": "Authentiek leiderschap : een kwestie van wil en moed", 
+        "author": [
+            ("Bontje", "J.C.B."),  # BUG: swapped - should be ("J.C.B.", "Bontje") 
+            ("Kirpestein", "J.W."),  # BUG: swapped - should be ("J.W.", "Kirpestein")
+        ],
+        "date": "2005",
+        "publisher": "Spectrum",
+        "place": "Utrecht",
+        "edition": "1e dr",
+        "abstractNote": "Studie over leidinggeven in bedrijven",
+        "source": ["WorldCat"],
+        "url": "https://www.worldcat.org/oclc/65941902",
+        "ISBN": "9789027416261"
+    }]
+
+
+def create_mock_mediawiki_response_correct_names():
+    """Create a mock mediawiki response with correct author names."""
+    return [{
+        "itemType": "book",
+        "title": "Authentiek leiderschap : een kwestie van wil en moed", 
+        "author": [
+            ("J.C.B.", "Bontje"),  # CORRECT: (last, first)
+            ("J.W.", "Kirpestein"),  # CORRECT: (last, first)
+        ],
+        "date": "2005",
+        "publisher": "Spectrum",
+        "place": "Utrecht", 
+        "edition": "1e dr",
+        "abstractNote": "Studie over leidinggeven in bedrijven",
+        "source": ["WorldCat"],
+        "url": "https://www.worldcat.org/oclc/65941902",
+        "ISBN": "9789027416261"
+    }]
+
+
+def test_citoid_with_swapped_names():
+    """Test that the fix correctly handles swapped names from citoid."""
+    print("=== Testing Citoid with Swapped Names (Simulating Bug) ===")
+    
+    class MockResponse:
+        def json(self):
+            return create_mock_mediawiki_response_with_swapped_names()
+    
+    with patch('requests.get') as mock_get:
+        mock_get.return_value = MockResponse()
+        try:
+            result = get_isbn_csl_item_citoid('9789027416261')
+            print("SUCCESS: Processed citoid response with swapped names")
+            
+            authors = result.get('author', [])
+            print(f"Number of authors: {len(authors)}")
+            
+            for i, author in enumerate(authors):
+                print(f"Author {i+1}: family='{author.get('family')}', given='{author.get('given')}'")
+            
+            # Check if fix worked - names should be corrected
+            first_author = authors[0] if authors else {}
+            family_correct = first_author.get('family') == 'Bontje'
+            given_correct = first_author.get('given') == 'J.C.B.'
+            
+            if family_correct and given_correct:
+                print("✅ FIX WORKS: Names correctly un-swapped!")
+                return True
+            else:
+                print("❌ FIX FAILED: Names still swapped or incorrect")
+                return False
+                
+        except Exception as e:
+            print(f"ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+
+def test_citoid_with_correct_names():
+    """Test that the fix doesn't break correct names.""" 
+    print("\n=== Testing Citoid with Correct Names ===")
+    
+    class MockResponse:
+        def json(self):
+            return create_mock_mediawiki_response_correct_names()
+    
+    with patch('requests.get') as mock_get:
+        mock_get.return_value = MockResponse()
+        try:
+            result = get_isbn_csl_item_citoid('9789027416261')
+            print("SUCCESS: Processed citoid response with correct names")
+            
+            authors = result.get('author', [])
+            print(f"Number of authors: {len(authors)}")
+            
+            for i, author in enumerate(authors):
+                print(f"Author {i+1}: family='{author.get('family')}', given='{author.get('given')}'")
+            
+            # Check if names remain correct
+            first_author = authors[0] if authors else {}
+            family_correct = first_author.get('family') == 'Bontje'
+            given_correct = first_author.get('given') == 'J.C.B.'
+            
+            if family_correct and given_correct:
+                print("✅ CORRECT: Names remain correct (no false positive correction)")
+                return True
+            else:
+                print("❌ BROKEN: Fix incorrectly modified correct names")
+                return False
+                
+        except Exception as e:
+            print(f"ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+
+
+def test_edge_cases():
+    """Test edge cases to make sure the heuristic is robust."""
+    print("\n=== Testing Edge Cases ===")
+    
+    # Test case 1: Normal full names (should not be affected)
+    test_cases = [
+        {
+            "name": "Normal full names",
+            "author_data": [("Smith", "John")],  # (last, first) - correct order
+            "expected_family": "Smith",
+            "expected_given": "John"
+        },
+        {
+            "name": "Swapped full names", 
+            "author_data": [("John", "Smith")],  # (first, last) - swapped
+            "expected_family": "Smith", 
+            "expected_given": "John"
+        },
+        {
+            "name": "Initials format correct",
+            "author_data": [("J.C.B.", "Bontje")],  # (last, first) - correct
+            "expected_family": "Bontje",
+            "expected_given": "J.C.B."
+        },
+        {
+            "name": "Initials format swapped",
+            "author_data": [("Bontje", "J.C.B.")],  # (first, last) - swapped  
+            "expected_family": "Bontje",
+            "expected_given": "J.C.B."
+        }
+    ]
+    
+    all_passed = True
+    
+    for test_case in test_cases:
+        print(f"\n  Testing: {test_case['name']}")
+        
+        mediawiki_data = [{
+            "itemType": "book",
+            "title": "Test Book",
+            "author": test_case["author_data"],
+            "date": "2020"
+        }]
+        
+        class MockResponse:
+            def json(self):
+                return mediawiki_data
+        
+        with patch('requests.get') as mock_get:
+            mock_get.return_value = MockResponse()
+            try:
+                result = get_isbn_csl_item_citoid('123456789')
+                author = result.get('author', [{}])[0]
+                
+                actual_family = author.get('family')
+                actual_given = author.get('given') 
+                expected_family = test_case['expected_family']
+                expected_given = test_case['expected_given']
+                
+                if actual_family == expected_family and actual_given == expected_given:
+                    print(f"    ✅ PASS: family='{actual_family}', given='{actual_given}'")
+                else:
+                    print(f"    ❌ FAIL: expected family='{expected_family}', given='{expected_given}' but got family='{actual_family}', given='{actual_given}'")
+                    all_passed = False
+                    
+            except Exception as e:
+                print(f"    ❌ ERROR: {e}")
+                all_passed = False
+    
+    return all_passed
+
+
+def main():
+    print("Testing ISBN author name swapping fix...")
+    print("=" * 50)
+    
+    # Test the fix with simulated swapped names
+    test1_result = test_citoid_with_swapped_names()
+    
+    # Test that correct names aren't broken
+    test2_result = test_citoid_with_correct_names()
+    
+    # Test edge cases
+    test3_result = test_edge_cases()
+    
+    print(f"\n{'='*50}")
+    print("SUMMARY:")
+    print(f"  Swapped names fix: {'PASS' if test1_result else 'FAIL'}")
+    print(f"  Correct names preserved: {'PASS' if test2_result else 'FAIL'}")  
+    print(f"  Edge cases: {'PASS' if test3_result else 'FAIL'}")
+    
+    overall_success = test1_result and test2_result and test3_result
+    print(f"  Overall: {'SUCCESS' if overall_success else 'FAILURE'}")
+    
+    return overall_success
+
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

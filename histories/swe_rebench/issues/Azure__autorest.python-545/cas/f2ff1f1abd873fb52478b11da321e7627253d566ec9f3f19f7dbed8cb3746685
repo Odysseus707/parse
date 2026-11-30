@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+
+"""
+Simple test to demonstrate the core parameter ordering issue.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(__file__))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, client_default_value=None, schema_default_value=None):
+    """Create a parameter with optional default values."""
+    # Create a schema with optional default value
+    schema_yaml_data = {}
+    if schema_default_value is not None:
+        schema_yaml_data["defaultValue"] = schema_default_value
+    
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data=schema_yaml_data
+    )
+    
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=client_default_value
+    )
+
+
+def test_issue_reproduction():
+    """Reproduce the exact issue described in GitHub."""
+    print("=== Reproducing the GitHub Issue ===")
+    print("Issue: Default value followed by non default value in operation signature")
+    print()
+    
+    # Create the problematic scenario
+    # Parameter with schema default value (should be treated as having default)
+    param_with_schema_default = get_parameter(
+        name="filter_param",  # Like the filter parameter in the issue
+        required=True,
+        schema_default_value="some_default_value"
+    )
+    
+    # Regular required parameter without default
+    param_without_default = get_parameter(
+        name="scope_param",  # Like the scope parameter in the issue
+        required=True
+    )
+    
+    # Put them in order that would cause the issue
+    parameter_list = [param_with_schema_default, param_without_default]
+    
+    print("Parameters created:")
+    print(f"  1. {param_with_schema_default.serialized_name}: required=True, schema_default='{param_with_schema_default.schema.default_value}'")
+    print(f"  2. {param_without_default.serialized_name}: required=True, no default")
+    print()
+    
+    # Get the ordered parameters
+    ordered_params = ParameterList(parameter_list).method
+    
+    print("Current ordering result:")
+    for i, param in enumerate(ordered_params, 1):
+        has_default = (param.client_default_value is not None or 
+                      param.schema.default_value is not None)
+        default_info = f"(has default: {param.schema.default_value or param.client_default_value})" if has_default else "(no default)"
+        print(f"  {i}. {param.serialized_name} {default_info}")
+    print()
+    
+    # Check if the ordering is correct
+    first_param = ordered_params[0]
+    second_param = ordered_params[1]
+    
+    first_has_default = (first_param.client_default_value is not None or 
+                        first_param.schema.default_value is not None)
+    second_has_default = (second_param.client_default_value is not None or 
+                         second_param.schema.default_value is not None)
+    
+    if first_has_default and not second_has_default:
+        print("❌ ISSUE REPRODUCED: Parameter with default comes BEFORE parameter without default!")
+        print("   This violates Python's parameter ordering rules.")
+        print("   Generated Python method signature would be INVALID:")
+        sig_parts = []
+        for param in ordered_params:
+            sig_parts.append(param.sync_method_signature.strip())
+        print(f"   def method({', '.join(sig_parts)})")
+        return True
+    else:
+        print("✅ Ordering looks correct: parameters without defaults come first")
+        return False
+
+
+def test_correct_case():
+    """Test the case that works correctly (with client_default_value)."""
+    print("\n=== Testing Correct Case (Client Default Value) ===")
+    
+    param_with_client_default = get_parameter(
+        name="filter_param",
+        required=True,
+        client_default_value="some_default_value"
+    )
+    
+    param_without_default = get_parameter(
+        name="scope_param",
+        required=True
+    )
+    
+    parameter_list = [param_with_client_default, param_without_default]
+    ordered_params = ParameterList(parameter_list).method
+    
+    print("Ordering result:")
+    for i, param in enumerate(ordered_params, 1):
+        has_default = (param.client_default_value is not None or 
+                      param.schema.default_value is not None)
+        default_info = f"(has default: {param.client_default_value or param.schema.default_value})" if has_default else "(no default)"
+        print(f"  {i}. {param.serialized_name} {default_info}")
+    
+    first_param = ordered_params[0]
+    second_param = ordered_params[1]
+    
+    first_has_default = (first_param.client_default_value is not None or 
+                        first_param.schema.default_value is not None)
+    second_has_default = (second_param.client_default_value is not None or 
+                         second_param.schema.default_value is not None)
+    
+    if first_has_default and not second_has_default:
+        print("❌ Even client default case is broken!")
+        return False
+    else:
+        print("✅ Client default case works correctly")
+        return True
+
+
+if __name__ == "__main__":
+    issue_reproduced = test_issue_reproduction()
+    correct_case_works = test_correct_case()
+    
+    print(f"\n=== Summary ===")
+    print(f"Issue reproduced: {'YES' if issue_reproduced else 'NO'}")
+    print(f"Correct case works: {'YES' if correct_case_works else 'NO'}")

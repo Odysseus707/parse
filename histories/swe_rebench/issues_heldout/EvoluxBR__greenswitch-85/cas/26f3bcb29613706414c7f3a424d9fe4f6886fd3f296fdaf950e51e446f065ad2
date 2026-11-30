@@ -1,0 +1,131 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Script to reproduce the ESLProtocol.connect socket cleanup issue.
+This simulates the scenario where socket.send raises an exception 
+but the socket is not properly cleaned up.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_connect_socket_exception_cleanup():
+    """Test that socket is cleaned up when connect raises exception due to closed socket."""
+    
+    print("Creating mocked socket that will raise exception on send...")
+    
+    # Create a mock socket that raises an exception when send is called
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = BrokenPipeError("Socket is closed")  # Simulate closed socket
+    
+    # Mock the sock_file as well
+    sock_file_mock = mock.MagicMock()
+    sock_file_mock.readline.return_value = b""
+    
+    print("Creating OutboundSession with mocked socket...")
+    
+    # Create OutboundSession with mocked socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    session.sock_file = sock_file_mock  # Override with our mock
+    
+    print("Attempting to call connect() which should raise exception...")
+    
+    # Track if cleanup methods were called
+    cleanup_called = {'sock_close': False, 'sock_file_close': False}
+    
+    # Mock the close methods to track if they're called
+    original_sock_close = sock_mock.close
+    original_sock_file_close = sock_file_mock.close
+    
+    def track_sock_close():
+        cleanup_called['sock_close'] = True
+        print("sock.close() was called")
+        return original_sock_close()
+        
+    def track_sock_file_close():
+        cleanup_called['sock_file_close'] = True
+        print("sock_file.close() was called")
+        return original_sock_file_close()
+    
+    sock_mock.close = track_sock_close
+    sock_file_mock.close = track_sock_file_close
+    
+    try:
+        # This should raise an exception due to the mocked socket.send raising BrokenPipeError
+        session.connect()
+        print("ERROR: connect() should have raised an exception!")
+        return False
+    except Exception as e:
+        print(f"Caught expected exception: {type(e).__name__}: {e}")
+        
+        # Check if socket cleanup happened
+        print("\nChecking cleanup status:")
+        print(f"sock.close() called: {cleanup_called['sock_close']}")
+        print(f"sock_file.close() called: {cleanup_called['sock_file_close']}")
+        
+        # The issue is that cleanup should happen but doesn't
+        if not cleanup_called['sock_close'] or not cleanup_called['sock_file_close']:
+            print("ISSUE REPRODUCED: Socket cleanup did not happen!")
+            return True  # Issue reproduced
+        else:
+            print("Socket cleanup worked correctly")
+            return False  # Issue not reproduced
+            
+            
+def test_connect_proper_cleanup_on_success():
+    """Test that socket cleanup works properly when connect succeeds."""
+    
+    print("\n=== Testing successful connect case ===")
+    
+    # Create a mock socket that works normally
+    sock_mock = mock.MagicMock()
+    
+    # Mock the sock_file as well
+    sock_file_mock = mock.MagicMock()
+    sock_file_mock.readline.return_value = b""
+    
+    print("Creating OutboundSession with working mocked socket...")
+    
+    # Create OutboundSession with mocked socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    session.sock_file = sock_file_mock  # Override with our mock
+    
+    # Mock the send method to return a successful response
+    with mock.patch.object(esl.ESLProtocol, 'send', return_value=mock.MagicMock()):
+        print("Calling connect() successfully...")
+        session.connect()
+        print("Connect succeeded")
+        
+        # Now call stop to see proper cleanup
+        print("Calling stop() to test cleanup...")
+        session.stop()
+        print("Stop completed")
+        
+        # Check if cleanup happened
+        sock_mock.close.assert_called_once()
+        sock_file_mock.close.assert_called_once()
+        print("Proper cleanup verified")
+
+
+if __name__ == "__main__":
+    print("Reproducing ESLProtocol.connect socket cleanup issue...")
+    print("=" * 60)
+    
+    # Test the problematic case
+    issue_reproduced = test_connect_socket_exception_cleanup()
+    
+    # Test the working case for comparison
+    test_connect_proper_cleanup_on_success()
+    
+    print("\n" + "=" * 60)
+    if issue_reproduced:
+        print("SUCCESS: Issue reproduced - socket cleanup is missing when connect fails")
+        exit(1)  # Exit with error to indicate issue exists
+    else:
+        print("Issue not reproduced - socket cleanup seems to work")
+        exit(0)

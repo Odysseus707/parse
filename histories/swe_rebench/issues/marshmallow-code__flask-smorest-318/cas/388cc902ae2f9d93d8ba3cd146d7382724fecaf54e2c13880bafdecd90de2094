@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""
+Script to verify the fix for HTTP status codes that should not have response bodies.
+"""
+
+from flask import Flask
+import http
+from flask_smorest import Api
+from tests.utils import get_responses
+
+
+def verify_fix():
+    """Verify that the fix works correctly"""
+    print("=== Verifying the Fix ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Register routes that reference the problematic status codes
+    from flask_smorest import Blueprint
+    blp = Blueprint("test", "test", url_prefix="/test")
+    
+    @blp.route("/not_modified")
+    @blp.alt_response(400, "NOT_MODIFIED")
+    def test_not_modified():
+        return {"message": "ok"}
+    
+    @blp.route("/no_content") 
+    @blp.alt_response(400, "NO_CONTENT")
+    def test_no_content():
+        return {"message": "ok"}
+        
+    api.register_blueprint(blp)
+    
+    # Check the results
+    with app.app_context():
+        responses = get_responses(api.spec)
+        
+        # Status codes that should NOT have response bodies
+        no_body_codes = ['NO_CONTENT', 'NOT_MODIFIED']
+        
+        print("\nVerifying status codes that should NOT have response bodies:")
+        print("-" * 60)
+        
+        all_correct = True
+        
+        for code_name in no_body_codes:
+            if code_name in responses:
+                response_def = responses[code_name]
+                print(f"\n{code_name}:")
+                print(f"  Description: {response_def.get('description', 'N/A')}")
+                
+                # Should NOT have schema or content
+                has_schema = 'schema' in response_def
+                has_content = 'content' in response_def
+                
+                if has_schema or has_content:
+                    print(f"  ❌ FAIL: Still has schema/content!")
+                    if has_schema:
+                        print(f"    Schema: {response_def.get('schema')}")
+                    if has_content:
+                        print(f"    Content: {list(response_def.get('content', {}).keys())}")
+                    all_correct = False
+                else:
+                    print(f"  ✅ PASS: Correctly has no schema/content")
+            else:
+                print(f"{code_name}: Not found")
+        
+        # Test a regular error code to make sure we didn't break anything
+        print(f"\nVerifying regular status codes still work correctly:")
+        print("-" * 50)
+        
+        regular_codes = ['BAD_REQUEST', 'NOT_FOUND', 'INTERNAL_SERVER_ERROR']
+        for code_name in regular_codes:
+            if code_name in responses:
+                response_def = responses[code_name]
+                print(f"\n{code_name}:")
+                print(f"  Description: {response_def.get('description', 'N/A')}")
+                
+                # Should HAVE content/schema
+                has_content = 'content' in response_def
+                if has_content:
+                    print(f"  ✅ PASS: Correctly has content")
+                else:
+                    print(f"  ❌ FAIL: Missing content!")
+                    all_correct = False
+        
+        return all_correct
+
+
+if __name__ == "__main__":
+    success = verify_fix()
+    
+    if success:
+        print("\n🎉 FIX VERIFIED: All status codes are documented correctly!")
+        print("   - No-body codes (204, 304) have no schema/content")
+        print("   - Regular codes still have proper error schemas")
+        exit(0)
+    else:
+        print("\n❌ Verification failed")
+        exit(1)

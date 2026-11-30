@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where pyproject.toml inside the sdist
+still contains path dependencies even though they were replaced in PKG-INFO.
+"""
+
+import os
+import tempfile
+import tarfile
+import shutil
+from pathlib import Path
+
+def create_test_project():
+    """Create a test project with path dependencies"""
+    
+    # Create temporary directory
+    temp_dir = Path(tempfile.mkdtemp(prefix="mono_repo_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    # Create lib-a (dependency)
+    lib_a_dir = temp_dir / "lib-a"
+    lib_a_dir.mkdir()
+    lib_a_src = lib_a_dir / "lib_a"
+    lib_a_src.mkdir()
+    (lib_a_src / "__init__.py").write_text('__version__ = "0.0.1"\n')
+    
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text('''[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.0.1"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+''')
+    
+    # Create main project (depends on lib-a)
+    main_dir = temp_dir / "main-project"
+    main_dir.mkdir()
+    main_src = main_dir / "main_project"
+    main_src.mkdir()
+    (main_src / "__init__.py").write_text('')
+    
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text('''[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-project"
+version = "1.0.0"
+description = "Main project with path dependency"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = {path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+''')
+    
+    return temp_dir, main_dir, lib_a_dir
+
+def test_build_and_check_contents(temp_dir, main_dir):
+    """Build the project and check both PKG-INFO and pyproject.toml contents"""
+    
+    # Change to main project directory
+    os.chdir(main_dir)
+    
+    # Run poetry build with our plugin
+    print("Running poetry build...")
+    os.system("poetry build")
+    
+    # Check the built files
+    dist_dir = main_dir / "dist"
+    if not dist_dir.exists():
+        print("ERROR: No dist directory created")
+        return False
+        
+    tar_files = list(dist_dir.glob("*.tar.gz"))
+    if not tar_files:
+        print("ERROR: No tar.gz file created")
+        return False
+    
+    tar_file = tar_files[0]
+    print(f"Examining tar file: {tar_file}")
+    
+    # Extract and examine contents
+    with tarfile.open(tar_file, "r:gz") as tar:
+        members = tar.getnames()
+        print(f"Tar contents: {members}")
+        
+        # Extract to temporary directory for examination
+        extract_dir = temp_dir / "extracted"
+        tar.extractall(extract_dir)
+        
+        # Find the actual package directory
+        package_dirs = [d for d in extract_dir.iterdir() if d.is_dir()]
+        if not package_dirs:
+            print("ERROR: No package directory found in tar")
+            return False
+            
+        package_dir = package_dirs[0]
+        print(f"Package directory: {package_dir.name}")
+        
+        # Check PKG-INFO
+        pkg_info_path = package_dir / "PKG-INFO"
+        if pkg_info_path.exists():
+            pkg_info_content = pkg_info_path.read_text()
+            print("\n=== PKG-INFO CONTENT ===")
+            print(pkg_info_content)
+            
+            # Check if path dependency was replaced
+            if "lib-a @" in pkg_info_content:
+                print("❌ ISSUE CONFIRMED: PKG-INFO still contains path dependency")
+                return False
+            elif "lib-a (>=" in pkg_info_content:
+                print("✅ PKG-INFO correctly replaced path dependency with version constraint")
+            else:
+                print("? Unexpected PKG-INFO content")
+        else:
+            print("ERROR: PKG-INFO not found")
+            return False
+            
+        # Check pyproject.toml
+        pyproject_path = package_dir / "pyproject.toml"
+        if pyproject_path.exists():
+            pyproject_content = pyproject_path.read_text()
+            print("\n=== PYPROJECT.TOML CONTENT ===")
+            print(pyproject_content)
+            
+            # Check if path dependency was replaced
+            if 'path = "../lib-a"' in pyproject_content:
+                print("❌ ISSUE CONFIRMED: pyproject.toml still contains path dependency")
+                print("This is the bug - pyproject.toml should also be modified!")
+                return False
+            elif 'lib-a (>=' in pyproject_content:
+                print("✅ pyproject.toml correctly replaced path dependency")
+                return True
+            else:
+                print("? Unexpected pyproject.toml content")
+        else:
+            print("ERROR: pyproject.toml not found")
+            return False
+    
+    return True
+
+def main():
+    """Main function to reproduce the issue"""
+    print("Reproducing the mono-repo deps plugin issue...")
+    print("=" * 50)
+    
+    temp_dir = None
+    try:
+        # Create test project
+        temp_dir, main_dir, lib_a_dir = create_test_project()
+        
+        # Test the build and check contents
+        success = test_build_and_check_contents(temp_dir, main_dir)
+        
+        if success:
+            print("\n✅ Test passed - issue appears to be fixed")
+        else:
+            print("\n❌ Test failed - issue reproduced")
+            
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        # Cleanup
+        if temp_dir and temp_dir.exists():
+            print(f"\nCleaning up: {temp_dir}")
+            shutil.rmtree(temp_dir, ignore_errors=True)
+    
+    return success
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

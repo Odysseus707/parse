@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the mbedtools clone issue.
+Based on the error message: "Cloning git repository from url 'https://github.com/ARMmbed/mbed-os/' failed"
+"""
+
+import tempfile
+import pathlib
+import os
+from unittest.mock import patch, MagicMock
+
+# Import the modules we need to test
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project._internal.libraries import MbedLibReference
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_clone_with_trailing_slash():
+    """Test what happens when we try to clone a URL with trailing slash."""
+    print("Testing git clone with trailing slash URL...")
+    
+    # Mock git.Repo.clone_from to simulate a failure
+    with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+        mock_clone.side_effect = git_utils.git.exc.GitCommandError(
+            "git clone", 
+            128, 
+            stderr=b"fatal: repository 'https://github.com/ARMmbed/mbed-os/' not found"
+        )
+        
+        try:
+            repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", pathlib.Path("/tmp/test"))
+            print("Clone succeeded unexpectedly!")
+        except VersionControlError as e:
+            print(f"Caught expected VersionControlError: {e}")
+            return True
+        except Exception as e:
+            print(f"Caught unexpected exception: {type(e).__name__}: {e}")
+            return False
+    
+    return False
+
+
+def test_lib_reference_parsing():
+    """Test how .lib file content is parsed."""
+    print("\nTesting .lib reference parsing...")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = pathlib.Path(tmpdir)
+        lib_file = tmp_path / "test.lib"
+        
+        # Test case 1: URL with trailing slash but no hash
+        lib_content = "https://github.com/ARMmbed/mbed-os/"
+        lib_file.write_text(lib_content)
+        
+        lib_ref = MbedLibReference(lib_file, tmp_path / "test")
+        git_ref = lib_ref.get_git_reference()
+        
+        print(f"Input: {repr(lib_content)}")
+        print(f"Parsed URL: {repr(git_ref.repo_url)}")
+        print(f"Parsed ref: {repr(git_ref.ref)}")
+        
+        # Test case 2: URL with hash
+        lib_content2 = "https://github.com/ARMmbed/mbed-os/#17dc3dc2e6e2817a8bd3df62f38583319f0e4fed"
+        lib_file.write_text(lib_content2)
+        
+        lib_ref2 = MbedLibReference(lib_file, tmp_path / "test2") 
+        git_ref2 = lib_ref2.get_git_reference()
+        
+        print(f"\nInput: {repr(lib_content2)}")
+        print(f"Parsed URL: {repr(git_ref2.repo_url)}")
+        print(f"Parsed ref: {repr(git_ref2.ref)}")
+
+
+def test_actual_clone_scenario():
+    """Test the actual scenario that might fail."""
+    print("\nTesting actual clone scenario that might fail...")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = pathlib.Path(tmpdir)
+        lib_file = tmp_path / "mbed-os.lib"
+        
+        # Simulate what might be in a problematic .lib file
+        lib_content = "https://github.com/ARMmbed/mbed-os/"  # URL with trailing slash, no hash
+        lib_file.write_text(lib_content)
+        
+        lib_ref = MbedLibReference(lib_file, tmp_path / "mbed-os")
+        git_ref = lib_ref.get_git_reference()
+        
+        print(f"Attempting to clone: {git_ref.repo_url}")
+        
+        # Mock the git clone to simulate failure
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError(
+                "git clone",
+                128,
+                stderr=b"fatal: repository 'https://github.com/ARMmbed/mbed-os/' not found"
+            )
+            
+            try:
+                repo = git_utils.clone(git_ref.repo_url, lib_ref.source_code_path)
+                print("Clone succeeded unexpectedly!")
+            except VersionControlError as e:
+                print(f"Caught VersionControlError as expected: {e}")
+                # Check if the error message matches the reported issue
+                if "https://github.com/ARMmbed/mbed-os/" in str(e):
+                    print("✓ Error message matches the reported issue!")
+                    return True
+                else:
+                    print("✗ Error message doesn't match")
+                    return False
+            except Exception as e:
+                print(f"Caught unexpected exception: {type(e).__name__}: {e}")
+                return False
+
+
+if __name__ == "__main__":
+    print("Reproducing mbedtools clone issue...")
+    
+    test_clone_with_trailing_slash()
+    test_lib_reference_parsing() 
+    success = test_actual_clone_scenario()
+    
+    if success:
+        print("\n✓ Successfully reproduced the issue pattern!")
+    else:
+        print("\n✗ Could not reproduce the exact issue")

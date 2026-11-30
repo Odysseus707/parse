@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to understand path handling in mounts.
+"""
+
+from starlette.routing import Mount, Router
+from starlette.responses import PlainTextResponse
+
+
+ok = PlainTextResponse("OK")
+
+
+def debug_path_handling():
+    """Debug how path parameters work in different mount scenarios."""
+    
+    print("=== Case 1: Single named mount (working case) ===")
+    # This works according to tests
+    single_named = Router([Mount("/users", ok, name="users")])
+    try:
+        result = single_named.url_path_for("users", path="/a")
+        print(f"SUCCESS: {result}")
+        # Internally: Mount(/users, name=users) gets url_path_for("users", path="/a")
+        # Since name matches mount name, it uses path="/a" to construct /users/a
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+    
+    print("\n=== Case 2: Single unnamed mount (problematic case) ===")
+    # This fails - the bug we're fixing
+    single_unnamed = Router([Mount("/users", ok)])  # No name
+    try:
+        result = single_unnamed.url_path_for("users", path="/a")
+        print(f"SUCCESS: {result}")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        # Internally: Mount(/users, name=None) gets url_path_for("users", path="/a") 
+        # Goes to elif branch, clears path="", forwards to child (but ok is not a router)
+    
+    print("\n=== Case 3: Nested named mounts ===")
+    # Both mounts have names
+    nested_named = Router([
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', ok, name='static'),
+        ]), name='stuff'),
+    ])
+    try:
+        # Try namespaced lookup
+        result = nested_named.url_path_for("stuff:static", path="css/file.css")
+        print(f"Namespaced SUCCESS: {result}")
+    except Exception as e:
+        print(f"Namespaced FAILED: {type(e).__name__}: {e}")
+        
+    try:
+        # Try direct child lookup (should this work?)
+        result = nested_named.url_path_for("static", path="css/file.css") 
+        print(f"Direct child SUCCESS: {result}")
+    except Exception as e:
+        print(f"Direct child FAILED: {type(e).__name__}: {e}")
+
+    print("\n=== Case 4: Nested unnamed->named (the bug case) ===")
+    # Outer unnamed, inner named - this is the reported bug
+    nested_bug = Router([
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', ok, name='static'),
+        ])),  # Outer mount unnamed
+    ])
+    try:
+        result = nested_bug.url_path_for("static", path="css/file.css")
+        print(f"SUCCESS: {result}")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        
+    print("\n=== Debug: What paths do individual mounts expect? ===")
+    # Let's examine what path formats mounts have
+    outer_unnamed = Mount('/stuff', app=Router(routes=[
+        Mount('/static', ok, name='static'),
+    ]))
+    inner_named = Mount('/static', ok, name='static')
+    
+    print(f"Outer unnamed path_format: {outer_unnamed.path_format}")
+    print(f"Outer unnamed name: {outer_unnamed.name}")
+    print(f"Inner named path_format: {inner_named.path_format}")  
+    print(f"Inner named name: {inner_named.name}")
+
+
+if __name__ == "__main__":
+    debug_path_handling()

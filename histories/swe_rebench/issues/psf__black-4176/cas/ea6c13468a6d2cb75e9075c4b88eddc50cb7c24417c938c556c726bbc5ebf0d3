@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Test that reproduces the exact original issue scenario."""
+
+import tempfile
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import black
+from black.cache import get_cache_file, CACHE_DIR
+from black.mode import Mode
+
+
+def test_original_issue_scenario():
+    """Reproduce the exact scenario from the bug report."""
+    
+    print("=== Testing Original Issue Scenario ===")
+    
+    # Based on the error traceback, the issue occurred with specific mode settings
+    # Let's create a similar complex mode
+    mode = Mode(
+        target_versions={black.TargetVersion.PY310},  # corresponds to value 10
+        line_length=130,  # from the error: 130 in the filename
+        string_normalization=True,  # 1 in the filename
+        is_pyi=False,  # 0 in the filename
+        is_ipynb=False,  # 0 in the filename
+        skip_source_first_line=False,  # 0 in the filename
+        magic_trailing_comma=True,  # 1 in the filename
+        python_cell_magics=set(),  # Empty set leads to specific hash
+        preview=False,  # 0 in the filename
+        enabled_features=set()  # Empty set leads to specific hash
+    )
+    
+    # Get the cache file - this is where the error occurred in cache.py line 67
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    
+    print(f"Generated filename: {filename}")
+    print(f"Filename length: {len(filename)} characters")
+    
+    # Before the fix, this would be something like:
+    # cache.10.130.1.0.0.0.1.[sha256].0.[sha256].pickle = ~160+ characters
+    # After the fix, this should be:
+    # cache.[32_char_hash].pickle = 45 characters
+    
+    # Verify it's within limits
+    ecryptfs_limit = 143
+    assert len(filename) <= ecryptfs_limit, f"Filename still too long: {len(filename)} > {ecryptfs_limit}"
+    
+    # Verify format
+    assert filename.startswith("cache."), f"Wrong prefix: {filename}"
+    assert filename.endswith(".pickle"), f"Wrong suffix: {filename}"
+    
+    # Most importantly, test that the file existence check works
+    # This is what failed in the original error at line 67: cache_file.exists()
+    try:
+        exists_result = cache_file.exists()
+        print(f"File exists check successful: {exists_result}")
+    except OSError as e:
+        if e.errno == 36:  # File name too long
+            raise AssertionError(f"❌ Original issue still exists: {e}")
+        else:
+            raise  # Some other OS error
+    
+    print("✅ Original issue scenario test passed!")
+
+
+def test_before_and_after_comparison():
+    """Compare what the filename would have been before vs after the fix."""
+    
+    print("\n=== Before/After Comparison ===")
+    
+    # Simulate what the OLD get_cache_file would have produced
+    mode = Mode(
+        target_versions={black.TargetVersion.PY310},
+        line_length=130,
+        string_normalization=True,
+        is_pyi=False,
+        is_ipynb=False,
+        skip_source_first_line=False,
+        magic_trailing_comma=True,
+        python_cell_magics=set(),
+        preview=False,
+        enabled_features=set()
+    )
+    
+    # Old way (simulated): cache.{mode.get_cache_key()}.pickle
+    old_cache_key = mode.get_cache_key()
+    old_filename = f"cache.{old_cache_key}.pickle"
+    
+    # New way (actual): cache.{hashed_key}.pickle
+    cache_file = get_cache_file(mode)
+    new_filename = cache_file.name
+    
+    print(f"Old filename would have been: {old_filename}")
+    print(f"Old filename length: {len(old_filename)} characters")
+    print(f"New filename actually is: {new_filename}")
+    print(f"New filename length: {len(new_filename)} characters")
+    
+    # Check if old filename would have exceeded limits
+    ecryptfs_limit = 143
+    if len(old_filename) > ecryptfs_limit:
+        print(f"❌ Old filename would exceed eCryptFS limit by {len(old_filename) - ecryptfs_limit} characters")
+    else:
+        print(f"✅ Old filename would have been OK")
+    
+    # Check that new filename is within limits
+    assert len(new_filename) <= ecryptfs_limit, "New filename still exceeds limit"
+    print(f"✅ New filename is within eCryptFS limit")
+
+
+if __name__ == "__main__":
+    test_original_issue_scenario()
+    test_before_and_after_comparison()
+    print("\n🎉 All original issue tests passed!")

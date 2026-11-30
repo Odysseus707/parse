@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+
+"""
+Test the core requirement: parameters without defaults must come before parameters with defaults
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def has_default_in_signature(param):
+    """Check if parameter actually has a default in its method signature"""
+    sig = param.sync_method_signature
+    return "=" in sig and ",  # type:" in sig.split("=")[1]
+
+def validate_parameter_ordering(param_list_result):
+    """Validate that parameters without defaults come before parameters with defaults"""
+    # Find the boundary between no-defaults and has-defaults
+    has_default_seen = False
+    for param in param_list_result:
+        param_has_default = has_default_in_signature(param)
+        if not param_has_default:
+            # This parameter has no default
+            if has_default_seen:
+                # ERROR: We've seen a parameter with default, now we see one without!
+                return False, f"Parameter {param.serialized_name} has no default but comes after parameters with defaults"
+        else:
+            # This parameter has a default
+            has_default_seen = True
+    
+    return True, "Valid ordering"
+
+def test_core_requirement():
+    print("=== Testing Core Requirement ===")
+    print("Parameters without defaults must come BEFORE parameters with defaults")
+    print()
+    
+    # Create test parameters
+    req_no_default = get_parameter("req_no_default", required=True)
+    req_with_default = get_parameter("req_with_default", required=True, default_value="val")
+    optional_no_default = get_parameter("optional_no_default", required=False)
+    optional_with_default = get_parameter("optional_with_default", required=False, default_value="opt")
+    
+    all_params = [req_no_default, req_with_default, optional_no_default, optional_with_default]
+    
+    print("Parameter analysis:")
+    for param in all_params:
+        has_default = has_default_in_signature(param)
+        print(f"  {param.serialized_name:<20} required={str(param.required):<5} has_default={has_default:<5} signature='{param.sync_method_signature}'")
+    print()
+    
+    # Test the problematic case from the original issue
+    # Mix up the order to challenge the sorting
+    test_cases = [
+        ("Original issue pattern", [req_with_default, req_no_default]),
+        ("Mixed order 1", [optional_no_default, req_with_default, req_no_default]),
+        ("Mixed order 2", [optional_with_default, optional_no_default, req_with_default, req_no_default]),
+        ("Already correct", [req_no_default, req_with_default, optional_no_default, optional_with_default]),
+        ("All wrong order", [optional_with_default, optional_no_default, req_with_default, req_no_default]),
+    ]
+    
+    all_passed = True
+    for case_name, param_order in test_cases:
+        print(f"Testing: {case_name}")
+        print(f"  Input:  {[p.serialized_name for p in param_order]}")
+        
+        param_list = ParameterList(param_order)
+        result = param_list.method
+        print(f"  Output: {[p.serialized_name for p in result]}")
+        
+        # Validate the ordering
+        is_valid, message = validate_parameter_ordering(result)
+        status = "✅ PASS" if is_valid else "❌ FAIL"
+        print(f"  Result: {status} - {message}")
+        
+        if not is_valid:
+            all_passed = False
+        print()
+    
+    return all_passed
+
+def test_specific_issue_scenario():
+    print("=== Testing Specific Issue Scenario ===")
+    print("Based on the GitHub issue: default value followed by non-default value")
+    print()
+    
+    # Simulate the exact scenario described in the issue
+    # A parameter with a default value, followed by a parameter without a default value
+    param_with_default = get_parameter("param_with_default", required=True, default_value="some_default")
+    param_without_default = get_parameter("param_without_default", required=True)
+    
+    print("Issue scenario parameters:")
+    print(f"  {param_with_default.serialized_name}: required={param_with_default.required}, default='{param_with_default.client_default_value}'")
+    print(f"    signature: '{param_with_default.sync_method_signature}' (has default: {has_default_in_signature(param_with_default)})")
+    print(f"  {param_without_default.serialized_name}: required={param_without_default.required}, default={param_without_default.client_default_value}")
+    print(f"    signature: '{param_without_default.sync_method_signature}' (has default: {has_default_in_signature(param_without_default)})")
+    print()
+    
+    # Input order: parameter with default comes first (problematic order from swagger parsing)
+    input_order = [param_with_default, param_without_default]
+    print(f"Input order: {[p.serialized_name for p in input_order]}")
+    
+    # Process through ParameterList
+    param_list = ParameterList(input_order)
+    output_order = param_list.method
+    print(f"Output order: {[p.serialized_name for p in output_order]}")
+    
+    # Validate
+    is_valid, message = validate_parameter_ordering(output_order)
+    status = "✅ FIXED" if is_valid else "❌ STILL BROKEN"
+    print(f"Validation: {status} - {message}")
+    
+    expected_order = [param_without_default, param_with_default]
+    is_expected = output_order == expected_order
+    print(f"Matches expected: {'✅ YES' if is_expected else '❌ NO'}")
+    if not is_expected:
+        print(f"Expected: {[p.serialized_name for p in expected_order]}")
+    
+    return is_valid
+
+if __name__ == "__main__":
+    success1 = test_core_requirement()
+    print("-" * 60)
+    success2 = test_specific_issue_scenario()
+    
+    if success1 and success2:
+        print("\n🎉 CORE REQUIREMENT FULLY SATISFIED!")
+    else:
+        print("\n💥 CORE REQUIREMENT VIOLATED!")
+        sys.exit(1)

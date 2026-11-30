@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Unit test for the CsvWriter functionality to ensure our fix works correctly.
+"""
+
+import sys
+import os
+import tempfile
+import csv
+sys.path.insert(0, '/workspace/doccano__doccano__1.5/backend')
+
+from api.views.download.writer import CsvWriter
+from api.views.download.data import Record
+
+def test_csv_writer_full_flow():
+    """Test the full CSV writing flow with our fix."""
+    
+    # Create temporary directory
+    tmpdir = tempfile.mkdtemp()
+    
+    # Create test records with repeated metadata keys (the original issue)
+    records = [
+        Record(1, "The ravioli was excellent", ["positive"], "admin", {"hidden": "The FOOD was excellent"}),
+        Record(2, "The service was terrible", ["negative"], "admin", {"hidden": "The SERVICE was terrible"}),
+        Record(3, "Average experience", ["neutral"], "admin", {"hidden": "Average EXPERIENCE"})
+    ]
+    
+    # Create CSV writer and write records
+    writer = CsvWriter(tmpdir)
+    zip_file_path = writer.write(iter(records))
+    
+    print(f"Created ZIP file: {zip_file_path}")
+    
+    # Extract and check the CSV content
+    import zipfile
+    with zipfile.ZipFile(zip_file_path, 'r') as zip_ref:
+        zip_ref.extractall(tmpdir)
+        
+        # Find the extracted CSV file
+        import glob
+        csv_files = glob.glob(os.path.join(tmpdir, "*.csv"))
+        assert len(csv_files) == 1, f"Expected 1 CSV file, found {len(csv_files)}"
+        
+        csv_file = csv_files[0]
+        print(f"Extracted CSV file: {csv_file}")
+        
+        # Read and validate the CSV
+        with open(csv_file, 'r', encoding='utf-8') as f:
+            reader = csv.DictReader(f)
+            rows = list(reader)
+            
+        print(f"CSV has {len(rows)} rows")
+        print(f"CSV headers: {reader.fieldnames}")
+        
+        # Validate headers - should have unique metadata columns
+        expected_headers = {'id', 'data', 'label', 'hidden'}
+        actual_headers = set(reader.fieldnames)
+        assert expected_headers == actual_headers, f"Headers mismatch. Expected: {expected_headers}, Got: {actual_headers}"
+        
+        # Validate data
+        assert len(rows) == 3, f"Expected 3 rows, got {len(rows)}"
+        
+        for i, row in enumerate(rows):
+            print(f"Row {i+1}: {row}")
+            assert row['id'] == str(records[i].id)
+            assert row['data'] == records[i].data
+            assert row['label'] == '#'.join(records[i].label)
+            assert row['hidden'] == records[i].metadata['hidden']
+        
+        print("✅ Full CSV writer test PASSED")
+        return True
+
+def test_create_line_method():
+    """Test the create_line method specifically."""
+    
+    tmpdir = tempfile.mkdtemp()
+    writer = CsvWriter(tmpdir)
+    
+    record = Record(1, "test text", ["label1", "label2"], "user1", {"meta1": "value1", "meta2": "value2"})
+    
+    line = writer.create_line(record)
+    
+    print(f"Created line: {line}")
+    
+    # Should contain all expected fields
+    expected_fields = {'id', 'data', 'label', 'meta1', 'meta2'}
+    actual_fields = set(line.keys())
+    assert expected_fields == actual_fields, f"Fields mismatch. Expected: {expected_fields}, Got: {actual_fields}"
+    
+    # Check values
+    assert line['id'] == 1
+    assert line['data'] == "test text"
+    assert line['label'] == "label1#label2"  # Joined with #
+    assert line['meta1'] == "value1"
+    assert line['meta2'] == "value2"
+    
+    print("✅ create_line method test PASSED")
+    return True
+
+def test_create_header_method():
+    """Test the create_header method specifically."""
+    
+    tmpdir = tempfile.mkdtemp()
+    writer = CsvWriter(tmpdir)
+    
+    # Test case 1: Same metadata keys across records
+    records1 = [
+        Record(1, "text1", ["label1"], "user1", {"hidden": "value1"}),
+        Record(2, "text2", ["label2"], "user2", {"hidden": "value2"})
+    ]
+    
+    header1 = list(writer.create_header(records1))
+    print(f"Header with same keys: {header1}")
+    
+    # Should have exactly one 'hidden' column
+    assert header1.count('hidden') == 1, f"Expected 1 'hidden' column, got {header1.count('hidden')}"
+    assert len(header1) == 4, f"Expected 4 columns, got {len(header1)}"
+    
+    # Test case 2: Different metadata keys
+    records2 = [
+        Record(1, "text1", ["label1"], "user1", {"key1": "value1"}),
+        Record(2, "text2", ["label2"], "user2", {"key2": "value2"})
+    ]
+    
+    header2 = list(writer.create_header(records2))
+    print(f"Header with different keys: {header2}")
+    
+    expected_unique_keys = {'id', 'data', 'label', 'key1', 'key2'}
+    actual_unique_keys = set(header2)
+    assert expected_unique_keys == actual_unique_keys, f"Keys mismatch: {expected_unique_keys} vs {actual_unique_keys}"
+    
+    print("✅ create_header method test PASSED")
+    return True
+
+def run_all_unit_tests():
+    """Run all unit tests."""
+    print("=== CsvWriter Unit Tests ===")
+    
+    tests = [
+        test_create_header_method,
+        test_create_line_method,
+        test_csv_writer_full_flow
+    ]
+    
+    passed = 0
+    failed = 0
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+            else:
+                failed += 1
+        except Exception as e:
+            print(f"❌ FAIL: {test.__name__} - {str(e)}")
+            import traceback
+            traceback.print_exc()
+            failed += 1
+    
+    print(f"\n=== Results: {passed} passed, {failed} failed ===")
+    return failed == 0
+
+if __name__ == "__main__":
+    success = run_all_unit_tests()
+    # Clean up
+    import shutil
+    temp_dirs = [f for f in os.listdir('/tmp') if f.startswith('tmp')]
+    for d in temp_dirs:
+        try:
+            shutil.rmtree(os.path.join('/tmp', d))
+        except:
+            pass
+            
+    sys.exit(0 if success else 1)

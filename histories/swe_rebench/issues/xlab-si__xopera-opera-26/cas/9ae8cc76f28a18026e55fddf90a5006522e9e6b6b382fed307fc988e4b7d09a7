@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+
+"""
+Test edge cases for the path resolution fix.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path, PurePath
+from opera.parser import tosca
+
+
+def test_main_file_in_current_directory():
+    """Test that the fix doesn't break when main file is in current directory."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="opera_edge_test_")
+    
+    try:
+        # Create service template in current directory
+        service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: create.sh
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+        
+        script_content = """#!/bin/bash
+echo "Simple test"
+"""
+        
+        # Write files directly in temp directory
+        service_file = Path(temp_dir) / "service.yaml"
+        script_file = Path(temp_dir) / "create.sh"
+        
+        with open(service_file, 'w') as f:
+            f.write(service_content)
+            
+        with open(script_file, 'w') as f:
+            f.write(script_content)
+        script_file.chmod(0o755)
+        
+        # Test from the same directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # This should work - main file is in current directory
+            ast = tosca.load(Path.cwd(), PurePath("service.yaml"))
+            template = ast.get_template({})
+            assert template is not None
+            print("✓ Main file in current directory works")
+            
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+def test_nested_subdirectories():
+    """Test deeply nested subdirectories."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="opera_nested_test_")
+    nested_dir = Path(temp_dir) / "level1" / "level2" / "level3"
+    nested_dir.mkdir(parents=True)
+    
+    try:
+        service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: ../../scripts/start.sh
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+        
+        script_content = """#!/bin/bash
+echo "Nested test"
+"""
+        
+        # Write files
+        service_file = nested_dir / "service.yaml"
+        script_file = Path(temp_dir) / "scripts" / "start.sh"
+        
+        with open(service_file, 'w') as f:
+            f.write(service_content)
+            
+        script_file.parent.mkdir(parents=True)
+        with open(script_file, 'w') as f:
+            f.write(script_content)
+        script_file.chmod(0o755)
+        
+        # Test from root directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # This should work with proper path resolution
+            ast = tosca.load(Path.cwd(), PurePath("level1/level2/level3/service.yaml"))
+            template = ast.get_template({})
+            assert template is not None
+            print("✓ Nested subdirectories work")
+            
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+def test_absolute_path_reference():
+    """Test that absolute path references still work."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="opera_absolute_test_")
+    
+    try:
+        # Create a file in a known location
+        target_dir = Path(temp_dir) / "target"
+        target_dir.mkdir()
+        target_file = target_dir / "target.sh"
+        
+        script_content = """#!/bin/bash
+echo "Absolute path test"
+"""
+        
+        with open(target_file, 'w') as f:
+            f.write(script_content)
+        target_file.chmod(0o755)
+        
+        service_content = f"""tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_node:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: {target_file}
+
+topology_template:
+  node_templates:
+    test_compute:
+      type: tosca.nodes.Compute
+    
+    test_instance:
+      type: test_node
+      requirements:
+        - host: test_compute
+"""
+        
+        service_file = Path(temp_dir) / "service.yaml"
+        with open(service_file, 'w') as f:
+            f.write(service_content)
+        
+        # Test from the same directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # This should work - absolute paths should be handled correctly
+            ast = tosca.load(Path.cwd(), PurePath("service.yaml"))
+            template = ast.get_template({})
+            assert template is not None
+            print("✓ Absolute path references work")
+            
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    test_main_file_in_current_directory()
+    test_nested_subdirectories()
+    test_absolute_path_reference()
+    print("All edge case tests passed!")

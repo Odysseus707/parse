@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario from the issue report.
+"""
+
+import sys
+import io
+import contextlib
+from unittest import mock
+
+sys.path.insert(0, '/workspace/jaraco__keyring__25.4')
+
+from keyring import cli
+
+
+def simulate_issue_scenario():
+    """
+    Simulate exactly what happens in the issue:
+    1. keyring set aaaa bbbb  # (we'll skip this)
+    2. keyring get aaaa bbbb   # This should work now
+    """
+    
+    print("Simulating: keyring get aaaa bbbb")
+    print("This previously failed with 'Anonymous credential has no username'")
+    
+    # Mock the backend to return a password (simulating that it was set)
+    def mock_get_password(service, username):
+        # Simulate that 'keyring set aaaa bbbb' was done with password "mypassword"
+        if service == 'aaaa' and username == 'bbbb':
+            return 'mypassword'
+        return None
+    
+    # We also need to mock the keyring backend to avoid backend initialization issues
+    from keyring.backends.null import Keyring
+    null_backend = Keyring()
+    
+    with mock.patch('keyring.core.get_keyring', return_value=null_backend):
+        with mock.patch('keyring.core.get_password', side_effect=mock_get_password):
+            # Create CLI as if called with: keyring get aaaa bbbb
+            tool = cli.CommandLineTool()
+            tool.service = 'aaaa'
+            tool.username = 'bbbb' 
+            tool.get_mode = 'password'      # Default for 'get' command
+            tool.output_format = 'plain'    # Default output format
+            
+            print("Calling do_get() which internally:")
+            print("  1. Calls _get_password() -> returns AnonymousCredential")  
+            print("  2. Calls _emit_plain() -> previously crashed here")
+            
+            # Capture the output
+            f = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(f):
+                    tool.do_get()
+                
+                output = f.getvalue()
+                print(f"\n✅ SUCCESS! Output: {repr(output)}")
+                
+                # Should contain just the password
+                if output.strip() == 'mypassword':
+                    print("✅ Correct behavior: Only password printed, no crash!")
+                    return True
+                else:
+                    print(f"❌ Wrong output: {repr(output)}")
+                    return False
+                    
+            except Exception as e:
+                print(f"❌ FAILED: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+
+
+def simulate_with_json_format():
+    """Test the same scenario but with --format json."""
+    
+    print("\n" + "="*50)
+    print("Simulating: keyring get --format json aaaa bbbb")
+    
+    def mock_get_password(service, username):
+        if service == 'aaaa' and username == 'bbbb':
+            return 'mypassword'
+        return None
+    
+    from keyring.backends.null import Keyring
+    null_backend = Keyring()
+    
+    with mock.patch('keyring.core.get_keyring', return_value=null_backend):
+        with mock.patch('keyring.core.get_password', side_effect=mock_get_password):
+            # Create CLI as if called with: keyring get --format json aaaa bbbb
+            tool = cli.CommandLineTool()
+            tool.service = 'aaaa'
+            tool.username = 'bbbb' 
+            tool.get_mode = 'password'
+            tool.output_format = 'json'  # JSON format
+            
+            print("Calling do_get() with JSON format...")
+            
+            f = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(f):
+                    tool.do_get()
+                
+                output = f.getvalue().strip()
+                print(f"✅ SUCCESS! JSON Output: {output}")
+                
+                # Parse JSON to verify correctness
+                import json
+                parsed = json.loads(output)
+                if parsed['password'] == 'mypassword' and parsed['username'] is None:
+                    print("✅ Correct JSON behavior: username=null, password correct!")
+                    return True
+                else:
+                    print(f"❌ Wrong JSON values: {parsed}")
+                    return False
+                    
+            except Exception as e:
+                print(f"❌ FAILED: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+
+
+if __name__ == "__main__":
+    print("🔍 Testing the EXACT issue scenario")
+    print("=" * 50)
+    
+    test1 = simulate_issue_scenario()
+    test2 = simulate_with_json_format()
+    
+    print("\n" + "=" * 50)
+    if test1 and test2:
+        print("🎉 ISSUE COMPLETELY RESOLVED!")
+        print("✅ keyring get now works without crashing")
+        print("✅ keyring get --format json also works")
+        sys.exit(0)
+    else:
+        print("💥 ISSUE NOT FULLY RESOLVED")
+        sys.exit(1)

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where calling terminate with empty name
+terminates ALL instances instead of just one.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import launch, terminate, start, stop, describe
+
+
+def test_empty_name_issue():
+    """Test that demonstrates the issue with empty name parameter"""
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    
+    try:
+        region = "ap-southeast-2"
+        
+        mock_config = {
+            "region": region,
+            "key_name": "test_key",
+            "vpc": {
+                "name": "test vpc",
+                "subnet": next(ec2_backends[region].get_all_subnets()).id,
+                "security_group": "default",
+            },
+            "iam_instance_profile_arn": "test_profile",
+        }
+        
+        ami_id = AMIS[0]["ami_id"]
+        
+        # Launch multiple instances
+        print("Launching instances...")
+        instance1 = launch(mock_config, "alice", ami=ami_id)
+        instance2 = launch(mock_config, "bob", ami=ami_id)
+        instance3 = launch(mock_config, "charlie", ami=ami_id)
+        
+        print(f"Launched instances: alice ({instance1[0]['InstanceId']}), bob ({instance2[0]['InstanceId']}), charlie ({instance3[0]['InstanceId']})")
+        
+        # Check all instances exist
+        all_instances = describe(mock_config)
+        print(f"Total instances before test: {len(all_instances)}")
+        for inst in all_instances:
+            print(f"  - {inst['Name']} ({inst['InstanceId']}): {inst['State']}")
+        
+        # This is the problematic call - empty name should not terminate anything
+        # But currently it terminates ALL instances
+        print("\n--- Testing terminate with empty name ---")
+        try:
+            result = terminate(config=mock_config, name="")
+            print(f"TERMINATE RESULT: {result}")
+            
+            # Check what instances remain
+            remaining_instances = describe(mock_config)
+            print(f"Remaining instances: {len(remaining_instances)}")
+            for inst in remaining_instances:
+                print(f"  - {inst['Name']} ({inst['InstanceId']}): {inst['State']}")
+                
+            if len(remaining_instances) == 0:
+                print("❌ BUG CONFIRMED: Empty name terminated ALL instances!")
+                return True
+            else:
+                print("✅ No bug detected: Some instances still exist")
+                return False
+                
+        except Exception as e:
+            print(f"Exception occurred (this might be expected): {e}")
+            return False
+            
+    finally:
+        mock.stop()
+
+
+def test_empty_name_start_stop():
+    """Test that start and stop also have the same issue"""
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    
+    try:
+        region = "ap-southeast-2"
+        
+        mock_config = {
+            "region": region,
+            "key_name": "test_key",
+            "vpc": {
+                "name": "test vpc",
+                "subnet": next(ec2_backends[region].get_all_subnets()).id,
+                "security_group": "default",
+            },
+            "iam_instance_profile_arn": "test_profile",
+        }
+        
+        ami_id = AMIS[0]["ami_id"]
+        
+        # Launch multiple instances
+        print("\n=== Testing START/STOP with empty name ===")
+        instance1 = launch(mock_config, "alice", ami=ami_id)
+        instance2 = launch(mock_config, "bob", ami=ami_id)
+        
+        # Stop all instances first to test start
+        stop(mock_config, "alice")
+        stop(mock_config, "bob")
+        
+        all_instances = describe(mock_config)
+        stopped_count = sum(1 for inst in all_instances if inst['State'] == 'stopped')
+        print(f"Instances in stopped state: {stopped_count}")
+        
+        # Test start with empty name - should affect all instances
+        print("--- Testing start with empty name ---")
+        try:
+            result = start(mock_config, "")  # This should not start anything
+            print(f"START RESULT: {result}")
+            
+            running_instances = describe(mock_config, show_running_only=True)
+            print(f"Running instances after start(''): {len(running_instances)}")
+            
+            if len(running_instances) > 0:
+                print("❌ BUG CONFIRMED: Empty name started ALL instances!")
+                return True
+            else:
+                print("✅ No bug detected in start")
+                
+        except Exception as e:
+            print(f"Exception in start test: {e}")
+            
+        # Test stop with empty name
+        print("--- Testing stop with empty name ---")
+        try:
+            result = stop(mock_config, "")  # This should not stop anything
+            print(f"STOP RESULT: {result}")
+            
+            all_instances = describe(mock_config)
+            stopped_count = sum(1 for inst in all_instances if inst['State'] == 'stopped')
+            running_count = sum(1 for inst in all_instances if inst['State'] == 'running')
+            print(f"After stop(''): {running_count} running, {stopped_count} stopped")
+            
+            if running_count == 0 and stopped_count > 0:
+                print("❌ BUG CONFIRMED: Empty name stopped ALL instances!")
+                return True
+            else:
+                print("✅ No bug detected in stop")
+                
+        except Exception as e:
+            print(f"Exception in stop test: {e}")
+            
+        return False
+        
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    print("Reproducing the EC2 empty name termination bug...")
+    
+    bug_found_terminate = test_empty_name_issue()
+    bug_found_start_stop = test_empty_name_start_stop()
+    
+    if bug_found_terminate or bug_found_start_stop:
+        print("\n🐛 BUG REPRODUCTION SUCCESSFUL")
+        sys.exit(1)
+    else:
+        print("\n✅ No bugs found")
+        sys.exit(0)

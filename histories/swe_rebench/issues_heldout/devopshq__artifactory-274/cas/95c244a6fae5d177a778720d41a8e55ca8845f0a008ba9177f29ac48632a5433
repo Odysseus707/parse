@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""
+Test for the new functionality: deploy with explode_archive=True and parameters
+"""
+
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+import io
+import unittest.mock
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+
+def test_deploy_with_explode_and_params():
+    """Test that deploy with explode_archive=True sends params as headers"""
+    
+    print("=== Testing New Functionality ===")
+    
+    a = _ArtifactoryAccessor()
+    P = ArtifactoryPath
+
+    p = P("http://b/artifactory/c/d.tar")
+
+    params = {"deb.architecture": "amd64", "deb.component": "main"}
+
+    captured_calls = []
+    def capture_rest_put_stream(url, fobj, headers=None, **kwargs):
+        captured_calls.append({
+            'url': url,
+            'headers': headers or {},
+            'fobj': fobj
+        })
+        return ("OK", 200)
+
+    with unittest.mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream', side_effect=capture_rest_put_stream):
+
+        f = io.StringIO()
+
+        # This is the NEW functionality we're testing
+        a.deploy(p, f, parameters=params, explode_archive=True)
+        
+        success = True
+        if captured_calls:
+            call = captured_calls[0]
+            print(f"URL: {call['url']}")
+            print(f"Headers: {call['headers']}")
+            
+            # Verify the fix
+            if not ';deb.architecture=amd64' in call['url']:
+                print("✅ Clean URL (no matrix parameters)")
+            else:
+                print("❌ URL still contains matrix parameters")
+                success = False
+                
+            expected_headers = {
+                'X-Explode-Archive': 'true',
+                'X-ARTIFACTORY-PROPERTY-deb.architecture': 'amd64',
+                'X-ARTIFACTORY-PROPERTY-deb.component': 'main'
+            }
+            
+            for key, expected_value in expected_headers.items():
+                if call['headers'].get(key) == expected_value:
+                    print(f"✅ Header {key} = {expected_value}")
+                else:
+                    print(f"❌ Header {key} = {call['headers'].get(key)}, expected {expected_value}")
+                    success = False
+                    
+        return success
+
+def test_deploy_file_integration():
+    """Test the higher-level deploy_file method"""
+    
+    print("\n=== Testing deploy_file Integration ===")
+    
+    # Mock both the file opening and the network call
+    original_open = open
+    
+    def mock_open(*args, **kwargs):
+        if 'test.tar' in str(args[0]):
+            # Return a mock file object
+            mock_file = unittest.mock.MagicMock()
+            mock_file.__enter__ = unittest.mock.Mock(return_value=io.StringIO("fake content"))
+            mock_file.__exit__ = unittest.mock.Mock(return_value=None)
+            return mock_file
+        return original_open(*args, **kwargs)
+    
+    captured_calls = []
+    def capture_rest_put_stream(url, fobj, headers=None, **kwargs):
+        captured_calls.append({
+            'url': url,
+            'headers': headers or {}
+        })
+        return ("OK", 200)
+    
+    with unittest.mock.patch('builtins.open', side_effect=mock_open):
+        with unittest.mock.patch.object(_ArtifactoryAccessor, 'rest_put_stream', side_effect=capture_rest_put_stream):
+            
+            # Test deploy_file with explode_archive and parameters
+            p = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+            
+            # This mimics the original failing call
+            p.deploy_file(
+                "test.tar", 
+                explode_archive=True, 
+                parameters={"deb.architecture": "amd64"}
+            )
+            
+            success = True
+            if captured_calls:
+                call = captured_calls[0]
+                print(f"URL: {call['url']}")
+                print(f"Headers: {call['headers']}")
+                
+                # Verify it's fixed
+                if call['url'].endswith('test.tar') and not ';' in call['url']:
+                    print("✅ deploy_file produces clean URL")
+                else:
+                    print("❌ deploy_file URL still has issues")
+                    success = False
+                    
+                if 'X-ARTIFACTORY-PROPERTY-deb.architecture' in call['headers']:
+                    print("✅ deploy_file sends parameters as headers")
+                else:
+                    print("❌ deploy_file not sending parameters correctly")
+                    success = False
+                    
+            return success
+
+if __name__ == "__main__":
+    test1 = test_deploy_with_explode_and_params()
+    test2 = test_deploy_file_integration()
+    
+    print("\n" + "="*50)
+    print("NEW FUNCTIONALITY TESTS:")
+    print(f"Direct deploy method: {'✅ PASS' if test1 else '❌ FAIL'}")
+    print(f"deploy_file integration: {'✅ PASS' if test2 else '❌ FAIL'}")
+    
+    if test1 and test2:
+        print("\n🎉 All new functionality tests passed!")
+        exit(0)
+    else:
+        print("\n💥 Some tests failed!")
+        exit(1)

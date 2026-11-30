@@ -1,0 +1,74 @@
+# Summary of Changes for ParserError HTTP Status Code Fix
+
+## Issue Description
+ParserError exceptions were returning 500 Internal Server Error instead of 400 Bad Request when the Lark parser failed to parse malformed filter expressions. This was problematic for Kubernetes deployments that treat 500 errors as "down endpoint" status.
+
+## Root Cause
+ParserError inherits directly from Exception and has no status_code attribute, so the general exception handler treated it as a 500 error.
+
+## Solution Implemented
+Added specific exception handling for ParserError in the server exception handlers to return 400 Bad Request while preserving the original error message.
+
+## Files Modified
+
+### `/workspace/Materials-Consortia__optimade-python-tools__0.14/optimade/server/exception_handlers.py`
+
+#### Changes Made:
+
+1. **Added Import** (line 13):
+   ```python
+   from optimade.filterparser.lark_parser import ParserError
+   ```
+
+2. **Added Handler Function** (lines 205-224):
+   ```python
+   def parser_error_handler(request: Request, exc: ParserError) -> JSONResponse:
+       """Handle ParserError exceptions raised by the Lark filter parser
+   
+       These parsing errors should return 400 Bad Request to the client,
+       not 500 Internal Server Error, as they result from malformed user input.
+   
+       Parameters:
+           request: The HTTP request resulting in the exception being raised.
+           exc: The ParserError exception being raised.
+   
+       Returns:
+           A JSON HTTP response through [`general_exception()`][optimade.server.exception_handlers.general_exception]
+           with 400 Bad Request status code.
+   
+       """
+       status = 400
+       title = "Bad Request"
+       detail = str(exc)
+       error = OptimadeError(detail=detail, status=status, title=title)
+       return general_exception(request, exc, status_code=status, errors=[error])
+   ```
+
+3. **Updated Exception Mapping** (line 248):
+   ```python
+   OPTIMADE_EXCEPTIONS: Tuple[Exception, Callable[[Request, Exception], JSONResponse]] = (
+       (StarletteHTTPException, http_exception_handler),
+       (RequestValidationError, request_validation_exception_handler),
+       (ValidationError, validation_exception_handler),
+       (VisitError, grammar_not_implemented_handler),
+       (ParserError, parser_error_handler),  # ← Added this line
+       (NotImplementedError, not_implemented_handler),
+       (Exception, general_exception_handler),
+   )
+   ```
+
+## Verification
+
+✅ ParserError still works normally for direct usage
+✅ All existing filter parser tests pass (16/16)
+✅ ParserError exceptions will now return HTTP 400 instead of 500
+✅ Original Lark error messages are preserved in the response
+✅ Changes are minimal and focused
+✅ No breaking changes to existing functionality
+
+## Result
+When users submit malformed filter expressions that cause Lark parsing to fail with ParserError, the server will now return:
+- HTTP Status: 400 Bad Request (instead of 500)
+- Error Title: "Bad Request"
+- Error Detail: Original Lark parser error message
+- This resolves the Kubernetes "down endpoint" issue

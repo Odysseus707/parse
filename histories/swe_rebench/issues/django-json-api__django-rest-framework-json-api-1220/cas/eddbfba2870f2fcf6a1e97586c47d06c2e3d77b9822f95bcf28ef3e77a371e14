@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""
+Test case to reproduce the include validation issue.
+This should be run with pytest to leverage the existing test DB setup.
+"""
+
+import pytest
+from django.urls import path, reverse
+from rest_framework.test import APIClient
+from rest_framework import status
+from rest_framework_json_api import serializers
+from rest_framework_json_api.views import ModelViewSet
+from tests.models import BasicModel
+from tests.serializers import BasicModelSerializer
+
+
+# Create a serializer WITHOUT included_serializers to trigger the validation error
+class BasicModelSerializerWithoutIncludes(serializers.ModelSerializer):
+    class Meta:
+        fields = ("text",)
+        model = BasicModel
+
+
+# Create a viewset using this serializer
+class BasicModelViewSetWithoutIncludes(ModelViewSet):
+    serializer_class = BasicModelSerializerWithoutIncludes
+    queryset = BasicModel.objects.all()
+
+
+@pytest.mark.urls('test_include_validation')
+def test_include_validation_direct_api(settings):
+    """Test that direct API calls handle invalid include parameters properly"""
+    
+    # Override URL conf for this test
+    settings.ROOT_URLCONF = 'test_include_validation'
+    
+    client = APIClient()
+    
+    # Test direct API call with invalid include
+    response = client.get('/test-no-includes/', {'include': 'foo'})
+    
+    # Should return 400 Bad Request
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    
+    # Should contain error details
+    data = response.json()
+    assert 'errors' in data
+    assert len(data['errors']) > 0
+    error = data['errors'][0]
+    assert 'detail' in error
+    assert 'include parameter' in error['detail']
+
+
+@pytest.mark.urls('test_include_validation') 
+def test_include_validation_browsable_api(settings):
+    """Test that browsable API handles invalid include parameters properly"""
+    
+    # Override URL conf for this test
+    settings.ROOT_URLCONF = 'test_include_validation'
+    
+    client = APIClient()
+    
+    # Test browsable API call with invalid include (simulated by Accept header)
+    response = client.get('/test-no-includes/', {'include': 'foo'}, HTTP_ACCEPT='text/html')
+    
+    # This is where the bug manifests - it should return 400 but might return 500
+    print(f"Response status: {response.status_code}")
+    if response.status_code >= 500:
+        print("BUG REPRODUCED: Browsable API returns server error instead of 400")
+        print("Response content:", response.content.decode()[:500])
+    elif response.status_code == 400:
+        print("GOOD: Browsable API correctly returns 400")
+    else:
+        print(f"Unexpected status code: {response.status_code}")
+
+
+# URL patterns for the test
+urlpatterns = [
+    path('test-no-includes/', BasicModelViewSetWithoutIncludes.as_view({'get': 'list'}), name='test-no-includes-list'),
+]
+
+
+if __name__ == '__main__':
+    # This allows running the test directly
+    import os
+    import sys
+    import django
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+    sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+    django.setup()
+    
+    # Create test instance
+    instance = BasicModel.objects.create(text="Test")
+    print(f"Created test instance: {instance.text}")
+    
+    # Run the test manually
+    from django.test import override_settings
+    
+    with override_settings(ROOT_URLCONF='test_include_validation'):
+        test_include_validation_browsable_api(type('Settings', (), {'ROOT_URLCONF': 'test_include_validation'}))

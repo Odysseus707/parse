@@ -1,0 +1,207 @@
+#!/usr/bin/env python
+"""
+Comprehensive test to ensure the fix works correctly in all scenarios.
+"""
+
+import os
+import sys
+import django
+from django.conf import settings
+from django.test import RequestFactory
+from django.http import QueryDict
+
+# Setup Django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+django.setup()
+
+# Import required modules
+from rest_framework.exceptions import ParseError
+from rest_framework_json_api import serializers
+from rest_framework_json_api.views import ModelViewSet
+from tests.models import BasicModel
+
+
+class TestSerializer(serializers.ModelSerializer):
+    """A test serializer without included_serializers to trigger the error"""
+    
+    class Meta:
+        model = BasicModel
+        fields = ('text',)
+
+
+class TestViewSet(ModelViewSet):
+    serializer_class = TestSerializer
+    queryset = BasicModel.objects.all()
+
+
+def test_programmatic_api_request():
+    """Test that programmatic API requests still get proper validation"""
+    print("=== Test 1: Programmatic API Request (should raise ParseError) ===")
+    
+    factory = RequestFactory()
+    request = factory.get('/test/')
+    request.query_params = QueryDict('include=foo')  # Invalid include
+    
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    view.format_kwarg = None
+    
+    try:
+        serializer = TestSerializer(context={'request': request, 'view': view})
+        print("FAIL: ParseError should have been raised")
+        return False
+    except ParseError as e:
+        print(f"PASS: Correctly raised ParseError: {e}")
+        return True
+    except Exception as e:
+        print(f"FAIL: Unexpected exception: {e}")
+        return False
+
+
+def test_browseable_api_form_rendering():
+    """Test that browseable API form rendering works without errors"""
+    print("\n=== Test 2: Browseable API Form Rendering (should succeed) ===")
+    
+    factory = RequestFactory()
+    request = factory.get('/test/', HTTP_ACCEPT='text/html')
+    request.query_params = QueryDict('include=foo')  # Invalid include
+    
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    view.format_kwarg = None
+    
+    try:
+        serializer = view.get_serializer()
+        print("PASS: Serializer initialized successfully for browseable API")
+        return True
+    except Exception as e:
+        print(f"FAIL: Exception during form rendering: {e}")
+        return False
+
+
+def test_valid_include_parameter():
+    """Test that valid include parameters still work"""
+    print("\n=== Test 3: Valid Include Parameter (should succeed) ===")
+    
+    # Test with no include parameter
+    factory = RequestFactory()
+    request = factory.get('/test/')
+    request.query_params = QueryDict('')  # No include parameter
+    
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    view.format_kwarg = None
+    
+    try:
+        serializer = TestSerializer(context={'request': request, 'view': view})
+        print("PASS: Serializer works with no include parameter")
+        return True
+    except Exception as e:
+        print(f"FAIL: Exception with valid scenario: {e}")
+        return False
+
+
+def test_json_api_request_no_accept_header():
+    """Test JSON API requests with no accept header"""
+    print("\n=== Test 4: JSON API Request (no Accept header) ===")
+    
+    factory = RequestFactory()
+    request = factory.get('/test/')
+    request.query_params = QueryDict('include=foo')  # Invalid include
+    
+    view = TestViewSet()
+    view.request = request
+    view.kwargs = {}
+    view.format_kwarg = None
+    
+    try:
+        serializer = TestSerializer(context={'request': request, 'view': view})
+        print("FAIL: ParseError should have been raised for JSON API request")
+        return False
+    except ParseError as e:
+        print(f"PASS: Correctly raised ParseError for JSON API request: {e}")
+        return True
+    except Exception as e:
+        print(f"FAIL: Unexpected exception: {e}")
+        return False
+
+
+def test_malformed_accept_header():
+    """Test with malformed or different Accept headers"""
+    print("\n=== Test 5: Different Accept Headers ===")
+    
+    test_cases = [
+        ('application/json', 'Should behave like API request'),
+        ('*/*', 'Should behave like API request'),
+        ('application/vnd.api+json', 'Should behave like API request'),
+        ('text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Complex header'),
+    ]
+    
+    results = []
+    for accept_header, description in test_cases:
+        factory = RequestFactory()
+        request = factory.get('/test/', HTTP_ACCEPT=accept_header)
+        request.query_params = QueryDict('include=foo')  # Invalid include
+        
+        view = TestViewSet()
+        view.request = request
+        view.kwargs = {}
+        view.format_kwarg = None
+        
+        try:
+            serializer = TestSerializer(context={'request': request, 'view': view})
+            # For non-text/html requests, this should raise ParseError
+            if 'text/html' in accept_header:
+                print(f"  PASS: {description} - No exception for HTML-like request")
+                results.append(True)
+            else:
+                print(f"  FAIL: {description} - Should have raised ParseError")
+                results.append(False)
+        except ParseError as e:
+            # For non-text/html requests, this is expected
+            if 'text/html' in accept_header:
+                print(f"  FAIL: {description} - Should not raise ParseError for HTML requests")
+                results.append(False)
+            else:
+                print(f"  PASS: {description} - Correctly raised ParseError: {e}")
+                results.append(True)
+        except Exception as e:
+            print(f"  FAIL: {description} - Unexpected exception: {e}")
+            results.append(False)
+    
+    return all(results)
+
+
+def main():
+    print("Running comprehensive tests for the include parameter fix...\n")
+    
+    tests = [
+        test_programmatic_api_request,
+        test_browseable_api_form_rendering,
+        test_valid_include_parameter,
+        test_json_api_request_no_accept_header,
+        test_malformed_accept_header,
+    ]
+    
+    results = []
+    for test in tests:
+        results.append(test())
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Tests passed: {sum(results)}/{len(results)}")
+    
+    if all(results):
+        print("✓ All tests passed! The fix is working correctly.")
+        return 0
+    else:
+        print("✗ Some tests failed. The fix needs adjustment.")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

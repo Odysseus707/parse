@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Debug script to understand lazy loading of responses"""
+
+from flask import Flask
+from flask.views import MethodView
+import marshmallow as ma
+from flask_smorest import Api, Blueprint
+import json
+import http
+
+
+def main():
+    """Main function to debug lazy responses"""
+    print("=== Debugging Lazy Response Loading ===")
+    
+    app = Flask(__name__)
+    
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Force registration of responses by accessing them
+    with app.app_context():
+        print("\n1. Available lazy responses in spec:")
+        # Check what's available in the lazy registry
+        try:
+            # Try to access the internal structure
+            print(f"  Lazy responses keys: {list(api.spec._components._responses.keys())[:10]}")
+        except AttributeError:
+            print("  Could not access lazy responses directly")
+        
+        # Try to manually resolve some responses
+        print("\n2. Trying to resolve specific responses...")
+        
+        # Let's check what happens when we force resolution
+        problematic_codes = [204, 304]
+        
+        for status in http.HTTPStatus:
+            if status.value in problematic_codes:
+                print(f"\n  Checking {status.value} {status.name}:")
+                try:
+                    # Try to get the lazy response
+                    response_ref = api.spec.components.response(
+                        status.name, 
+                        # This should trigger lazy loading
+                        {"description": status.phrase},
+                        lazy=False  # Force immediate resolution
+                    )
+                    print(f"    Response registered: {response_ref}")
+                except Exception as e:
+                    print(f"    Error: {e}")
+        
+        # Now check what's actually in the spec
+        spec_dict = api.spec.to_dict()
+        responses = spec_dict.get('components', {}).get('responses', {})
+        print(f"\n3. Actual responses in final spec: {len(responses)}")
+        
+        # Check for our problematic codes
+        for code in problematic_codes:
+            for status in http.HTTPStatus:
+                if status.value == code:
+                    if status.name in responses:
+                        response_def = responses[status.name]
+                        print(f"\n  {code} {status.name}:")
+                        print(json.dumps(response_def, indent=2))
+                        
+                        # Check if it has content (which is wrong for 204/304)
+                        if 'content' in response_def:
+                            print(f"    -> INCORRECTLY HAS CONTENT!")
+                        elif 'schema' in response_def:
+                            print(f"    -> INCORRECTLY HAS SCHEMA!")
+                        else:
+                            print(f"    -> Correctly has no content/schema")
+
+
+if __name__ == '__main__':
+    main()

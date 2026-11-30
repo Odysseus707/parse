@@ -1,0 +1,140 @@
+edit r4/reproduce_issue.py
+- def test_deploy_file_with_explode_and_parameters():
+    """Reproduce the issue with deploy_file when using both explode_archive and parameters"""
+    
+    # Create a temporary tar file for testing
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        # Create a test file and tarball
+        with open(test_file, 'w') as f:
+            f.write("test content")
+        
+        # Create tarball
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+        
+        # Mock the ArtifactoryPath and its accessor to simulate server error
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put, \
+             patch('artifactory._ArtifactoryAccessor.is_dir') as mock_is_dir:
+            # Simulate the server error response mentioned in the issue
+            error_response = '''{
+  "errors" : [ {
+    "status" : 500,
+    "message" : "Unsupported archive extension: 'tar.architecture=amd64'; nested exception is java.lang.IllegalArgumentException: Unsupported archive extension: 'tar.architecture=amd64'"
+  } ]
+}'''
+            mock_put.return_value = (error_response, 500)
+            mock_is_dir.return_value = False  # Make it not a directory
+            
+            # Create ArtifactoryPath (using dummy URL since we're mocking the HTTP calls)
+            artifactory_path = ArtifactoryPath(
+                "http://dummy-artifactory/artifactory/test-repo/test.tar"
+            )
+            
+            # This should trigger the issue
+            try:
+                artifactory_path.deploy_file(
+                    tar_file, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                print("UNEXPECTED: deploy_file worked without error")
+                # Check what URL was called
+                called_url = mock_put.call_args[0][0] if mock_put.called else "Not called"
+                print(f"Called URL: {called_url}")
+                
+                # Check headers
+                called_headers = mock_put.call_args[1].get('headers', {}) if mock_put.called else {}
+                print(f"Called headers: {called_headers}")
+                
+                return False
+            except RuntimeError as e:
+                print(f"EXPECTED ERROR: {type(e).__name__}: {e}")
+                # Check what URL was attempted
+                if mock_put.called:
+                    called_url = mock_put.call_args[0][0]
+                    print(f"Attempted URL: {called_url}")
+                # This is the error we expect to reproduce
+                if "Unsupported archive extension: 'tar.architecture=amd64'" in str(e):
+                    print("SUCCESS: Reproduced the exact issue!")
+                    return True
+                return False
+            except Exception as e:
+                print(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
+                # Check what URL was attempted
+                if mock_put.called:
+                    called_url = mock_put.call_args[0][0]
+                    print(f"Attempted URL: {called_url}")
+                return False
++ def test_deploy_file_with_explode_and_parameters():
+    """Reproduce the issue with deploy_file when using both explode_archive and parameters"""
+    
+    # Create a temporary tar file for testing
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        # Create a test file and tarball
+        with open(test_file, 'w') as f:
+            f.write("test content")
+        
+        # Create tarball
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+        
+        # Mock the ArtifactoryPath and its accessor to simulate FIXED behavior
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put, \
+             patch('artifactory._ArtifactoryAccessor.is_dir') as mock_is_dir, \
+             patch('artifactory._ArtifactoryAccessor.get_properties') as mock_get_props, \
+             patch('artifactory._ArtifactoryAccessor.set_properties') as mock_set_props:
+            
+            # Setup mocks for successful deployment
+            mock_put.return_value = ('{"created":"2023-01-01"}', 201)
+            mock_is_dir.return_value = False  # Make it not a directory
+            mock_get_props.return_value = {}  # Return empty properties initially
+            mock_set_props.return_value = None  # set_properties doesn't return anything
+            
+            # Create ArtifactoryPath (using dummy URL since we're mocking the HTTP calls)
+            artifactory_path = ArtifactoryPath(
+                "http://dummy-artifactory/artifactory/test-repo/test.tar"
+            )
+            
+            # This should now work with our fix
+            try:
+                artifactory_path.deploy_file(
+                    tar_file, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                print("SUCCESS: deploy_file worked without error!")
+                print("The issue has been FIXED!")
+                
+                # Check deployment calls
+                if mock_put.call_count >= 1:
+                    first_call_url = mock_put.call_args_list[0][0][0]
+                    first_call_headers = mock_put.call_args_list[0][1].get('headers', {})
+                    print(f"Deployment URL: {first_call_url}")
+                    print(f"Headers: {first_call_headers}")
+                    
+                    # Verify no matrix parameters in deployment URL
+                    if ';' not in first_call_url and 'X-Explode-Archive' in first_call_headers:
+                        print("✓ Fix correctly implemented: Clean deployment URL with explode header")
+                    else:
+                        print("✗ Issue not properly fixed")
+                        return False
+                        
+                # Verify properties were set
+                if mock_set_props.called:
+                    print("✓ Properties correctly set in separate call")
+                else:
+                    print("✗ Properties not set")
+                    return False
+                
+                return True
+                
+            except RuntimeError as e:
+                print(f"STILL BROKEN: {type(e).__name__}: {e}")
+                return False
+            except Exception as e:
+                print(f"UNEXPECTED ERROR: {type(e).__name__}: {e}")
+                return False

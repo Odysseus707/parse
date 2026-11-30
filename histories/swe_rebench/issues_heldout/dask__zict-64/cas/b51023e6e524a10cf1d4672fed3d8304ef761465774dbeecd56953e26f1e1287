@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the memory flare issue with Func.update() and File backend.
+"""
+
+import pickle
+import tempfile
+import os
+from zict import Func, File
+
+
+def test_memory_flare():
+    """Test that demonstrates the memory flare issue."""
+    
+    # Create a large dataset to make the memory issue obvious
+    print("Creating large dataset...")
+    large_data = {f"key_{i}": f"value_{i}" * 1000 for i in range(1000)}
+    print(f"Created {len(large_data)} items")
+    
+    # Create temporary directory for File backend
+    with tempfile.TemporaryDirectory() as tmpdir:
+        print(f"Using temporary directory: {tmpdir}")
+        
+        # Create Func with pickle and File backend
+        d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+        
+        # Monitor memory usage before and after update
+        import psutil
+        import gc
+        
+        # Force garbage collection to get clean baseline
+        gc.collect()
+        process = psutil.Process(os.getpid())
+        initial_memory = process.memory_info().rss / 1024 / 1024  # MB
+        print(f"Initial memory usage: {initial_memory:.2f} MB")
+        
+        # This should cause memory flare - all items get pickled first
+        print("Calling d.update() - this should cause memory flare...")
+        d.update(large_data)
+        print("Update completed")
+        
+        # Check memory usage after update
+        gc.collect()
+        final_memory = process.memory_info().rss / 1024 / 1024  # MB
+        print(f"Final memory usage: {final_memory:.2f} MB")
+        print(f"Memory increase: {final_memory - initial_memory:.2f} MB")
+        
+        # Verify data was written correctly
+        print("Verifying data...")
+        assert len(d) == len(large_data)
+        assert d["key_0"] == large_data["key_0"]
+        print("Data verification successful")
+
+
+def demonstrate_generator_approach():
+    """Demonstrate what the memory-efficient approach should look like."""
+    
+    print("\n=== Demonstrating generator approach ===")
+    
+    # Create a large dataset
+    large_data = {f"key_{i}": f"value_{i}" * 1000 for i in range(100)}
+    
+    # Create temporary directory
+    with tempfile.TemporaryDirectory() as tmpdir:
+        print(f"Using temporary directory: {tmpdir}")
+        
+        # Create File backend directly
+        file_backend = File(tmpdir)
+        
+        # Manual approach: process items one by one to avoid memory buildup
+        import psutil
+        import gc
+        
+        gc.collect()
+        process = psutil.Process(os.getpid())
+        initial_memory = process.memory_info().rss / 1024 / 1024  # MB
+        print(f"Initial memory usage: {initial_memory:.2f} MB")
+        
+        print("Processing items one by one...")
+        for key, value in large_data.items():
+            pickled_value = pickle.dumps(value)
+            file_backend[key] = pickled_value
+            # In a real fix, we'd want the memory from pickled_value to be freed immediately
+            
+        gc.collect()
+        final_memory = process.memory_info().rss / 1024 / 1024  # MB
+        print(f"Final memory usage: {final_memory:.2f} MB")
+        print(f"Memory increase: {final_memory - initial_memory:.2f} MB")
+        
+        print("Manual approach completed")
+
+
+if __name__ == "__main__":
+    try:
+        test_memory_flare()
+        demonstrate_generator_approach()
+    except ImportError:
+        print("psutil not available, running simplified test...")
+        # Simplified test without memory monitoring
+        large_data = {f"key_{i}": f"value_{i}" * 100 for i in range(100)}
+        
+        with tempfile.TemporaryDirectory() as tmpdir:
+            d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+            
+            print("Testing update with small dataset...")
+            d.update(large_data)
+            
+            print("Verifying data...")
+            assert len(d) == len(large_data)
+            assert d["key_0"] == large_data["key_0"]
+            print("Test successful!")

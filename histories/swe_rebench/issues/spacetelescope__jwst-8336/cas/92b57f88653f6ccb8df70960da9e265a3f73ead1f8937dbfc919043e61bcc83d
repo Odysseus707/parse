@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the CHARGELOSS propagation issue.
+
+Issue: When the CHARGELOSS flag is set in an integration ramp, all subsequent 
+groups in the ramp should be flagged as CHARGELOSS as well.
+"""
+
+import os
+import sys
+import numpy as np
+
+# Set up CRDS environment
+os.environ['CRDS_PATH'] = '/tmp/crds_cache'
+os.environ['CRDS_SERVER_URL'] = 'https://jwst-crds.stsci.edu'
+
+# Add current directory to path
+sys.path.insert(0, '.')
+
+from jwst.charge_migration.tests.test_charge_migration import create_mod_arrays
+from jwst.charge_migration.charge_migration import charge_migration
+
+
+def test_charge_loss_propagation():
+    """Test that CHARGELOSS flags propagate to subsequent groups in a ramp."""
+    print("=" * 60)
+    print("Testing CHARGELOSS temporal propagation")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 10, 1, 1, 1
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    signal_threshold = 20000.
+    
+    # Set up test data where:
+    # - Groups 0-2: below threshold
+    # - Group 3: exceeds threshold (should be flagged)
+    # - Groups 4-6: below threshold but should be flagged due to propagation
+    # - Groups 7-9: below threshold (control group)
+    
+    ramp_model.data[0, 0, 0, 0] = 5000.   # Below threshold
+    ramp_model.data[0, 1, 0, 0] = 10000.  # Below threshold
+    ramp_model.data[0, 2, 0, 0] = 15000.  # Below threshold
+    ramp_model.data[0, 3, 0, 0] = 25000.  # Exceeds threshold - should be flagged
+    ramp_model.data[0, 4, 0, 0] = 18000.  # Below threshold - should be flagged due to propagation
+    ramp_model.data[0, 5, 0, 0] = 16000.  # Below threshold - should be flagged due to propagation
+    ramp_model.data[0, 6, 0, 0] = 14000.  # Below threshold - should be flagged due to propagation
+    ramp_model.data[0, 7, 0, 0] = 5000.   # Below threshold - control group
+    ramp_model.data[0, 8, 0, 0] = 8000.   # Below threshold - control group
+    ramp_model.data[0, 9, 0, 0] = 12000.  # Below threshold - control group
+    ramp_model.groupdq[0, :, 0, 0] = 0    # All groups start as GOOD
+
+    print('Input data:')
+    for i in range(ngroups):
+        exceeds = " *" if ramp_model.data[0, i, 0, 0] > signal_threshold else ""
+        print(f'  Group {i}: {ramp_model.data[0, i, 0, 0]:.0f}{exceeds}')
+    
+    print('\nInput GDQ flags:')
+    for i in range(ngroups):
+        print(f'  Group {i}: {ramp_model.groupdq[0, i, 0, 0]}')
+
+    # Apply charge migration correction
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    print('\nOutput GDQ flags:')
+    for i in range(ngroups):
+        flag = out_model.groupdq[0, i, 0, 0]
+        chg_loss = "CHARGELOSS" if flag & 128 else ""
+        dnu = "DNU" if flag & 1 else ""
+        flags = []
+        if chg_loss: flags.append(chg_loss)
+        if dnu: flags.append(dnu)
+        flag_str = "+".join(flags) if flags else "GOOD"
+        print(f'  Group {i}: {flag} ({flag_str})')
+
+    # Check results
+    expected_flags = np.array([0, 0, 0, 129, 129, 129, 129, 0, 0, 0])  # 129 = CHARGELOSS + DO_NOT_USE
+    actual_flags = out_model.groupdq[0, :, 0, 0]
+    
+    print(f'\nExpected flags: {expected_flags}')
+    print(f'Actual flags  : {actual_flags}')
+    print(f'Match         : {np.array_equal(expected_flags, actual_flags)}')
+    
+    # Test the specific requirement from the issue
+    first_chg_loss_group = 3
+    subsequent_groups_should_be_flagged = actual_flags[first_chg_loss_group+1:] & 128
+    all_subsequent_flagged = np.all(subsequent_groups_should_be_flagged != 0)
+    
+    print(f'\nTemporal propagation check:')
+    print(f'  First CHARGELOSS group: {first_chg_loss_group}')
+    print(f'  All subsequent groups flagged: {all_subsequent_flagged}')
+    
+    if not all_subsequent_flagged:
+        print(f'  ISSUE CONFIRMED: Groups {list(range(first_chg_loss_group+1, ngroups))} should be flagged as CHARGELOSS')
+        return False
+    else:
+        print(f'  PASS: Temporal propagation working correctly')
+        return True
+
+
+def test_edge_cases():
+    """Test edge cases for CHARGELOSS propagation."""
+    print("\n" + "=" * 60)
+    print("Testing edge cases")
+    print("=" * 60)
+    
+    # Test case 1: First group exceeds threshold
+    print("\nTest 1: First group exceeds threshold")
+    ngroups, nints, nrows, ncols = 5, 1, 1, 1
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    signal_threshold = 10000.
+    
+    ramp_model.data[0, 0, 0, 0] = 15000.  # Exceeds threshold
+    ramp_model.data[0, 1, 0, 0] = 8000.   # Below threshold
+    ramp_model.data[0, 2, 0, 0] = 6000.   # Below threshold
+    ramp_model.data[0, 3, 0, 0] = 4000.   # Below threshold
+    ramp_model.data[0, 4, 0, 0] = 2000.   # Below threshold
+    ramp_model.groupdq[0, :, 0, 0] = 0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    print('Results:')
+    for i in range(ngroups):
+        flag = out_model.groupdq[0, i, 0, 0]
+        flagged = "FLAGGED" if flag & 128 else "NOT FLAGGED"
+        print(f'  Group {i}: {flagged}')
+    
+    # All should be flagged
+    all_flagged = np.all(out_model.groupdq[0, :, 0, 0] & 128)
+    print(f'  All groups flagged: {all_flagged}')
+
+
+if __name__ == "__main__":
+    success = test_charge_loss_propagation()
+    test_edge_cases()
+    
+    if not success:
+        print("\n" + "=" * 60)
+        print("REPRODUCTION SUCCESSFUL: Issue confirmed!")
+        print("CHARGELOSS flags are NOT propagating to subsequent groups.")
+        print("=" * 60)
+        sys.exit(1)
+    else:
+        print("\n" + "=" * 60)
+        print("NO ISSUE FOUND: CHARGELOSS propagation working correctly.")
+        print("=" * 60)
+        sys.exit(0)

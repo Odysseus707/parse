@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+
+"""
+Script to verify that the fix works correctly.
+"""
+
+import os
+import tempfile
+import shutil
+from rebench.configurator import Configurator, load_config
+from rebench.persistence import DataStore
+from rebench.ui import TestDummyUI
+from rebench.environment import determine_source_details, set_source_location
+
+
+def test_source_location_override():
+    """Test that source location override works."""
+    print("=== Testing source location override ===")
+    
+    # Test in a non-git directory
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Initially, source details should be None
+            source_details = determine_source_details()
+            print(f"Initial source details: {source_details}")
+            
+            # Now set source location to the actual ReBench repo
+            rebench_repo_path = original_cwd
+            set_source_location(rebench_repo_path)
+            
+            # Source details should now be populated
+            source_details_updated = determine_source_details()
+            print(f"Updated source details: {source_details_updated}")
+            
+            has_valid_commit = (source_details_updated['commitId'] is not None and 
+                              len(source_details_updated['commitId']) == 40)
+            print(f"Has valid commit ID: {has_valid_commit}")
+            
+            return has_valid_commit
+            
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_rebench_fails_without_source_info():
+    """Test that ReBench fails when ReBenchDB reporting is enabled but source info is missing."""
+    print("\n=== Testing ReBench fails without source info ===")
+    
+    # Create a temporary directory that's not a git repo
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Create a minimal config file with only ReBenchDB reporting
+            config_content = """# Minimal config for testing
+default_experiment: Test
+default_data_file:  'test.data'
+
+reporting:
+  rebenchdb:
+    db_url: http://localhost:12345/test
+    project_name: TestProject
+    record_all: true
+
+benchmark_suites:
+    TestSuite:
+        invocations:  1
+        min_iteration_time: 1
+        gauge_adapter: Time
+        command: echo "test"
+        benchmarks:
+            - TestBench
+
+executors:
+    TestExecutor:
+        path: .
+        executable: echo
+        cores: [1]
+
+experiments:
+    Test:
+        suites:
+          - TestSuite
+        executions:
+            - TestExecutor
+"""
+            
+            config_dest = os.path.join(temp_dir, 'test.conf')
+            with open(config_dest, 'w') as f:
+                f.write(config_content)
+            
+            print("Created config for ReBenchDB testing")
+            
+            # Try to load and configure - this should fail due to missing source info
+            try:
+                data_store = DataStore(TestDummyUI())
+                raw_config = load_config(config_dest)
+                
+                # Simulate command line options that would enable ReBenchDB
+                from argparse import Namespace
+                cli_options = Namespace(
+                    use_data_reporting=True,
+                    experiment_name="TestExperiment",
+                    db_server=None,
+                    send_to_rebench_db=False,  # Not using --send, using record_all instead
+                    verbose=False,
+                    debug=False,
+                    clean=False,
+                    do_rerun=False,
+                    include_faulty=False,
+                    do_builds=True,
+                    scheduler='batch',
+                    no_execution=True,
+                    build_log=None,
+                    branch=None,
+                    commit_id=None,
+                    environment=None,
+                    executable=None,
+                    project=None,
+                    report_incrementally=True,
+                    report_completion=None,
+                    data_file=None,
+                    setup_only=False,
+                    quick=False,
+                    invocations=None,
+                    iterations=None,
+                    source_location=None  # No source location specified
+                )
+                
+                configurator = Configurator(
+                    raw_config, data_store, TestDummyUI(), cli_options,
+                    exp_name="Test", data_file=os.path.join(temp_dir, "test.data")
+                )
+                
+                print("✓ Configurator created successfully")
+                print(f"Use ReBenchDB: {configurator.use_rebench_db}")
+                
+                # Try to get the ReBenchDB connector - this should fail
+                if configurator.use_rebench_db:
+                    connector = configurator.get_rebench_db_connector()
+                    print("✗ ERROR: ReBenchDB connector created - this should have failed!")
+                    return False  # Bug still exists
+                else:
+                    print("? ReBenchDB not enabled")
+                    return False
+                    
+            except Exception as e:
+                if "source information" in str(e):
+                    print(f"✓ Expected failure occurred: {type(e).__name__}: {e}")
+                    return True  # Fix is working
+                else:
+                    print(f"? Unexpected failure: {type(e).__name__}: {e}")
+                    return False  # Different error
+                    
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_rebench_works_with_source_location():
+    """Test that ReBench works when source location is provided."""
+    print("\n=== Testing ReBench works with source location ===")
+    
+    # Create a temporary directory that's not a git repo
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Create a minimal config file with only ReBenchDB reporting
+            config_content = """# Minimal config for testing
+default_experiment: Test
+default_data_file:  'test.data'
+
+reporting:
+  rebenchdb:
+    db_url: http://localhost:12345/test
+    project_name: TestProject
+    record_all: true
+
+benchmark_suites:
+    TestSuite:
+        invocations:  1
+        min_iteration_time: 1
+        gauge_adapter: Time
+        command: echo "test"
+        benchmarks:
+            - TestBench
+
+executors:
+    TestExecutor:
+        path: .
+        executable: echo
+        cores: [1]
+
+experiments:
+    Test:
+        suites:
+          - TestSuite
+        executions:
+            - TestExecutor
+"""
+            
+            config_dest = os.path.join(temp_dir, 'test.conf')
+            with open(config_dest, 'w') as f:
+                f.write(config_content)
+            
+            print("Created config for ReBenchDB testing")
+            
+            # Try to load and configure with source location
+            try:
+                data_store = DataStore(TestDummyUI())
+                raw_config = load_config(config_dest)
+                
+                # Simulate command line options with source location
+                from argparse import Namespace
+                cli_options = Namespace(
+                    use_data_reporting=True,
+                    experiment_name="TestExperiment",
+                    db_server=None,
+                    send_to_rebench_db=False,
+                    verbose=False,
+                    debug=False,
+                    clean=False,
+                    do_rerun=False,
+                    include_faulty=False,
+                    do_builds=True,
+                    scheduler='batch',
+                    no_execution=True,
+                    build_log=None,
+                    branch=None,
+                    commit_id=None,
+                    environment=None,
+                    executable=None,
+                    project=None,
+                    report_incrementally=True,
+                    report_completion=None,
+                    data_file=None,
+                    setup_only=False,
+                    quick=False,
+                    invocations=None,
+                    iterations=None,
+                    source_location=original_cwd  # Point to actual repo
+                )
+                
+                configurator = Configurator(
+                    raw_config, data_store, TestDummyUI(), cli_options,
+                    exp_name="Test", data_file=os.path.join(temp_dir, "test.data")
+                )
+                
+                print("✓ Configurator created successfully")
+                print(f"Use ReBenchDB: {configurator.use_rebench_db}")
+                
+                # Try to get the ReBenchDB connector - this should work now
+                if configurator.use_rebench_db:
+                    connector = configurator.get_rebench_db_connector()
+                    print("✓ ReBenchDB connector created successfully with source location!")
+                    return True  # Fix is working
+                else:
+                    print("? ReBenchDB not enabled")
+                    return False
+                    
+            except Exception as e:
+                print(f"✗ Unexpected failure: {type(e).__name__}: {e}")
+                import traceback
+                traceback.print_exc()
+                return False  # Fix not working
+                    
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_rebench_works_with_repo_url_override():
+    """Test that ReBench works when repo_url is configured."""
+    print("\n=== Testing ReBench works with repo_url override ===")
+    
+    # Create a temporary directory that's not a git repo
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Create config with repo_url override
+            config_content = """# Minimal config for testing
+default_experiment: Test
+default_data_file:  'test.data'
+
+reporting:
+  rebenchdb:
+    db_url: http://localhost:12345/test
+    project_name: TestProject
+    record_all: true
+    repo_url: https://github.com/example/repo.git
+
+benchmark_suites:
+    TestSuite:
+        invocations:  1
+        min_iteration_time: 1
+        gauge_adapter: Time
+        command: echo "test"
+        benchmarks:
+            - TestBench
+
+executors:
+    TestExecutor:
+        path: .
+        executable: echo
+        cores: [1]
+
+experiments:
+    Test:
+        suites:
+          - TestSuite
+        executions:
+            - TestExecutor
+"""
+            
+            config_dest = os.path.join(temp_dir, 'test.conf')
+            with open(config_dest, 'w') as f:
+                f.write(config_content)
+            
+            print("Created config with repo_url override")
+            
+            # Try to load and configure - this should work due to repo_url override
+            try:
+                data_store = DataStore(TestDummyUI())
+                raw_config = load_config(config_dest)
+                
+                # Simulate command line options
+                from argparse import Namespace
+                cli_options = Namespace(
+                    use_data_reporting=True,
+                    experiment_name="TestExperiment",
+                    db_server=None,
+                    send_to_rebench_db=False,
+                    verbose=False,
+                    debug=False,
+                    clean=False,
+                    do_rerun=False,
+                    include_faulty=False,
+                    do_builds=True,
+                    scheduler='batch',
+                    no_execution=True,
+                    build_log=None,
+                    branch=None,
+                    commit_id=None,
+                    environment=None,
+                    executable=None,
+                    project=None,
+                    report_incrementally=True,
+                    report_completion=None,
+                    data_file=None,
+                    setup_only=False,
+                    quick=False,
+                    invocations=None,
+                    iterations=None,
+                    source_location=None  # No source location
+                )
+                
+                configurator = Configurator(
+                    raw_config, data_store, TestDummyUI(), cli_options,
+                    exp_name="Test", data_file=os.path.join(temp_dir, "test.data")
+                )
+                
+                print("✓ Configurator created successfully")
+                print(f"Use ReBenchDB: {configurator.use_rebench_db}")
+                
+                # Try to get the ReBenchDB connector - this should work due to repo_url override
+                if configurator.use_rebench_db:
+                    connector = configurator.get_rebench_db_connector()
+                    print("✓ ReBenchDB connector created successfully with repo_url override!")
+                    return True  # Fix is working
+                else:
+                    print("? ReBenchDB not enabled")
+                    return False
+                    
+            except Exception as e:
+                print(f"✗ Unexpected failure: {type(e).__name__}: {e}")
+                import traceback
+                traceback.print_exc()
+                return False  # Fix not working
+                    
+        finally:
+            os.chdir(original_cwd)
+
+
+if __name__ == "__main__":
+    print("Testing ReBench fix...")
+    
+    # Test 1: Source location override functionality
+    source_override_works = test_source_location_override()
+    
+    # Test 2: ReBench fails without source info (the main bug fix)
+    fails_without_source = test_rebench_fails_without_source_info()
+    
+    # Test 3: ReBench works with source location provided
+    works_with_source_location = test_rebench_works_with_source_location()
+    
+    # Test 4: ReBench works with repo_url override
+    works_with_repo_url = test_rebench_works_with_repo_url_override()
+    
+    print(f"\n=== Summary ===")
+    print(f"Source location override works: {source_override_works}")
+    print(f"ReBench fails without source info: {fails_without_source}")
+    print(f"ReBench works with source location: {works_with_source_location}")
+    print(f"ReBench works with repo_url override: {works_with_repo_url}")
+    
+    if fails_without_source and works_with_source_location and works_with_repo_url:
+        print("\n✅ ALL TESTS PASSED: Fix is working correctly!")
+    else:
+        print("\n❌ SOME TESTS FAILED: Fix needs more work")

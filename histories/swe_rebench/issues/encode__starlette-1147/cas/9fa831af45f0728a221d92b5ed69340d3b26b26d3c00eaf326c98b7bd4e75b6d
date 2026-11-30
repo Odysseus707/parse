@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for session cookie root path fix.
+Tests various scenarios including edge cases.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def extract_cookie_path(set_cookie_header):
+    """Extract path from Set-Cookie header."""
+    path_match = re.search(r"path=([^;]+)", set_cookie_header)
+    return path_match.group(1) if path_match else None
+
+
+def test_no_root_path():
+    """Test behavior when no root_path is specified (should default to '/')."""
+    print("=== Test: No root_path ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app)  # No root_path specified
+    
+    response = client.post("/update_session", json={"user": "test"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    
+    print(f"Cookie path: {cookie_path}")
+    assert cookie_path == "/", f"Expected '/', got '{cookie_path}'"
+    print("✅ PASS: Defaults to '/' when no root_path")
+
+
+def test_with_root_path():
+    """Test behavior with root_path specified."""
+    print("\n=== Test: With root_path '/api/v1' ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1")
+    
+    response = client.post("/update_session", json={"user": "test"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    
+    print(f"Cookie path: {cookie_path}")
+    assert cookie_path == "/api/v1", f"Expected '/api/v1', got '{cookie_path}'"
+    print("✅ PASS: Uses root_path for cookie path")
+
+
+def test_root_path_without_leading_slash():
+    """Test behavior with root_path that doesn't start with slash."""
+    print("\n=== Test: root_path without leading slash 'api/v1' ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="api/v1")  # No leading slash
+    
+    response = client.post("/update_session", json={"user": "test"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    
+    print(f"Cookie path: {cookie_path}")
+    assert cookie_path == "api/v1", f"Expected 'api/v1', got '{cookie_path}'"
+    print("✅ PASS: Preserves root_path as-is (no automatic slash prefix)")
+
+
+def test_empty_root_path():
+    """Test behavior with empty root_path."""
+    print("\n=== Test: Empty root_path ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="")  # Empty root_path
+    
+    response = client.post("/update_session", json={"user": "test"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    
+    print(f"Cookie path: {cookie_path}")
+    assert cookie_path == "/", f"Expected '/', got '{cookie_path}'"
+    print("✅ PASS: Defaults to '/' when root_path is empty")
+
+
+def test_clear_session_respects_root_path():
+    """Test that clearing session also respects root_path."""
+    print("\n=== Test: Clear session respects root_path ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/app")
+    
+    # Set a session first
+    response = client.post("/update_session", json={"user": "test"})
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set session cookie: {set_cookie}")
+    
+    # Extract session cookie value to pass it in the clear request
+    session_match = re.search(r"session=([^;]+)", set_cookie)
+    session_value = session_match.group(1) if session_match else ""
+    
+    # Clear the session
+    response = client.post("/clear_session", cookies={"session": session_value})
+    clear_cookie = response.headers.get("set-cookie", "")
+    print(f"Clear session cookie: {clear_cookie}")
+    
+    cookie_path = extract_cookie_path(clear_cookie)
+    print(f"Clear cookie path: {cookie_path}")
+    assert cookie_path == "/app", f"Expected '/app', got '{cookie_path}'"
+    print("✅ PASS: Clear session also uses root_path")
+
+
+def test_nested_root_path():
+    """Test with nested root_path."""
+    print("\n=== Test: Nested root_path '/api/v1/admin' ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1/admin")
+    
+    response = client.post("/update_session", json={"user": "admin"})
+    cookie_path = extract_cookie_path(response.headers.get("set-cookie", ""))
+    
+    print(f"Cookie path: {cookie_path}")
+    assert cookie_path == "/api/v1/admin", f"Expected '/api/v1/admin', got '{cookie_path}'"
+    print("✅ PASS: Works with nested paths")
+
+
+if __name__ == "__main__":
+    test_no_root_path()
+    test_with_root_path()
+    test_root_path_without_leading_slash()
+    test_empty_root_path()
+    test_clear_session_respects_root_path()
+    test_nested_root_path()
+    print("\n🎉 All tests passed!")

@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Test the real scenario where 304 responses appear in documentation.
+"""
+
+import json
+from flask import Flask
+from flask.views import MethodView
+from flask_smorest import Api, Blueprint
+import marshmallow as ma
+
+
+def test_etag_scenario():
+    """Test the typical ETag scenario that generates 304 documentation"""
+    print("=== Testing ETag Scenario ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a test blueprint with ETag support
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    # Add a resource with ETag support
+    @blp.route('/resource')
+    class TestResource(MethodView):
+        
+        @blp.etag
+        @blp.response(200, ma.Schema.from_dict({'message': ma.fields.Str()})())
+        def get(self):
+            """Get resource with ETag support"""
+            return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate full OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Look at the actual path documentation
+        paths = spec_dict.get('paths', {})
+        print(f"Documented paths: {list(paths.keys())}")
+        
+        if '/test/resource' in paths:
+            resource_path = paths['/test/resource']
+            print(f"\nGET operation for /test/resource:")
+            get_op = resource_path.get('get', {})
+            print(json.dumps(get_op, indent=2))
+            
+            # Check responses section
+            responses = get_op.get('responses', {})
+            print(f"\nResponses documented for GET /test/resource:")
+            for status_code, response_def in responses.items():
+                print(f"  {status_code}: {response_def}")
+                
+                # Check specifically for 304
+                if status_code == '304':
+                    has_content = 'content' in response_def
+                    has_schema = 'schema' in response_def
+                    print(f"\n    304 response analysis:")
+                    print(f"      Has content: {has_content}")  
+                    print(f"      Has schema: {has_schema}")
+                    
+                    if has_content or has_schema:
+                        print(f"      ❌ ISSUE: 304 documented with payload!")
+                        return False
+                    else:
+                        print(f"      ✅ OK: 304 properly documented without payload")
+                        return True
+                        
+        else:
+            print("Resource path not found")
+            
+        return False
+
+
+def test_component_responses():
+    """Test the component responses that get registered"""
+    print("\n=== Testing Component Responses ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Force some responses to be registered by accessing them
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        components = spec_dict.get('components', {})
+        responses = components.get('responses', {})
+        
+        print(f"Registered component responses: {list(responses.keys())}")
+        
+        # Check if NOT_MODIFIED is properly registered
+        if 'NOT_MODIFIED' in responses:
+            not_modified_resp = responses['NOT_MODIFIED']
+            print(f"\nNOT_MODIFIED component response:")
+            print(json.dumps(not_modified_resp, indent=2))
+            
+            has_content = 'content' in not_modified_resp
+            has_schema = 'schema' in not_modified_resp
+            
+            if has_content or has_schema:
+                print(f"\n❌ COMPONENT ISSUE: NOT_MODIFIED has content/schema!")
+                return False
+            else:
+                print(f"\n✅ COMPONENT FIXED: NOT_MODIFIED properly documented")
+                return True
+        else:
+            print("NOT_MODIFIED component not found")
+            return False
+
+
+if __name__ == '__main__':
+    print("Testing Real 304 Documentation Scenarios")
+    print("=" * 50)
+    
+    # Test ETag scenario
+    scenario_ok = test_etag_scenario()
+    
+    # Test component responses
+    component_ok = test_component_responses()
+    
+    print("\n" + "=" * 50)
+    if scenario_ok and component_ok:
+        print("✅ ALL SCENARIOS WORK CORRECTLY")
+        exit(0)
+    else:
+        print("❌ SOME SCENARIOS HAVE ISSUES")
+        exit(1)

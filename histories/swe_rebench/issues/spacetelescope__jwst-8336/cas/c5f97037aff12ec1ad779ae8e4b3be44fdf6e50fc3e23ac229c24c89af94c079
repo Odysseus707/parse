@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test script for CHARGELOSS propagation fix.
+"""
+
+import os
+import sys
+import numpy as np
+
+# Set up CRDS environment
+os.environ['CRDS_PATH'] = '/tmp/crds_cache'
+os.environ['CRDS_SERVER_URL'] = 'https://jwst-crds.stsci.edu'
+
+# Add current directory to path
+sys.path.insert(0, '.')
+
+from jwst.charge_migration.tests.test_charge_migration import create_mod_arrays
+from jwst.charge_migration.charge_migration import charge_migration
+
+
+def test_basic_propagation():
+    """Test basic CHARGELOSS temporal propagation."""
+    print("=" * 60)
+    print("Test 1: Basic CHARGELOSS temporal propagation")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 8, 1, 1, 1
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    signal_threshold = 20000.
+    
+    # Group 3 exceeds threshold, others don't
+    ramp_model.data[0, 3, 0, 0] = 25000.  # Exceeds threshold
+    ramp_model.groupdq[0, :, 0, 0] = 0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # Check results
+    actual_flags = out_model.groupdq[0, :, 0, 0]
+    expected_flags = np.array([0, 0, 0, 129, 129, 129, 129, 129])  # 129 = CHARGELOSS + DNU
+    
+    print(f'Expected: {expected_flags}')
+    print(f'Actual  : {actual_flags}')
+    success = np.array_equal(expected_flags, actual_flags)
+    print(f'Result  : {"PASS" if success else "FAIL"}')
+    return success
+
+
+def test_multiple_integrations():
+    """Test CHARGELOSS propagation with multiple integrations."""
+    print("\n" + "=" * 60)
+    print("Test 2: Multiple integrations")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 5, 2, 1, 1
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    signal_threshold = 15000.
+    
+    # Integration 0: group 2 exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 20000.
+    # Integration 1: group 1 exceeds threshold  
+    ramp_model.data[1, 1, 0, 0] = 18000.
+    
+    ramp_model.groupdq[:, :, 0, 0] = 0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # Check results
+    int0_flags = out_model.groupdq[0, :, 0, 0]
+    int1_flags = out_model.groupdq[1, :, 0, 0]
+    
+    expected_int0 = np.array([0, 0, 129, 129, 129])
+    expected_int1 = np.array([0, 129, 129, 129, 129])
+    
+    print(f'Integration 0 Expected: {expected_int0}')
+    print(f'Integration 0 Actual  : {int0_flags}')
+    int0_success = np.array_equal(expected_int0, int0_flags)
+    
+    print(f'Integration 1 Expected: {expected_int1}')
+    print(f'Integration 1 Actual  : {int1_flags}')
+    int1_success = np.array_equal(expected_int1, int1_flags)
+    
+    success = int0_success and int1_success
+    print(f'Result: {"PASS" if success else "FAIL"}')
+    return success
+
+
+def test_multiple_pixels():
+    """Test CHARGELOSS propagation with multiple pixels."""
+    print("\n" + "=" * 60)
+    print("Test 3: Multiple pixels")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 6, 1, 2, 2
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    signal_threshold = 10000.
+    
+    # Pixel [0,0]: group 1 exceeds threshold
+    ramp_model.data[0, 1, 0, 0] = 15000.
+    # Pixel [0,1]: group 3 exceeds threshold
+    ramp_model.data[0, 3, 0, 1] = 12000.
+    # Pixel [1,0]: group 0 exceeds threshold (first group)
+    ramp_model.data[0, 0, 1, 0] = 18000.
+    # Pixel [1,1]: no exceedances
+    ramp_model.data[0, :, 1, 1] = 5000.
+    
+    ramp_model.groupdq[0, :, :, :] = 0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # Check each pixel separately
+    pixel_00 = out_model.groupdq[0, :, 0, 0]
+    pixel_01 = out_model.groupdq[0, :, 0, 1] 
+    pixel_10 = out_model.groupdq[0, :, 1, 0]
+    pixel_11 = out_model.groupdq[0, :, 1, 1]
+    
+    expected_00 = np.array([0, 129, 129, 129, 129, 129])
+    expected_01 = np.array([0, 0, 0, 129, 129, 129])
+    expected_10 = np.array([129, 129, 129, 129, 129, 129])
+    expected_11 = np.array([0, 0, 0, 0, 0, 0])
+    
+    print(f'Pixel [0,0] Expected: {expected_00}')
+    print(f'Pixel [0,0] Actual  : {pixel_00}')
+    success_00 = np.array_equal(expected_00, pixel_00)
+    
+    print(f'Pixel [0,1] Expected: {expected_01}')
+    print(f'Pixel [0,1] Actual  : {pixel_01}')
+    success_01 = np.array_equal(expected_01, pixel_01)
+    
+    print(f'Pixel [1,0] Expected: {expected_10}')
+    print(f'Pixel [1,0] Actual  : {pixel_10}')
+    success_10 = np.array_equal(expected_10, pixel_10)
+    
+    print(f'Pixel [1,1] Expected: {expected_11}')
+    print(f'Pixel [1,1] Actual  : {pixel_11}')
+    success_11 = np.array_equal(expected_11, pixel_11)
+    
+    success = success_00 and success_01 and success_10 and success_11
+    print(f'Result: {"PASS" if success else "FAIL"}')
+    return success
+
+
+def test_dnu_preservation():
+    """Test that pre-existing DNU flags are preserved."""
+    print("\n" + "=" * 60)
+    print("Test 4: DNU flag preservation")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 6, 1, 1, 1
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    from stdatamodels.jwst.datamodels import dqflags
+    DNU = dqflags.group["DO_NOT_USE"]
+    GOOD = dqflags.group["GOOD"]
+    
+    signal_threshold = 10000.
+    
+    # Group 2 exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 15000.
+    
+    # Set some groups to DNU beforehand
+    ramp_model.groupdq[0, 1, 0, 0] = DNU  # Should remain just DNU
+    ramp_model.groupdq[0, 4, 0, 0] = DNU  # Should remain just DNU
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # Check results - DNU groups should retain their original flags
+    actual_flags = out_model.groupdq[0, :, 0, 0]
+    
+    # Group 0: GOOD -> GOOD
+    # Group 1: DNU -> DNU (unchanged)
+    # Group 2: GOOD -> CHARGELOSS+DNU (exceeds threshold)
+    # Group 3: GOOD -> CHARGELOSS+DNU (propagated)
+    # Group 4: DNU -> DNU (unchanged, not propagated)
+    # Group 5: GOOD -> CHARGELOSS+DNU (propagated)
+    
+    expected_flags = np.array([0, 1, 129, 129, 1, 129])
+    
+    print(f'Expected: {expected_flags}')
+    print(f'Actual  : {actual_flags}')
+    success = np.array_equal(expected_flags, actual_flags)
+    print(f'Result  : {"PASS" if success else "FAIL"}')
+    return success
+
+
+def test_no_exceedances():
+    """Test case where no groups exceed threshold."""
+    print("\n" + "=" * 60)
+    print("Test 5: No exceedances")
+    print("=" * 60)
+    
+    ngroups, nints, nrows, ncols = 5, 1, 1, 1
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+    
+    signal_threshold = 20000.
+    
+    # All groups below threshold
+    ramp_model.data[0, :, 0, 0] = 15000.
+    ramp_model.groupdq[0, :, 0, 0] = 0
+    
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    # No flags should be set
+    actual_flags = out_model.groupdq[0, :, 0, 0]
+    expected_flags = np.array([0, 0, 0, 0, 0])
+    
+    print(f'Expected: {expected_flags}')
+    print(f'Actual  : {actual_flags}')
+    success = np.array_equal(expected_flags, actual_flags)
+    print(f'Result  : {"PASS" if success else "FAIL"}')
+    return success
+
+
+if __name__ == "__main__":
+    tests = [
+        test_basic_propagation,
+        test_multiple_integrations,
+        test_multiple_pixels,
+        test_dnu_preservation,
+        test_no_exceedances
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = test()
+            results.append(result)
+        except Exception as e:
+            print(f"ERROR in {test.__name__}: {e}")
+            results.append(False)
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY")
+    print("=" * 60)
+    for i, (test, result) in enumerate(zip(tests, results)):
+        status = "PASS" if result else "FAIL"
+        print(f"Test {i+1} ({test.__name__}): {status}")
+    
+    all_passed = all(results)
+    print(f"\nOverall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+    sys.exit(0 if all_passed else 1)

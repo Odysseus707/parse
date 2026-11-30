@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+
+"""
+Double-check the experiment to make sure it was working correctly
+"""
+
+from faker import Faker
+import random
+
+print("Double-checking the experiment...")
+print("=" * 50)
+
+# Import the proxy class directly to patch it properly
+from faker.proxy import Faker as FakerProxy
+
+# Store original method
+original_method = FakerProxy._select_factory
+
+print("BEFORE PATCH - Current broken behavior:")
+fake_before = Faker(["en_GB", "fr_FR", "en_IN"])
+Faker.seed(0)
+before_results = []
+for i in range(5):
+    result = fake_before.date_time_this_year()
+    before_results.append(result)
+print(f"Results: {[str(r) for r in before_results[:3]]}...")
+print(f"All same: {all(r == before_results[0] for r in before_results)}")
+
+# Define patched method properly
+def patched_select_factory(self, method_name):
+    """Patched version without problematic seed reset"""
+    from faker.generator import Generator, Sentinel
+    
+    factories, weights = self._map_provider_method(method_name)
+
+    if len(factories) == 0:
+        msg = f"No generator object has attribute {method_name!r}"
+        raise AttributeError(msg)
+    elif len(factories) == 1:
+        return factories[0]
+
+    # CRITICAL: Removed these lines that were causing the issue
+    # if Generator._global_seed is not Sentinel:
+    #     random.seed(Generator._global_seed)  # type: ignore
+        
+    from faker.utils.distribution import choices_distribution
+    if weights:
+        # Use the proper distribution function
+        return choices_distribution(factories, weights, random, length=1)[0]
+    else:
+        # Use random.choice directly  
+        return random.choice(factories)
+
+print("\nAPPLYING PATCH...")
+# Apply patch
+FakerProxy._select_factory = patched_select_factory
+
+try:
+    print("AFTER PATCH - Fixed behavior:")
+    fake_after = Faker(["en_GB", "fr_FR", "en_IN"])
+    Faker.seed(0)
+    after_results = []
+    for i in range(5):
+        result = fake_after.date_time_this_year()
+        after_results.append(result)
+    print(f"Results: {[str(r) for r in after_results[:5]]}")
+    print(f"All same: {all(r == after_results[0] for r in after_results)}")
+    
+    print("\nTesting reproducibility:")
+    fake_after2 = Faker(["en_GB", "fr_FR", "en_IN"])
+    Faker.seed(0)
+    after_results2 = []
+    for i in range(5):
+        result = fake_after2.date_time_this_year()
+        after_results2.append(result)
+    print(f"Results: {[str(r) for r in after_results2[:5]]}")
+    print(f"Same sequence: {after_results == after_results2}")
+    
+finally:
+    # Restore original method
+    FakerProxy._select_factory = original_method
+
+print("\nFACTORY SELECTION VARIATION TEST:")
+# Test factory selection directly
+fake_test = Faker(["en_GB", "fr_FR", "en_IN"])
+Faker.seed(0)
+
+# Temporarily patch just for this test
+FakerProxy._select_factory = patched_select_factory
+try:
+    factories_selected = []
+    for i in range(10):
+        factory = fake_test._select_factory('date_time_this_year')
+        locale = factory.__dict__.get('_Generator__config', {}).get('locale', 'unknown')
+        factories_selected.append(locale)
+    print(f"Factory selection sequence: {factories_selected}")
+    unique_factories = set(factories_selected)
+    print(f"Unique factories selected: {unique_factories}")
+    print(f"Variation present: {len(unique_factories) > 1}")
+finally:
+    FakerProxy._select_factory = original_method

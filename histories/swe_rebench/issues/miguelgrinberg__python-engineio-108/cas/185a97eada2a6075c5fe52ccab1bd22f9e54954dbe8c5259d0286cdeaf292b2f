@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+End-to-end test of ASGI3 implementation with uvicorn-like usage.
+"""
+
+import asyncio
+import engineio
+
+
+async def test_asgi3_with_mock_uvicorn():
+    """Test ASGI3 as if called by uvicorn or similar ASGI3 server."""
+    print("Testing ASGI3 end-to-end implementation...")
+    
+    # Create an AsyncServer with ASGI mode
+    eio = engineio.AsyncServer(async_mode='asgi')
+    
+    # Create ASGI app (this would be passed to uvicorn.run())
+    app = engineio.ASGIApp(eio)
+    
+    # Simulate a typical uvicorn ASGI3 call for an Engine.IO polling request
+    scope = {
+        'type': 'http',
+        'path': '/engine.io/',
+        'method': 'GET',
+        'query_string': b'EIO=3&transport=polling&t=1234567890',
+        'headers': [
+            (b'host', b'localhost:5000'),
+            (b'user-agent', b'test-client'),
+            (b'accept', b'*/*')
+        ]
+    }
+    
+    # Mock receive and send functions that a real ASGI server would provide
+    messages_received = []
+    messages_sent = []
+    
+    async def mock_receive():
+        # For HTTP requests, this typically just returns the request event
+        message = {'type': 'http.request', 'body': b''}
+        messages_received.append(message)
+        return message
+    
+    async def mock_send(message):
+        # Collect all messages sent by the ASGI app
+        messages_sent.append(message)
+        print(f"ASGI app sent message: {message}")
+    
+    print("Calling ASGI3 app with scope, receive, send...")
+    try:
+        await app(scope, mock_receive, mock_send)
+        print("✅ ASGI3 call succeeded!")
+        
+        # Verify we got the expected responses
+        response_start = [msg for msg in messages_sent if msg.get('type') == 'http.response.start']
+        response_body = [msg for msg in messages_sent if msg.get('type') == 'http.response.body']
+        
+        if response_start and response_body:
+            print("✅ Got both response start and body messages")
+            status = response_start[0]['status']
+            print(f"✅ Response status: {status}")
+            
+            if status == 200:
+                print("✅ Successful Engine.IO handshake response")
+                return True
+            else:
+                print(f"❌ Unexpected status code: {status}")
+                return False
+        else:
+            print("❌ Missing response messages")
+            return False
+            
+    except Exception as e:
+        print(f"❌ Error during ASGI3 call: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+async def test_asgi3_with_static_files():
+    """Test ASGI3 with static files routing."""
+    print("\nTesting ASGI3 with static files...")
+    
+    # Create ASGI app with static files
+    app = engineio.ASGIApp(None, static_files={
+        '/test.txt': {'content_type': 'text/plain', 'filename': __file__}
+    })
+    
+    scope = {
+        'type': 'http',
+        'path': '/test.txt',
+        'method': 'GET',
+        'query_string': b'',
+        'headers': []
+    }
+    
+    messages_sent = []
+    
+    async def mock_receive():
+        return {'type': 'http.request', 'body': b''}
+    
+    async def mock_send(message):
+        messages_sent.append(message)
+        # print(f"Static file message: {message}")
+    
+    try:
+        await app(scope, mock_receive, mock_send)
+        print("✅ Static file served successfully!")
+        
+        response_start = [msg for msg in messages_sent if msg.get('type') == 'http.response.start']
+        response_body = [msg for msg in messages_sent if msg.get('type') == 'http.response.body']
+        
+        if response_start and response_body:
+            status = response_start[0]['status']
+            if status == 200:
+                print("✅ Static file returned 200 OK")
+                content_type = dict(response_start[0]['headers']).get(b'Content-Type')
+                if content_type == b'text/plain':
+                    print("✅ Correct content type")
+                    return True
+                else:
+                    print(f"❌ Wrong content type: {content_type}")
+                    return False
+            else:
+                print(f"❌ Wrong status: {status}")
+                return False
+        else:
+            print("❌ Missing response parts")
+            return False
+            
+    except Exception as e:
+        print(f"❌ Error serving static file: {e}")
+        return False
+
+
+async def test_asgi3_lifespan():
+    """Test ASGI3 with lifespan events."""
+    print("\nTesting ASGI3 lifespan events...")
+    
+    app = engineio.ASGIApp(None)
+    
+    scope = {'type': 'lifespan'}
+    
+    messages_sent = []
+    
+    async def mock_receive():
+        # Return a startup event
+        return {'type': 'lifespan.startup'}
+    
+    async def mock_send(message):
+        messages_sent.append(message)
+        print(f"Lifespan message: {message}")
+    
+    try:
+        await app(scope, mock_receive, mock_send)
+        print("✅ Lifespan handled successfully!")
+        
+        if messages_sent and messages_sent[0].get('type') == 'lifespan.startup.complete':
+            print("✅ Startup complete message sent")
+            return True
+        else:
+            print("❌ Wrong lifespan response")
+            return False
+            
+    except Exception as e:
+        print(f"❌ Error in lifespan: {e}")
+        return False
+
+
+if __name__ == '__main__':
+    success1 = asyncio.run(test_asgi3_with_mock_uvicorn())
+    success2 = asyncio.run(test_asgi3_with_static_files())
+    success3 = asyncio.run(test_asgi3_lifespan())
+    
+    if success1 and success2 and success3:
+        print("\n🎉 All ASGI3 end-to-end tests passed!")
+        print("✅ The implementation is ready for ASGI3 servers like uvicorn!")
+    else:
+        print("\n❌ Some end-to-end tests failed")

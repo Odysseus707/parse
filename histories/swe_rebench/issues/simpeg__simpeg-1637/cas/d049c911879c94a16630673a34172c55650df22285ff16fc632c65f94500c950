@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""
+Detailed debug script to understand exactly what gets stored in C0s, C1s, and Is.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_detailed():
+    """Debug the detailed construction of coefficients"""
+    print("Debugging detailed coefficient construction...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382.0], dtype=float)  # Just one frequency for simplicity
+
+    # Define multiple receivers as single array (this is what causes the issue)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # 2D array (2,3)
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    # This approach passes the whole array to each receiver
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,  # Pass the entire 2D array
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    source_list.append(
+        fdem.sources.MagDipole(
+            receiver_list=receiver_list,
+            frequency=freq,
+            location=source_location,
+            orientation=source_orientation,
+            moment=moment,
+        )
+    )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Define the layer thicknesses and conductivities for the 1D simulation
+    thicknesses = np.array([10.0])
+    topo = np.array([0.0, 0.0, 0.0])
+
+    # Conductivity model
+    conductivity_model = np.array([0.001, 0.01])
+
+    # Map from model parameters to conductivities
+    conductivity_map = maps.IdentityMap(nP=len(conductivity_model))
+
+    # Define the 1D FDEM simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        topo=topo,
+        sigmaMap=conductivity_map,
+    )
+
+    # Set the model first
+    simulation.model = conductivity_model
+    
+    # Let's manually trace through the _compute_hankel_coefficients method
+    print("Manual tracing of coefficient computation...")
+    
+    C0s_debug = []
+    C1s_debug = []
+    lambs_debug = []
+    Is_debug = []
+    n_w_past_debug = 0
+    i_count_debug = 0
+    
+    for src in survey.source_list:
+        print(f"\nSource: {type(src).__name__}")
+        class_name = type(src).__name__
+        is_circular_loop = class_name == "CircularLoop"
+        is_mag_dipole = class_name == "MagDipole"
+        is_wire_loop = class_name == "LineCurrent"
+        
+        print(f"is_circular_loop: {is_circular_loop}")
+        print(f"is_mag_dipole: {is_mag_dipole}")
+        print(f"is_wire_loop: {is_wire_loop}")
+        
+        h = src.location[2] - topo[-1]
+        print(f"h: {h}")
+        
+        if is_circular_loop or is_mag_dipole:
+            src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+            print(f"src_x, src_y, src_z: {src_x}, {src_y}, {src_z}")
+
+        for rx in src.receiver_list:
+            print(f"\n  Receiver locations shape: {rx.locations.shape}")
+            
+            rx_x, rx_y, rx_z = rx.orientation
+            print(f"  rx_x, rx_y, rx_z: {rx_x}, {rx_y}, {rx_z}")
+            
+            # Compute receiver height
+            if rx.use_source_receiver_offset:
+                dxyz = rx.locations
+                z = h + rx.locations[:, 2]
+            else:
+                dxyz = rx.locations - src.location
+                z = h + rx.locations[:, 2] - src.location[2]
+                
+            print(f"  dxyz shape: {dxyz.shape}")
+            print(f"  z shape: {z.shape}")
+            
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"  offsets shape: {offsets.shape}")
+            print(f"  offsets: {offsets}")
+            
+            # computations for hankel transform...
+            lambd = simulation._fhtfilt.base / offsets[:, None]
+            print(f"  lambd shape: {lambd.shape}")
+            
+            # calculate the source-rx coefficients for the hankel transform
+            C0 = 0.0
+            C1 = 0.0
+            
+            if is_mag_dipole:
+                n_w = 1  # <-- THIS IS THE BUG!
+                print(f"  n_w (hardcoded): {n_w}")
+                
+                if src_x != 0.0:
+                    if rx_x != 0.0:
+                        C0 += (
+                            src_x
+                            * rx_x
+                            * (dxyz[:, 0] ** 2 / offsets**2)[:, None]
+                            * lambd**2
+                        )
+                    if rx_y:
+                        C0 += (
+                            src_x
+                            * rx_y
+                            * (dxyz[:, 0] * dxyz[:, 1] / offsets**2)[:, None]
+                            * lambd**2
+                        )
+                    if rx_z != 0.0:
+                        # C0 += 0.0
+                        C1 -= (src_x * rx_z * dxyz[:, 0] / offsets)[
+                            :, None
+                        ] * lambd**2
+                if src_y != 0.0:
+                    if rx_x != 0.0:
+                        C0 += (
+                            src_y
+                            * rx_x
+                            * rx_x
+                            * (dxyz[:, 0] * dxyz[:, 1] / offsets**2)[:, None]
+                            * lambd**2
+                        )
+                    if rx_y != 0.0:
+                        C0 += (
+                            src_y
+                            * rx_y
+                            * (dxyz[:, 1] ** 2 / offsets**2)[:, None]
+                            * lambd**2
+                        )
+                    if rx_z != 0.0:
+                        # C0 += 0.0
+                        C1 -= (src_y * rx_z * dxyz[:, 1] / offsets)[
+                            :, None
+                        ] * lambd**2
+                if src_z != 0.0:
+                    if rx_x != 0.0:
+                        # C0 += 0.0
+                        C1 += (src_z * rx_x * dxyz[:, 0] / offsets)[
+                            :, None
+                        ] * lambd**2
+                    if rx_y != 0.0:
+                        # C0 += 0.0
+                        C1 += (src_z * rx_y * dxyz[:, 1] / offsets)[
+                            :, None
+                        ] * lambd**2
+                    if rx_z != 0.0:
+                        C0 += src_z * rx_z * lambd**2
+                        
+            # divide by offsets to pre-do that part from the dft (1 less item to store)
+            C0_result = np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None]
+            C1_result = np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None]
+            
+            print(f"  C0_result shape: {C0_result.shape}")
+            print(f"  C1_result shape: {C1_result.shape}")
+            
+            C0s_debug.append(C0_result)
+            C1s_debug.append(C1_result)
+            lambs_debug.append(lambd)
+            Is_debug.append(np.ones(n_w, dtype=int) * i_count_debug)
+            i_count_debug += 1
+            
+    print(f"\nFinal debug results:")
+    print(f"C0s_debug lengths: {[c.shape for c in C0s_debug]}")
+    print(f"C1s_debug lengths: {[c.shape for c in C1s_debug]}")
+    print(f"Is_debug lengths: {[len(i) for i in Is_debug]}")
+    
+    # What the current code produces
+    C0s_stacked = np.vstack(C0s_debug)
+    C1s_stacked = np.vstack(C1s_debug)
+    Is_stacked = np.hstack(Is_debug)
+    
+    print(f"C0s_stacked shape: {C0s_stacked.shape}")
+    print(f"C1s_stacked shape: {C1s_stacked.shape}")
+    print(f"Is_stacked length: {len(Is_stacked)}")
+    print(f"Is_stacked values: {Is_stacked}")
+    print(f"Is_stacked max: {Is_stacked.max()}")
+    
+    n_row = Is_stacked.size
+    n_col = Is_stacked.max() + 1
+    Js = np.arange(n_row)
+    data = np.ones(n_row, dtype=int)
+    W_debug = simulation._W.__class__((data, (Is_stacked, Js)), shape=(n_col, n_row))
+    W_debug = W_debug.tocsr()
+    
+    print(f"W_debug shape: {W_debug.shape}")
+
+if __name__ == "__main__":
+    debug_detailed()

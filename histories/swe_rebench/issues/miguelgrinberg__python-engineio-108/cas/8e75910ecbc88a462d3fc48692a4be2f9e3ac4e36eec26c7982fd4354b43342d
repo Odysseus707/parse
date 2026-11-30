@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test of ASGI3 implementation
+"""
+
+import asyncio
+import tempfile
+import os
+from engineio.async_drivers import asgi as async_asgi
+from unittest import mock
+
+
+def AsyncMock(*args, **kwargs):
+    """Return a mock asynchronous function."""
+    m = mock.MagicMock(*args, **kwargs)
+
+    async def mock_coro(*args, **kwargs):
+        return m(*args, **kwargs)
+
+    mock_coro.mock = m
+    return mock_coro
+
+
+def _run(coro):
+    """Run the given coroutine."""
+    return asyncio.get_event_loop().run_until_complete(coro)
+
+
+async def test_websocket_handling():
+    """Test WebSocket request handling"""
+    print("=== Testing WebSocket Handling ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    
+    scope = {'type': 'websocket', 'path': '/engine.io/'}
+    receive = AsyncMock(return_value={'type': 'websocket.connect'})
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    
+    # Should have called handle_request
+    mock_server.handle_request.mock.assert_called_once()
+    print("✅ WebSocket handling works")
+
+
+async def test_other_app_delegation():
+    """Test delegation to other ASGI app"""
+    print("=== Testing Other App Delegation ===")
+    
+    other_app = AsyncMock()
+    app = async_asgi.ASGIApp('eio', other_asgi_app=other_app)
+    
+    scope = {'type': 'http', 'path': '/other/path'}
+    receive = AsyncMock()
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    
+    # Should have called the other app
+    other_app.mock.assert_called_once_with(scope, receive, send)
+    print("✅ Other app delegation works")
+
+
+async def test_static_files():
+    """Test static file serving"""
+    print("=== Testing Static Files ===")
+    
+    # Create a temporary file for testing
+    with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='.txt') as f:
+        f.write("Hello, World!")
+        temp_filename = f.name
+    
+    try:
+        app = async_asgi.ASGIApp('eio', static_files={
+            '/static/test.txt': {
+                'content_type': 'text/plain', 
+                'filename': temp_filename
+            }
+        })
+        
+        scope = {'type': 'http', 'path': '/static/test.txt'}
+        receive = AsyncMock(return_value={'type': 'http.request'})
+        send = AsyncMock()
+        
+        await app(scope, receive, send)
+        
+        # Should have called send twice
+        assert send.mock.call_count == 2
+        
+        # First call should be headers
+        first_call = send.mock.call_args_list[0][0][0]
+        assert first_call['type'] == 'http.response.start'
+        assert first_call['status'] == 200
+        assert (b'Content-Type', b'text/plain') in first_call['headers']
+        
+        # Second call should be body
+        second_call = send.mock.call_args_list[1][0][0]
+        assert second_call['type'] == 'http.response.body'
+        assert b'Hello, World!' in second_call['body']
+        
+        print("✅ Static file serving works")
+    finally:
+        os.unlink(temp_filename)
+
+
+async def test_lifespan_events():
+    """Test lifespan events"""
+    print("=== Testing Lifespan Events ===")
+    
+    app = async_asgi.ASGIApp('eio')
+    
+    # Test startup
+    scope = {'type': 'lifespan'}
+    receive = AsyncMock(return_value={'type': 'lifespan.startup'})
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    send.mock.assert_called_once_with({'type': 'lifespan.startup.complete'})
+    
+    # Test shutdown
+    receive = AsyncMock(return_value={'type': 'lifespan.shutdown'})
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    send.mock.assert_called_once_with({'type': 'lifespan.shutdown.complete'})
+    
+    print("✅ Lifespan events work")
+
+
+async def test_404_handling():
+    """Test 404 not found handling"""
+    print("=== Testing 404 Handling ===")
+    
+    app = async_asgi.ASGIApp('eio')
+    
+    scope = {'type': 'http', 'path': '/nonexistent'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    await app(scope, receive, send)
+    
+    # Should have called send twice
+    assert send.mock.call_count == 2
+    
+    # First call should be headers with 404
+    first_call = send.mock.call_args_list[0][0][0]
+    assert first_call['type'] == 'http.response.start'
+    assert first_call['status'] == 404
+    assert (b'Content-Type', b'text/plain') in first_call['headers']
+    
+    # Second call should be body with "not found"
+    second_call = send.mock.call_args_list[1][0][0]
+    assert second_call['type'] == 'http.response.body'
+    assert second_call['body'] == b'not found'
+    
+    print("✅ 404 handling works")
+
+
+async def main():
+    """Run all tests"""
+    await test_websocket_handling()
+    await test_other_app_delegation()
+    await test_static_files()
+    await test_lifespan_events()
+    await test_404_handling()
+    print("\n🎉 All comprehensive ASGI3 tests passed!")
+
+
+if __name__ == "__main__":
+    _run(main())

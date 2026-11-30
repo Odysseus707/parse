@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test to verify the fix works in various scenarios.
+"""
+
+import tempfile
+import os
+from starlette.applications import Starlette
+from starlette.routing import Mount, Route, Router
+from starlette.staticfiles import StaticFiles
+
+
+def dummy_handler(request):
+    return "dummy"
+
+
+def test_unnamed_mount_with_path_param():
+    """Test the main issue: unnamed mount preserving path params."""
+    print("=== Test 1: Unnamed Mount with Path Parameter ===")
+    
+    # Setup like the GitHub issue
+    inner_mount = Mount('/static', app=dummy_handler, name='static')
+    middle_router = Router(routes=[inner_mount])
+    outer_mount = Mount('/stuff', app=middle_router)  # No name
+    
+    app = Starlette(routes=[outer_mount])
+    
+    # This should now work
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        expected = '/stuff/static/css/bootstrap.min.css'
+        assert str(result) == expected, f"Expected {expected}, got {result}"
+        print(f"✅ SUCCESS: {result}")
+    except Exception as e:
+        print(f"❌ FAILED: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+
+def test_named_mount_colon_syntax():
+    """Test that named mount colon syntax still works."""
+    print("\n=== Test 2: Named Mount Colon Syntax ===")
+    
+    # Setup like existing tests
+    users_router = Router([Route("/{username}", dummy_handler, name="user")])
+    users_mount = Mount("/{subpath}/users", users_router, name="users")
+    
+    app = Starlette(routes=[users_mount])
+    
+    # This should work (was working before)
+    try:
+        result = app.url_path_for('users:user', subpath='test', username='tom')
+        expected = '/test/users/tom'
+        assert str(result) == expected, f"Expected {expected}, got {result}"
+        print(f"✅ SUCCESS: {result}")
+    except Exception as e:
+        print(f"❌ FAILED: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+
+def test_named_mount_direct():
+    """Test that named mount direct access still works.""" 
+    print("\n=== Test 3: Named Mount Direct Access ===")
+    
+    mount = Mount('/users', app=dummy_handler, name='users')
+    app = Starlette(routes=[mount])
+    
+    # This should work (was working before)
+    try:
+        result = app.url_path_for('users', path='/a')
+        expected = '/users/a'
+        assert str(result) == expected, f"Expected {expected}, got {result}"
+        print(f"✅ SUCCESS: {result}")
+    except Exception as e:
+        print(f"❌ FAILED: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+
+def test_nested_unnamed_mounts():
+    """Test deeply nested unnamed mounts."""
+    print("\n=== Test 4: Nested Unnamed Mounts ===")
+    
+    # Create deeply nested structure
+    level3_mount = Mount('/level3', app=dummy_handler, name='level3_route')
+    level2_router = Router(routes=[level3_mount])
+    level2_mount = Mount('/level2', app=level2_router)  # No name
+    level1_router = Router(routes=[level2_mount])
+    level1_mount = Mount('/level1', app=level1_router)  # No name
+    
+    app = Starlette(routes=[level1_mount])
+    
+    # This should work with our fix
+    try:
+        result = app.url_path_for('level3_route', path='file.txt')
+        expected = '/level1/level2/level3/file.txt'
+        assert str(result) == expected, f"Expected {expected}, got {result}"
+        print(f"✅ SUCCESS: {result}")
+    except Exception as e:
+        print(f"❌ FAILED: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+
+def test_mixed_named_unnamed():
+    """Test mix of named and unnamed mounts."""
+    print("\n=== Test 5: Mixed Named and Unnamed Mounts ===")
+    
+    # Named inner mount
+    inner_mount = Mount('/static', app=dummy_handler, name='static')
+    middle_router = Router(routes=[inner_mount])
+    # Unnamed outer mount
+    outer_mount = Mount('/public', app=middle_router)
+    
+    app = Starlette(routes=[outer_mount])
+    
+    # Should work through unnamed mount
+    try:
+        result = app.url_path_for('static', path='js/app.js')
+        expected = '/public/static/js/app.js'
+        assert str(result) == expected, f"Expected {expected}, got {result}"
+        print(f"✅ SUCCESS: {result}")
+    except Exception as e:
+        print(f"❌ FAILED: {type(e).__name__}: {e}")
+        return False
+        
+    return True
+
+
+def test_original_issue_exact():
+    """Test the exact scenario from the GitHub issue."""
+    print("\n=== Test 6: Original Issue Exact Scenario ===")
+    
+    # This replicates the exact code from the issue
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Create directory structure
+        static_dir = os.path.join(tmpdir, 'static')
+        css_dir = os.path.join(static_dir, 'css')
+        os.makedirs(css_dir, exist_ok=True)
+        
+        # Create a dummy file
+        dummy_file = os.path.join(css_dir, 'bootstrap.min.css')
+        with open(dummy_file, 'w') as f:
+            f.write('/* dummy css */')
+        
+        # Create the exact app structure from the issue
+        app = Starlette(routes=[
+            Mount('/stuff', app=Router(routes=[
+                Mount('/static', app=StaticFiles(directory=static_dir), name='static'),
+            ])),
+        ])
+        
+        # This was failing before the fix
+        try:
+            result = app.url_path_for('static', path='css/bootstrap.min.css')
+            expected = '/stuff/static/css/bootstrap.min.css'
+            assert str(result) == expected, f"Expected {expected}, got {result}"
+            print(f"✅ SUCCESS: {result}")
+            return True
+        except Exception as e:
+            print(f"❌ FAILED: {type(e).__name__}: {e}")
+            return False
+
+
+def run_all_tests():
+    """Run all tests."""
+    tests = [
+        test_unnamed_mount_with_path_param,
+        test_named_mount_colon_syntax,
+        test_named_mount_direct,
+        test_nested_unnamed_mounts,
+        test_mixed_named_unnamed,
+        test_original_issue_exact,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        if test():
+            passed += 1
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        return True
+    else:
+        print("❌ Some tests failed!")
+        return False
+
+
+if __name__ == "__main__":
+    run_all_tests()

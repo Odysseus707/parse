@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Check the discrepancy between manual and actual implementation."""
+
+import numpy as np
+import numpy_groupies as npg
+
+# Test data
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+func = 'nanmax'
+fill_value = np.nan
+
+print("=== ORIGINAL PROBLEM ===")
+actual_result = npg.aggregate(group_idx, x, axis=axis, func=func, fill_value=fill_value)
+print("Actual result from npg.aggregate:")
+print(actual_result)
+print()
+
+# What we determined should be the correct result
+expected_correct = np.array([[np.nan, 3.], [8., 7.], [5., 4.]])
+print("Expected correct result:")
+print(expected_correct)
+print()
+
+print("Are they equal?", np.array_equal(actual_result, expected_correct, equal_nan=True))
+print()
+
+print("=== MANUAL STEP-BY-STEP REPRODUCTION ===")
+# Get the transformed inputs
+from numpy_groupies.utils_numpy import input_validation
+
+group_idx_valid, a_valid, flat_size, ndim_idx, size_out, unravel_shape = input_validation(
+    group_idx, x, axis=axis, func=func)
+
+print("After input_validation:")
+print("group_idx_valid:", group_idx_valid)
+print("a_valid:", a_valid)
+print("size_out:", size_out)
+print()
+
+# Apply aggregate to the flattened data
+intermediate_result = npg.aggregate(group_idx_valid, a_valid, func=func, fill_value=fill_value)
+print("Intermediate aggregate result:", intermediate_result)
+print("Length:", len(intermediate_result))
+print()
+
+# Reshape to final result
+final_result = intermediate_result.reshape(size_out, order='C')
+print("Final reshaped result:")
+print(final_result)
+print()
+
+print("Does manual reproduction match actual?", np.array_equal(final_result, actual_result))
+print()
+
+print("=== WHAT GOES WRONG? ===")
+# The issue seems to be in the RESHAPING or the INTERMEDIATE AGGREGATION
+print("Intermediate result should lead to correct final result when reshaped")
+print("Intermediate result:", intermediate_result)
+print("Size for reshape:", size_out)
+
+# What SHOULD the intermediate result be?
+# Based on our manual calculation, if final result should be:
+# [[nan, 3],   <- group 0  
+#  [8, 7],     <- group 1
+#  [5, 4]]     <- group 2
+#
+# Then intermediate should be [nan, 3, 8, 7, 5, 4] 
+# But we're getting [nan, 8, 5, 3, 7, 4]
+
+expected_intermediate = np.array([np.nan, 3, 8, 7, 5, 4])
+print("Expected intermediate:", expected_intermediate)
+print("Actual intermediate:", intermediate_result)
+print("Equal?", np.array_equal(intermediate_result, expected_intermediate, equal_nan=True))
+
+# Let's manually trace what the intermediate result SHOULD be
+print()
+print("=== TRACING THE INTERMEDIATE RESULT ===")
+print("Group labels for flattened elements:", group_idx_valid)
+print("Values for flattened elements:", a_valid)
+print()
+
+# Group by the new labels and apply nanmax
+unique_labels = np.unique(group_idx_valid)
+print("Unique labels:", unique_labels)
+for label in unique_labels:
+    mask = group_idx_valid == label
+    values = a_valid[mask]
+    result_val = np.nanmax(values)
+    print(f"Label {label}: values {values} -> nanmax = {result_val}")
+
+# Actually, the labels should produce groups in label order
+print()
+print("Aggregate should produce results in order of unique labels [0,1,2,3,4,5]")
+print("But we want results ordered by original group [0,1,2] and then columns")
+
+# AHA! The issue is that the final reshaping assumes that the intermediate
+# result is ordered by [group0_col0, group0_col1, group1_col0, group1_col1, ...]
+# But aggregate produces results ordered by the unique label values [0,1,2,3,4,5]
+# Where:
+# Label 0 = group 0, col 0 -> should go to result[0,0] 
+# Label 1 = group 1, col 0 -> should go to result[1,0]
+# Label 2 = group 2, col 0 -> should go to result[2,0]  
+# Label 3 = group 0, col 1 -> should go to result[0,1]
+# Label 4 = group 1, col 1 -> should go to result[1,1]
+# Label 5 = group 2, col 1 -> should go to result[2,1]
+
+# So intermediate result [res0,res1,res2,res3,res4,res5] should reshape to:
+# [[res0, res3],  <- group 0
+#  [res1, res4],  <- group 1  
+#  [res2, res5]]  <- group 2
+
+# But we're getting intermediate [nan,8,5,3,7,4] which reshapes to:
+# [[nan, 3], <- group 0, but we see nan,8 which is mix of group 0 and 1
+#  [8,   7], <- group 1, but we see 5,3 which is mix of group 2 and 0
+#  [5,   4]] <- group 2, this is correct
+
+# Wait, let me recheck the actual intermediate result
+print()
+print("Let me check what the actual intermediate values are for each label:")
+for label in range(6):  # labels 0-5
+    mask = group_idx_valid == label
+    if np.any(mask):
+        values = a_valid[mask]
+        result_val = np.nanmax(values)
+        # Map label back to (group, column)
+        group = label % 3
+        col = label // 3
+        print(f"Label {label} (group {group}, col {col}): values {values} -> nanmax = {result_val}")
+    else:
+        print(f"Label {label}: no values")

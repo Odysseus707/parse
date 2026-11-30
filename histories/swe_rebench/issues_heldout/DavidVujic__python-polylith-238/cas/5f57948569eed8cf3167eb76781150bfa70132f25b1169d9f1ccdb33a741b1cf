@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the pyjwt case sensitivity issue in poly check --strict
+More accurately simulating the real scenario.
+"""
+
+import importlib.metadata
+from polylith.distributions.core import distributions_packages
+from polylith import alias
+from polylith.distributions.collect import extract_library_names
+from polylith.libs import report
+
+def test_real_scenario():
+    """Test the real scenario that causes the issue"""
+    
+    print("=== Real Scenario Test ===")
+    
+    # Simulate what happens in a real project
+    # Project depends on 'pyjwt' (PyPI name) 
+    project_deps = {
+        "items": {"pyjwt": "^2.0"},  # PyPI package name
+        "source": "pyproject.toml"
+    }
+    
+    print(f"Project dependencies: {project_deps}")
+    
+    # Extract library names (this is what happens in collect.py)
+    third_party_libs = extract_library_names(project_deps)
+    print(f"Extracted library names: {third_party_libs}")
+    
+    # Get actual distributions
+    dists = list(importlib.metadata.distributions())
+    dist_packages = distributions_packages(dists)
+    
+    # This is what alias.pick does in collect_known_aliases
+    # It looks for keys in dist_packages that match our library names
+    alias_result = alias.pick(dist_packages, third_party_libs)
+    print(f"Alias pick result: {alias_result}")
+    
+    # The combined known libraries 
+    known_libs = third_party_libs.union(alias_result)
+    print(f"Combined known libraries: {known_libs}")
+    
+    # Now test the import checking
+    brick_imports = {
+        "bases": {},
+        "components": {
+            "auth_service": {"jwt"}  # What's imported in code
+        }
+    }
+    
+    print(f"\nCode imports: {{'jwt'}}")
+    print(f"Known libraries: {known_libs}")
+    
+    # Test both modes
+    diff_loose = report.calculate_diff(brick_imports, known_libs, is_strict=False)
+    diff_strict = report.calculate_diff(brick_imports, known_libs, is_strict=True)
+    
+    print(f"\nNon-strict diff: {diff_loose}")
+    print(f"Strict diff: {diff_strict}")
+    
+    # The issue: 'jwt' is in known_libs, so it should NOT be in either diff
+    # But let's trace through what get_unknowns does
+    imports_flat = set().union(*brick_imports["components"].values())
+    print(f"\nFlat imports: {imports_flat}")
+    unknowns = imports_flat.difference(known_libs)
+    print(f"Unknown imports (direct difference): {unknowns}")
+    
+    bug_present = 'jwt' in diff_strict
+    print(f"\n=== BUG PRESENT: {bug_present} ===")
+    
+    return bug_present
+
+def test_root_cause():
+    """Test to isolate the root cause"""
+    print("\n=== Root Cause Analysis ===")
+    
+    # The core issue: alias.pick uses exact key matching
+    test_mapping = {
+        'PyJWT': ['jwt'],
+        'Pillow': ['PIL'],
+        'python-dateutil': ['dateutil']
+    }
+    
+    # These should work (exact matches)
+    result1 = alias.pick(test_mapping, {'PyJWT'})
+    print(f"alias.pick({{'PyJWT'}}) -> {result1}")
+    
+    # These won't work (no key 'jwt' exists)
+    result2 = alias.pick(test_mapping, {'jwt'})  
+    print(f"alias.pick({{'jwt'}}) -> {result2}")
+    
+    # This shows the problem: we have 'jwt' in code but 'PyJWT' in distributions
+    print("\nThe problem: code imports 'jwt' but distribution key is 'PyJWT'")
+    
+    # Test case insensitive matching idea
+    def case_insensitive_pick(aliases: dict, keys: set) -> set:
+        """A version of alias.pick that does case-insensitive matching"""
+        result = set()
+        keys_lower = {k.lower() for k in keys}
+        
+        for alias_key, alias_values in aliases.items():
+            if alias_key.lower() in keys_lower:
+                result.update(alias_values)
+                
+        return result
+    
+    result3 = case_insensitive_pick(test_mapping, {'jwt'})
+    print(f"case_insensitive_pick({{'jwt'}}) -> {result3}")
+
+if __name__ == "__main__":
+    bug_found = test_real_scenario()
+    test_root_cause()
+    
+    if bug_found:
+        print("\n🐛 Bug reproduced successfully!")
+        exit(1)
+    else:
+        print("\n✅ Bug not present or already fixed!")
+        exit(0)

@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""
+Test to validate the fix for explode_archive + parameters issue
+"""
+
+import sys
+import io
+
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+from unittest.mock import MagicMock
+
+MM = MagicMock
+
+def test_deploy_with_explode_archive_uses_query_parameters():
+    """Test that when explode_archive=True, parameters are sent as query parameters"""
+    
+    # Create a mock accessor
+    a = _ArtifactoryAccessor()
+    
+    # Mock the rest_put_stream to avoid actual HTTP calls
+    a.rest_put_stream = MM(return_value=("OK", 201))
+    
+    # Create an ArtifactoryPath
+    p = ArtifactoryPath("http://b/artifactory/repo/test.tar")
+    
+    # Create a simple file-like object for testing
+    f = io.BytesIO(b"test content")
+    
+    # Deploy with explode_archive=True and parameters
+    a.deploy(
+        p, 
+        f, 
+        explode_archive=True, 
+        parameters={"deb.architecture": "amd64"}
+    )
+    
+    # Check what URL was called
+    called_url = a.rest_put_stream.call_args[0][0]
+    
+    # Should use query parameters to keep filename clean for extension detection
+    expected_url = "http://b/artifactory/repo/test.tar?deb.architecture=amd64"
+    
+    assert called_url == expected_url, f"Expected {expected_url}, got {called_url}"
+    
+    # Also check that the right headers are set
+    called_headers = a.rest_put_stream.call_args[1]['headers']
+    assert called_headers['X-Explode-Archive'] == 'true'
+    
+    print("✅ test_deploy_with_explode_archive_uses_query_parameters PASSED")
+
+def test_deploy_without_explode_archive_uses_matrix_parameters():
+    """Test that when explode_archive=False, parameters are sent as matrix parameters (backward compatibility)"""
+    
+    # Create a mock accessor
+    a = _ArtifactoryAccessor()
+    
+    # Mock the rest_put_stream to avoid actual HTTP calls
+    a.rest_put_stream = MM(return_value=("OK", 201))
+    
+    # Create an ArtifactoryPath
+    p = ArtifactoryPath("http://b/artifactory/repo/test.tar")
+    
+    # Create a simple file-like object for testing
+    f = io.BytesIO(b"test content")
+    
+    # Deploy with explode_archive=False and parameters
+    a.deploy(
+        p, 
+        f, 
+        explode_archive=False, 
+        parameters={"deb.architecture": "amd64"}
+    )
+    
+    # Check what URL was called
+    called_url = a.rest_put_stream.call_args[0][0]
+    
+    # Should use matrix parameters for backward compatibility
+    expected_url = "http://b/artifactory/repo/test.tar;deb.architecture=amd64"
+    
+    assert called_url == expected_url, f"Expected {expected_url}, got {called_url}"
+    
+    # Check that explode header is not set
+    called_headers = a.rest_put_stream.call_args[1]['headers']
+    assert 'X-Explode-Archive' not in called_headers
+    
+    print("✅ test_deploy_without_explode_archive_uses_matrix_parameters PASSED")
+
+def test_deploy_with_explode_archive_and_multiple_parameters():
+    """Test explode_archive with multiple parameters"""
+    
+    # Create a mock accessor
+    a = _ArtifactoryAccessor()
+    
+    # Mock the rest_put_stream to avoid actual HTTP calls
+    a.rest_put_stream = MM(return_value=("OK", 201))
+    
+    # Create an ArtifactoryPath
+    p = ArtifactoryPath("http://b/artifactory/repo/test.tar.gz")
+    
+    # Create a simple file-like object for testing
+    f = io.BytesIO(b"test content")
+    
+    # Deploy with explode_archive=True and multiple parameters
+    a.deploy(
+        p, 
+        f, 
+        explode_archive=True, 
+        parameters={"deb.architecture": "amd64", "deb.component": "main", "custom.prop": "value"}
+    )
+    
+    # Check what URL was called
+    called_url = a.rest_put_stream.call_args[0][0]
+    
+    # Should use query parameters - note: order might vary due to sorting in encode_matrix_parameters
+    assert called_url.startswith("http://b/artifactory/repo/test.tar.gz?")
+    assert "deb.architecture=amd64" in called_url
+    assert "deb.component=main" in called_url
+    assert "custom.prop=value" in called_url
+    assert ";deb.architecture=amd64" not in called_url  # Should NOT use matrix parameters
+    
+    print("✅ test_deploy_with_explode_archive_and_multiple_parameters PASSED")
+
+def test_deploy_file_method_integration():
+    """Test that the fix works through the deploy_file method as well"""
+    
+    # This test simulates the original issue scenario more closely
+    
+    # Create a mock accessor
+    a = _ArtifactoryAccessor()
+    
+    # Mock the rest_put_stream to avoid actual HTTP calls
+    a.rest_put_stream = MM(return_value=("OK", 201))
+    
+    # Create an ArtifactoryPath
+    p = ArtifactoryPath("http://b/artifactory/repo/test.tar")
+    
+    # Mock the open() call that deploy_file makes
+    with open('/tmp/test_file', 'wb') as temp_file:
+        temp_file.write(b"fake tar content")
+    
+    # We can't easily mock open(), so let's test the underlying deploy call
+    # that deploy_file would make
+    f = io.BytesIO(b"fake tar content")
+    
+    # This mimics what deploy_file does when called with explode_archive=True
+    p._accessor = a  # Inject our mocked accessor
+    
+    # Call deploy directly (this is what deploy_file does internally)
+    p.deploy(
+        f,
+        explode_archive=True,
+        parameters={"deb.architecture": "amd64"}
+    )
+    
+    # Check the URL construction
+    called_url = a.rest_put_stream.call_args[0][0]
+    
+    # Should use query parameters
+    assert "?deb.architecture=amd64" in called_url
+    assert ";deb.architecture=amd64" not in called_url
+    
+    print("✅ test_deploy_file_method_integration PASSED")
+
+if __name__ == "__main__":
+    print("Running tests for explode_archive + parameters fix...")
+    
+    try:
+        test_deploy_with_explode_archive_uses_query_parameters()
+        test_deploy_without_explode_archive_uses_matrix_parameters()
+        test_deploy_with_explode_archive_and_multiple_parameters()
+        test_deploy_file_method_integration()
+        
+        print("\n🎉 All tests passed! The fix is working correctly.")
+        
+    except Exception as e:
+        print(f"\n❌ Test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

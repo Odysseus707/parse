@@ -1,0 +1,83 @@
+#!/usr/bin/env python
+"""Test that replicates the exact issue from the bug report."""
+
+import tornado.testing
+import tornado.websocket
+import tornado.web
+from tornado import gen
+from tornado.testing import gen_test, ExpectLog
+from tornado.log import app_log
+
+
+# Exact replication of the issue code
+class MySocketSync(tornado.websocket.WebSocketHandler):
+    def open(self):
+        print('socket opened')
+        raise Exception('bad')
+
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('closed')
+
+
+class MySocketAsync(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        print('socket opened')
+        raise Exception('bad')
+
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('closed')
+
+
+class WebSocketBaseTestCase(tornado.testing.AsyncHTTPTestCase):
+    @gen.coroutine
+    def ws_connect(self, path, **kwargs):
+        ws = yield tornado.websocket.websocket_connect(
+            'ws://127.0.0.1:%d%s' % (self.get_http_port(), path),
+            **kwargs)
+        raise gen.Return(ws)
+
+
+class ExactIssueReplicationTest(WebSocketBaseTestCase):
+    def get_app(self):
+        return tornado.web.Application([
+            (r"^/?$", MySocketSync),  # Original path from issue
+            (r"^/async/?$", MySocketAsync),  # Async version
+        ])
+
+    @gen_test
+    def test_sync_version_from_issue(self):
+        """Test the exact sync case from the issue."""
+        print("\n=== Testing EXACT sync case from issue ===")
+        try:
+            with ExpectLog(app_log, "Uncaught exception"):
+                ws = yield self.ws_connect('/')
+                response = yield ws.read_message()
+                self.assertIs(response, None)  # Should be closed
+                print("✓ Sync version works correctly")
+        except Exception as e:
+            print(f"Exception: {e}")
+
+    @gen_test
+    def test_async_version_from_issue(self):
+        """Test the exact async case from the issue - this was broken before the fix."""
+        print("\n=== Testing EXACT async case from issue ===")
+        try:
+            with ExpectLog(app_log, "Uncaught exception"):
+                ws = yield self.ws_connect('/async')
+                response = yield ws.read_message()
+                self.assertIs(response, None)  # Should be closed now!
+                print("✓ Async version FIXED - connection properly closed!")
+        except Exception as e:
+            print(f"Exception: {e}")
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the Matrix v3 transaction ID issue.
+
+This script demonstrates that when sending multiple messages using the same
+Matrix instance (which reuses the login session), all messages after the first
+are treated as duplicates because they all use transaction ID "0".
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+import requests
+from apprise import Apprise
+from apprise.plugins.matrix import NotifyMatrix
+
+def test_transaction_id_issue():
+    """Reproduce the transaction ID duplication issue"""
+    
+    print("Testing Matrix v3 transaction ID issue...")
+    
+    # Mock responses
+    mock_login_response = MagicMock()
+    mock_login_response.status_code = requests.codes.ok
+    mock_login_response.content = b'{"access_token": "test_token", "user_id": "@test:localhost", "home_server": "localhost"}'
+    
+    mock_join_response = MagicMock()
+    mock_join_response.status_code = requests.codes.ok
+    mock_join_response.content = b'{"room_id": "!room123:localhost"}'
+    
+    mock_send_response = MagicMock()
+    mock_send_response.status_code = requests.codes.ok
+    mock_send_response.content = b'{"event_id": "$event123:localhost"}'
+    
+    # Track the URLs that are called
+    called_urls = []
+    
+    def mock_post(url, *args, **kwargs):
+        called_urls.append(('POST', url))
+        if 'login' in url:
+            return mock_login_response
+        elif 'join' in url:
+            return mock_join_response
+        else:
+            return mock_send_response
+    
+    def mock_put(url, *args, **kwargs):
+        called_urls.append(('PUT', url))
+        return mock_send_response
+    
+    with patch('requests.post', side_effect=mock_post), \
+         patch('requests.put', side_effect=mock_put):
+        
+        # Create Matrix notification instance
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#testroom?v=3')
+        
+        if not obj:
+            print("ERROR: Failed to create Matrix notification instance")
+            return False
+            
+        print(f"Created Matrix instance with version: {obj.version}")
+        
+        # Send first message
+        print("\nSending first message...")
+        result1 = obj.notify(body='First message', title='Test')
+        print(f"First message result: {result1}")
+        
+        # Send second message  
+        print("\nSending second message...")
+        result2 = obj.notify(body='Second message', title='Test')
+        print(f"Second message result: {result2}")
+        
+        # Send third message
+        print("\nSending third message...")
+        result3 = obj.notify(body='Third message', title='Test')
+        print(f"Third message result: {result3}")
+        
+        # Check the URLs that were called
+        print(f"\nTotal API calls made: {len(called_urls)}")
+        for i, (method, url) in enumerate(called_urls):
+            print(f"  {i+1}. {method} {url}")
+            
+        # Extract transaction IDs from PUT requests (message sends)
+        txn_ids = []
+        for method, url in called_urls:
+            if method == 'PUT' and '/send/m.room.message/' in url:
+                # Extract transaction ID from URL
+                parts = url.split('/send/m.room.message/')
+                if len(parts) > 1:
+                    txn_id = parts[1].split('/')[0] if '/' in parts[1] else parts[1]
+                    txn_ids.append(txn_id)
+                    print(f"    Found transaction ID: {txn_id}")
+        
+        print(f"\nTransaction IDs used: {txn_ids}")
+        
+        # The bug: all transaction IDs should be the same ("0") 
+        if len(set(txn_ids)) == 1 and txn_ids[0] == "0":
+            print("🐛 BUG CONFIRMED: All messages used the same transaction ID!")
+            print("   Subsequent messages would be ignored by Matrix server.")
+            return True
+        else:
+            print("✅ No bug detected: Different transaction IDs were used.")
+            return False
+
+if __name__ == "__main__":
+    bug_found = test_transaction_id_issue()
+    sys.exit(0 if bug_found else 1)

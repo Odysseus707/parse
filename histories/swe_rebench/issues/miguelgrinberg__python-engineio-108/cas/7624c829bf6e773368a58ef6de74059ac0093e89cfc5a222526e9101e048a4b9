@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+
+"""
+Script to test current ASGI behavior vs desired ASGI3 behavior
+"""
+
+import asyncio
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from engineio.async_drivers import asgi as async_asgi
+from unittest import mock
+
+
+def AsyncMock(*args, **kwargs):
+    """Return a mock asynchronous function."""
+    m = mock.MagicMock(*args, **kwargs)
+
+    async def mock_coro(*args, **kwargs):
+        return m(*args, **kwargs)
+
+    mock_coro.mock = m
+    return mock_coro
+
+
+def _run(coro):
+    """Run the given coroutine."""
+    return asyncio.get_event_loop().run_until_complete(coro)
+
+
+def test_current_asgi2_behavior():
+    """Test current ASGI2 behavior: app(scope)(receive, send)"""
+    print("=== Testing Current ASGI2 Behavior ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    
+    # ASGI2 pattern: app(scope) returns handler, then handler(receive, send)
+    handler = app(scope)
+    print(f"app(scope) returned: {type(handler)}")
+    
+    _run(handler('receive', 'send'))
+    mock_server.handle_request.mock.assert_called_once_with(
+        scope, 'receive', 'send')
+    print("✓ ASGI2 pattern works correctly")
+
+
+def test_desired_asgi3_behavior():
+    """Test desired ASGI3 behavior: app(scope, receive, send)"""
+    print("\n=== Testing Desired ASGI3 Behavior ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    receive = 'receive'
+    send = 'send'
+    
+    try:
+        # ASGI3 pattern: app(scope, receive, send) directly
+        result = app(scope, receive, send)
+        print(f"app(scope, receive, send) returned: {type(result)}")
+        print("✗ ASGI3 pattern unexpectedly succeeded (should fail with current implementation)")
+        return False
+    except TypeError as e:
+        print(f"✗ ASGI3 pattern failed as expected: {e}")
+        return False
+
+
+def test_mixed_behavior_detection():
+    """Test if we can detect which pattern is being used"""
+    print("\n=== Testing Pattern Detection ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    
+    # Test with 1 argument (ASGI2)
+    try:
+        handler = app(scope)
+        print("✓ Called with 1 arg (scope) - ASGI2 detected")
+        _run(handler('receive', 'send'))
+        print("✓ ASGI2 execution successful")
+    except Exception as e:
+        print(f"✗ ASGI2 failed: {e}")
+        
+    # Test with 3 arguments (ASGI3) 
+    try:
+        result = app(scope, 'receive', 'send')
+        print("✓ Called with 3 args (scope, receive, send) - ASGI3 detected")
+        # If this succeeds, we need to await the result
+        if asyncio.iscoroutine(result):
+            _run(result)
+        print("✓ ASGI3 execution successful")
+    except TypeError as e:
+        print(f"✗ ASGI3 failed: {e}")
+
+
+if __name__ == '__main__':
+    test_current_asgi2_behavior()
+    test_desired_asgi3_behavior() 
+    test_mixed_behavior_detection()

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the GitLab plugin IndexError issue when specifying 
+non-existent master/target groups.
+"""
+
+import sys
+import pytest
+from unittest.mock import patch
+
+# Add the source directory to the path
+sys.path.insert(0, 'src')
+
+import _repobee.ext.gitlab as gitlab_ext
+from _repobee import exception
+
+
+# Mock constants to match the test setup
+BASE_URL = "https://some-host.com"
+TOKEN = "3049fplktdufpdl23"
+NON_EXISTENT_GROUP = "non-existent-group"
+
+
+class MockGitLabGroups:
+    """Mock GitLab groups API that returns empty list for non-existent groups"""
+    
+    def list(self, search=None):
+        # Return empty list when searching for non-existent group
+        if search == NON_EXISTENT_GROUP:
+            return []
+        # For other searches, return a mock group
+        return [MockGroup(NON_EXISTENT_GROUP)]
+
+
+class MockGroup:
+    """Mock GitLab group"""
+    
+    def __init__(self, name):
+        self.name = name
+        self.path = name
+        self.id = 1
+
+
+class MockGitLabInstance:
+    """Mock GitLab instance"""
+    
+    def __init__(self, url, private_token, ssl_verify=True):
+        self.url = url
+        self.private_token = private_token
+        self.groups = MockGitLabGroups()
+        self.user = MockUser()
+        
+    def auth(self):
+        # Simple auth check
+        if self.private_token != TOKEN:
+            raise Exception("Authentication failed")
+        return True
+
+
+class MockUser:
+    """Mock GitLab user"""
+    
+    def __init__(self):
+        self.username = "test-user"
+
+
+def test_indexerror_reproduction():
+    """Test that reproduces the IndexError when group doesn't exist"""
+    print("Testing IndexError reproduction...")
+    
+    # Patch the GitLab class to use our mock
+    with patch('gitlab.Gitlab', MockGitLabInstance):
+        try:
+            # This should cause an IndexError in the current implementation
+            api = gitlab_ext.GitLabAPI(BASE_URL, TOKEN, NON_EXISTENT_GROUP)
+            print("ERROR: Expected IndexError but none occurred!")
+            return False
+        except IndexError as e:
+            print(f"SUCCESS: Reproduced IndexError: {e}")
+            return True
+        except exception.NotFoundError as e:
+            print(f"Already fixed: Proper NotFoundError raised: {e}")
+            return False
+        except Exception as e:
+            print(f"Unexpected error: {type(e).__name__}: {e}")
+            return False
+
+
+def test_verify_settings_works():
+    """Test that verify_settings correctly handles non-existent groups"""
+    print("\nTesting verify_settings behavior...")
+    
+    with patch('gitlab.Gitlab', MockGitLabInstance):
+        try:
+            # This should work correctly and raise NotFoundError
+            gitlab_ext.GitLabAPI.verify_settings(
+                user="test-user",
+                org_name=NON_EXISTENT_GROUP,
+                base_url=BASE_URL,
+                token=TOKEN
+            )
+            print("ERROR: Expected NotFoundError but none occurred!")
+            return False
+        except exception.NotFoundError as e:
+            print(f"SUCCESS: verify_settings correctly raises NotFoundError: {e}")
+            return True
+        except Exception as e:
+            print(f"Unexpected error in verify_settings: {type(e).__name__}: {e}")
+            return False
+
+
+if __name__ == "__main__":
+    print("=== Reproducing GitLab Plugin IndexError Issue ===")
+    
+    # Test the main issue
+    indexerror_reproduced = test_indexerror_reproduction()
+    
+    # Test that verify_settings works correctly (as a comparison)
+    verify_works = test_verify_settings_works()
+    
+    print(f"\n=== Results ===")
+    print(f"IndexError reproduced: {indexerror_reproduced}")
+    print(f"verify_settings works correctly: {verify_works}")
+    
+    if indexerror_reproduced:
+        print("\nIssue successfully reproduced!")
+        sys.exit(0)
+    else:
+        print("\nCould not reproduce the issue.")
+        sys.exit(1)

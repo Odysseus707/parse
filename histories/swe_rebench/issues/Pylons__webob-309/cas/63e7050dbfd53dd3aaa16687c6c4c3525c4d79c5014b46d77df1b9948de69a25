@@ -1,0 +1,102 @@
+#!/usr/bin/env python
+"""
+Direct test of the specific lines that cause the error.
+"""
+
+import cgi
+from io import BytesIO
+
+def test_direct_decode_issue():
+    """Test the exact lines that cause the decode issue."""
+    
+    # Create a malformed multipart body that results in None field names
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create environ for FieldStorage
+    environ = {
+        'wsgi.input': BytesIO(body),
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+    
+    print("Creating FieldStorage with None field names...")
+    fs = cgi.FieldStorage(
+        fp=environ['wsgi.input'],
+        environ=environ,
+        keep_blank_values=True
+    )
+    
+    print(f"FieldStorage.list: {fs.list}")
+    if fs.list:
+        for i, field in enumerate(fs.list):
+            print(f"Field {i}: name={repr(field.name)}, value={repr(getattr(field, 'value', 'NO_VALUE'))}")
+    
+    # Simulate the exact problematic code from transcode_fs
+    print("\nSimulating the problematic decode code...")
+    
+    # This simulates the decode function from transcode_fs (Python 2 path)
+    def decode(b):
+        if b is None:
+            return b  # This is what should happen
+        return b.decode('latin1', 'strict')
+    
+    # This is the problematic line from line 1718:
+    print("Testing: field.name = decode(field.name)")
+    field = fs.list[0]  # Get the field with None name
+    print(f"Before: field.name = {repr(field.name)}")
+    
+    try:
+        # This is what currently happens (and causes the error):
+        field.name = decode(field.name)
+        print(f"After: field.name = {repr(field.name)}")
+        print("SUCCESS: decode handled None correctly")
+        return True
+    except AttributeError as e:
+        print(f"AttributeError: {e}")
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print("This is the exact error we need to fix!")
+            return False
+        return False
+
+def test_current_webob_behavior():
+    """Test what webob currently does."""
+    print("\n=== Testing current webob behavior ===")
+    
+    # Recreate the exact scenario from the issue
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    environ = {
+        'wsgi.input': BytesIO(body),
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+    
+    # Import webob
+    from webob.request import Request
+    
+    req = Request(environ)
+    print("Created request, attempting to decode...")
+    
+    try:
+        decoded = req.decode('latin1')
+        print("SUCCESS: decode worked")
+        return True
+    except Exception as e:
+        print(f"Exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == '__main__':
+    test_direct_decode_issue()
+    test_current_webob_behavior()

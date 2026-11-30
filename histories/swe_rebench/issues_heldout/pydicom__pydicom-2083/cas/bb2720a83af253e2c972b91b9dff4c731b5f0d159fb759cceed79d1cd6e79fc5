@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for LUT Descriptor validation fix.
+"""
+
+from pydicom.dataset import Dataset, FileMetaDataset, FileDataset
+from pydicom.filebase import DicomBytesIO
+from pydicom.uid import ImplicitVRLittleEndian, CTImageStorage
+
+
+def create_test_dataset():
+    """Create a basic test dataset with required metadata."""
+    file_meta = FileMetaDataset()
+    file_meta.MediaStorageSOPClassUID = CTImageStorage
+    file_meta.MediaStorageSOPInstanceUID = "1.2.3"
+    file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
+    
+    return FileDataset("test.dcm", {}, file_meta=file_meta, preamble=b"\0" * 128)
+
+
+def test_case(description, pixel_representation, lut_descriptor_values, should_succeed=True):
+    """Test a specific LUT Descriptor case."""
+    print(f"\n{description}")
+    print(f"  PixelRepresentation: {pixel_representation}")  
+    print(f"  LUT Descriptor: {lut_descriptor_values}")
+    
+    try:
+        ds = create_test_dataset()
+        ds.PixelRepresentation = pixel_representation
+        ds.LUTDescriptor = lut_descriptor_values
+        
+        fp = DicomBytesIO()
+        ds.save_as(fp, write_like_original=False)
+        
+        if should_succeed:
+            print("  ✓ SUCCESS: Dataset written without error")
+            return True
+        else:
+            print("  ✗ UNEXPECTED SUCCESS: Expected this to fail but it succeeded")
+            return False
+            
+    except Exception as e:
+        if not should_succeed:
+            print(f"  ✓ CORRECTLY FAILED: {str(e)[:80]}...")
+            return True
+        else:
+            print(f"  ✗ UNEXPECTED FAILURE: {e}")
+            return False
+
+
+def run_tests():
+    """Run comprehensive tests."""
+    print("Running comprehensive LUT Descriptor tests...")
+    print("=" * 60)
+    
+    all_passed = True
+    
+    # Test Case 1: Original reported issue - first value outside SS range
+    all_passed &= test_case(
+        "Original issue: [32768, 0, 16] with SS (first value > 32767)",
+        pixel_representation=1,  # SS
+        lut_descriptor_values=[32768, 0, 16],
+        should_succeed=True
+    )
+    
+    # Test Case 2: Second value outside SS range (should fail)
+    all_passed &= test_case(
+        "Second value violation: [100, 32768, 16] with SS (second value > 32767)", 
+        pixel_representation=1,  # SS
+        lut_descriptor_values=[100, 32768, 16],
+        should_succeed=False
+    )
+    
+    # Test Case 3: Third value outside SS range (should succeed - third不受VR限制)
+    all_passed &= test_case(
+        "Third value outside SS: [100, 0, 32768] with SS (third value > 32767)",
+        pixel_representation=1,  # SS  
+        lut_descriptor_values=[100, 0, 32768],
+        should_succeed=True
+    )
+    
+    # Test Case 4: All values valid for SS
+    all_passed &= test_case(
+        "All valid SS: [32767, -32768, 16] with SS",
+        pixel_representation=1,  # SS
+        lut_descriptor_values=[32767, -32768, 16],
+        should_succeed=True
+    )
+    
+    # Test Case 5: US case - first value outside signed range but valid for unsigned
+    all_passed &= test_case(
+        "US case: [65535, 0, 16] with US (first value > 32767 but OK for US)",
+        pixel_representation=0,  # US
+        lut_descriptor_values=[65535, 0, 16],
+        should_succeed=True
+    )
+    
+    # Test Case 6: US case - second value outside signed range but valid for unsigned
+    all_passed &= test_case(
+        "US second value: [100, 65535, 16] with US (second value > 32767 OK for US)",
+        pixel_representation=0,  # US
+        lut_descriptor_values=[100, 65535, 16],
+        should_succeed=True
+    )
+    
+    # Test Case 7: US case - second value negative (should fail for US)
+    all_passed &= test_case(
+        "US negative second: [100, -1, 16] with US (negative not OK for US)",
+        pixel_representation=0,  # US
+        lut_descriptor_values=[100, -1, 16],
+        should_succeed=False
+    )
+    
+    # Test Case 8: Edge case - minimum values
+    all_passed &= test_case(
+        "Edge case minimum: [0, -32768, 0] with SS",
+        pixel_representation=1,  # SS
+        lut_descriptor_values=[0, -32768, 0],
+        should_succeed=True
+    )
+    
+    # Test Case 9: Edge case - maximum values for US
+    all_passed &= test_case(
+        "Edge case max US: [65535, 65535, 16] with US",
+        pixel_representation=0,  # US
+        lut_descriptor_values=[65535, 65535, 16],
+        should_succeed=True
+    )
+    
+    # Test Case 10: Test that non-LUT Descriptor tags still work normally
+    print("\nTesting non-LUT Descriptor US/SS tags still work...")
+    try:
+        ds = create_test_dataset()
+        ds.PixelRepresentation = 1  # SS
+        ds.SmallestImagePixelValue = -1000  # This should still be validated as SS normally
+        fp = DicomBytesIO()
+        ds.save_as(fp, write_like_original=False)
+        print("  ✓ Non-LUT Descriptor SS tag works correctly")
+    except Exception as e:
+        print(f"  ✗ Non-LUT Descriptor SS tag failed: {e}")
+        all_passed = False
+    
+    print("\n" + "=" * 60)
+    if all_passed:
+        print("✓ ALL TESTS PASSED")
+        return True
+    else:
+        print("✗ SOME TESTS FAILED")
+        return False
+
+
+if __name__ == "__main__":
+    success = run_tests()
+    exit(0 if success else 1)

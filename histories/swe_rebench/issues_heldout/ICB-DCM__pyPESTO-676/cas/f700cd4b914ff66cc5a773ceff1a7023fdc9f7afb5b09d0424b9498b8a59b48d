@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Test cases that should produce positive differences.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def create_objective(fun, grad=None):
+    """Helper to create pypesto objective."""
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+def test_positive_differences():
+    """Create scenarios where nllh_new > nllh_old."""
+    print("=== Testing Positive Differences ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Training data: optimum at x=0, but make it challenging to fit
+    def train_obj(x):
+        return (x[0] - 0.0)**2 + 0.1 * x[0]**4  # Quartic term makes it harder
+    
+    def train_grad(x):
+        return np.array([2 * x[0] + 0.4 * x[0]**3])
+    
+    problem_training = pypesto.Problem(
+        create_objective(train_obj, train_grad),
+        lb, ub
+    )
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=5)  # More starts
+    x_opt_training = result_training.optimize_result.get_for_key('x')[0]
+    fval_training = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training optimum: x={x_opt_training[0]:.6f}, fval={fval_training:.6f}")
+    
+    # Full data: similar shape but optimum shifted, making it hard to fit both
+    def full_obj(x):
+        # Training part (optimum at 0) + Validation part (optimum at 3)
+        train_part = (x[0] - 0.0)**2 + 0.1 * x[0]**4
+        val_part = (x[0] - 3.0)**2
+        return train_part + val_part
+    
+    def full_grad(x):
+        train_grad_part = 2 * x[0] + 0.4 * x[0]**3
+        val_grad_part = 2 * (x[0] - 3.0)
+        return np.array([train_grad_part + val_grad_part])
+    
+    problem_full = pypesto.Problem(
+        create_objective(full_obj, full_grad),
+        lb, ub
+    )
+    
+    # Fit full data
+    result_full = optimize.minimize(problem_full, n_starts=5)
+    x_opt_full = result_full.optimize_result.get_for_key('x')[0]
+    fval_full = result_full.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Full data optimum: x={x_opt_full[0]:.6f}, fval={fval_full:.6f}")
+    
+    # Evaluate training optimum on full objective
+    fval_training_on_full = problem_full.objective(x_opt_training)
+    print(f"Training optimum evaluated on full data: {fval_training_on_full:.6f}")
+    
+    diff = fval_full - fval_training_on_full
+    print(f"Difference (full - training_on_full): {diff:.6f}")
+    
+    if diff > 0:
+        print("✓ Positive difference - full fit is worse than training projected to full")
+        manual_sig = chi2.sf(2 * diff, 1)
+        print(f"Expected significance: {manual_sig:.6f}")
+    else:
+        print("Negative or zero difference - full fit is better or equal")
+        print("Significance should be 1.0 (perfect consistency)")
+    
+    # Calculate actual significance
+    significance = profile.validation_profile_significance(
+        problem_full,
+        result_training,
+        result_full
+    )
+    
+    print(f"Actual significance: {significance:.6f}")
+    
+    return diff, significance
+
+
+def test_simple_case():
+    """Simple case to force positive difference."""
+    print("\n=== Simple Forced Positive Difference ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Training: simple quadratic at 0
+    def train_obj(x):
+        return x[0]**2
+    
+    problem_training = pypesto.Problem(
+        create_objective(train_obj),
+        lb, ub
+    )
+    
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_train = result_training.optimize_result.get_for_key('x')[0]
+    
+    # Full data: training + validation at 5, but we'll provide a BAD result for full data
+    def full_obj(x):
+        return x[0]**2 + (x[0] - 5)**2  # Optimum at x=2.5
+    
+    problem_full = pypesto.Problem(
+        create_objective(full_obj),
+        lb, ub
+    )
+    
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    
+    # BUT now manually create a result object with a suboptimal solution
+    # This simulates the case where optimization didn't find global optimum
+    suboptimal_x = np.array([0.0])  # Same as training optimum
+    suboptimal_fval = full_obj(suboptimal_x)
+    
+    print(f"Global optimum of full data: x={result_full.optimize_result.get_for_key('x')[0][0]:.6f}")
+    print(f"Suboptimal point: x={suboptimal_x[0]:.6f}")
+    print(f"Full data at global optimum: {result_full.optimize_result.get_for_key('fval')[0]:.6f}")  
+    print(f"Full data at suboptimal point: {suboptimal_fval:.6f}")
+    
+    # Evaluate training optimum on full
+    fval_train_on_full = problem_full.objective(x_train)
+    print(f"Training optimum on full data: {fval_train_on_full:.6f}")
+    
+    diff = suboptimal_fval - fval_train_on_full
+    print(f"Difference (suboptimal - training): {diff:.6f}")
+    
+    if diff > 0:
+        significance = chi2.sf(2 * diff, 1)
+        print(f"Expected significance: {significance:.6f}")
+        
+        # Test with manually constructed result
+        from pypesto.result import OptimizerResult, Result
+        bad_result = Result()
+        opt_result = OptimizerResult(
+            x=suboptimal_x,
+            fval=suboptimal_fval
+        )
+        bad_result.optimize_result.append(opt_result)
+        
+        actual_sig = profile.validation_profile_significance(
+            problem_full,
+            result_training,
+            bad_result  # Pass our suboptimal result
+        )
+        print(f"Actual significance: {actual_sig:.6f}")
+        return diff, actual_sig
+    
+    return diff, 1.0
+
+
+if __name__ == "__main__":
+    print("Testing positive differences...")
+    
+    diff1, sig1 = test_positive_differences()
+    diff2, sig2 = test_simple_case()
+    
+    print(f"\n=== Results ===")
+    print(f"Case 1 - Difference: {diff1:.6f}, Significance: {sig1:.6f}")
+    print(f"Case 2 - Difference: {diff2:.6f}, Significance: {sig2:.6f}")

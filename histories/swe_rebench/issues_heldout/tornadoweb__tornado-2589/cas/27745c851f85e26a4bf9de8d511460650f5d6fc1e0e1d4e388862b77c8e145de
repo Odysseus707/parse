@@ -1,0 +1,151 @@
+#!/usr/bin/env python
+"""Script to reproduce the WebSocket open coroutine exception issue."""
+
+import tornado
+import tornado.websocket
+import tornado.ioloop
+import tornado.testing
+import tornado.httpclient
+from tornado import gen
+import asyncio
+import threading
+import time
+import sys
+
+
+class SyncOpenSocket(tornado.websocket.WebSocketHandler):
+    """WebSocket handler with synchronous open method that raises exception."""
+    
+    def open(self):
+        print('sync socket opened')
+        raise Exception('bad sync')
+
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('sync closed')
+
+
+class AsyncOpenSocket(tornado.websocket.WebSocketHandler):
+    """WebSocket handler with coroutine open method that raises exception."""
+    
+    @gen.coroutine
+    def open(self):
+        print('async socket opened')
+        raise Exception('bad async')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print(message)
+
+    def on_close(self):
+        print('async closed')
+
+
+def create_application():
+    return tornado.web.Application([
+        (r"^/sync/?$", SyncOpenSocket),
+        (r"^/async/?$", AsyncOpenSocket),
+    ])
+
+
+class WebSocketTestClient:
+    """Simple WebSocket client for testing."""
+    
+    def __init__(self, url):
+        self.url = url
+        self.connected = False
+        self.closed = False
+        
+    def connect(self):
+        """Connect to WebSocket server."""
+        import websocket  # pip install websocket-client
+        try:
+            self.ws = websocket.create_connection(self.url)
+            self.connected = True
+            print(f"Connected to {self.url}")
+            return True
+        except Exception as e:
+            print(f"Failed to connect to {self.url}: {e}")
+            return False
+    
+    def send_message(self, message):
+        """Send a message."""
+        if self.connected and not self.closed:
+            try:
+                self.ws.send(message)
+                print(f"Sent: {message}")
+                return True
+            except Exception as e:
+                print(f"Failed to send message: {e}")
+                return False
+        return False
+    
+    def close(self):
+        """Close connection."""
+        if self.connected:
+            try:
+                self.ws.close()
+                self.closed = True
+                print("Connection closed")
+            except:
+                pass
+
+
+def test_sync_open():
+    """Test synchronous open method."""
+    print("\n=== Testing Synchronous Open ===")
+    app = create_application()
+    server = app.listen(8001)
+    try:
+        # Give server time to start
+        time.sleep(0.1)
+        
+        # Try to connect - this should fail and close connection
+        client = WebSocketTestClient("ws://localhost:8001/sync")
+        connected = client.connect()
+        if connected:
+            # Try to send a message - should fail with broken pipe
+            success = client.send_message("test message")
+            print(f"Message send success: {success}")
+            client.close()
+            
+    finally:
+        server.stop()
+
+
+def test_async_open():
+    """Test asynchronous open method."""
+    print("\n=== Testing Asynchronous Open ===")
+    app = create_application()
+    server = app.listen(8002)
+    try:
+        # Give server time to start
+        time.sleep(0.1)
+        
+        # Try to connect - this should fail but connection won't close properly
+        client = WebSocketTestClient("ws://localhost:8002/async")
+        connected = client.connect()
+        if connected:
+            # Try to send a message - this might succeed when it should fail
+            success = client.send_message("test message")
+            print(f"Message send success: {success}")
+            client.close()
+            
+    finally:
+        server.stop()
+
+
+if __name__ == "__main__":
+    # We need to run this with tornado's event loop
+    import tornado.platform.asyncio
+    tornado.platform.asyncio.AsyncIOMainLoop().install()
+    
+    print("Testing WebSocket open exception handling...")
+    
+    # Test both scenarios
+    test_sync_open()
+    test_async_open()
+    
+    print("\nDone.")

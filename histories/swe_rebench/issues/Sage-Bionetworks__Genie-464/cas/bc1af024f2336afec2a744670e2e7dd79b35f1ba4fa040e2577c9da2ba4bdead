@@ -1,0 +1,193 @@
+edit r8/genie_registry/clinical.py
+- def _check_int_year_consistency(
+    clinicaldf: DataFrame, cols: list, string_vals: list
+) -> str:
+    """
+    Check if vital status interval and year columns are consistent in
+    their values
+
+    Args:
+        clinicaldf: Clinical Data Frame
+        cols: Columns in the clinical data frame
+        string_vals: String values that aren't integers
+
+    Returns:
+        Error message if values and inconsistent or blank string
+    """
+    interval_col = ""
+    year_col = ""
+    for col in cols:
+        # This is assuming that interval and year columns start with
+        # INT/YEAR
+        interval_col = col if col.startswith("INT") else interval_col
+        year_col = col if col.startswith("YEAR") else year_col
+        # Return empty string is columns don't exist because this error
+        # is already handled.
+        if not process_functions.checkColExist(clinicaldf, col):
+            return ""
+
+    is_text_inconsistent = False
+    
+    # More sophisticated check for text consistency that allows 
+    # numeric + "Unknown" patterns for vital status columns
+    if len(cols) == 2 and interval_col and year_col:
+        # Check each row for valid patterns
+        invalid_rows_found = False
+        
+        for idx in clinicaldf.index:
+            row_values = clinicaldf.loc[idx, cols].tolist()
+            
+            # Count how many of the string_vals are present in this row
+            str_counts = {}
+            for str_val in string_vals:
+                str_counts[str_val] = row_values.count(str_val)
+            
+            # Check if all values in the row are the same string
+            all_same_string = len(set(row_values)) == 1
+            
+            # Check for the allowed mixed pattern: numeric + "Unknown"
+            has_unknown = str_counts.get("Unknown", 0) > 0
+            numeric_count = sum(1 for val in row_values if pd.to_numeric(val, errors='coerce') == val and not isinstance(val, str))
+            
+            # Pattern is valid if:
+            # 1. All values are the same string (existing valid case)
+            # 2. One numeric value and one "Unknown" (new allowed case)  
+            # 3. All values are among the allowed string_vals and consistent
+            is_valid_pattern = (
+                all_same_string or  # All same string
+                (has_unknown and numeric_count == 1 and str_counts.get("Unknown", 0) == 1) or  # One numeric, one Unknown
+                all(val in string_vals for val in row_values) and all_same_string  # All same allowed strings
+            )
+            
+            if not is_valid_pattern:
+                # Check if this is truly inconsistent or just needs more careful checking
+                n_total_str = sum(str_counts.values())
+                if n_total_str > 0 and n_total_str < len(cols):
+                    invalid_rows_found = True
+                    break
+        
+        # Use the original logic but be more precise about what constitutes inconsistency
+        if invalid_rows_found:
+            for str_val in string_vals:
+                # n string values per row
+                n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+                # But allow the specific case: numeric value + "Unknown" 
+                if n_str.between(0, len(cols), inclusive="neither").any():
+                    # Additional check: see if this is the allowed pattern
+                    is_allowed_pattern = False
+                    for idx in clinicaldf.index:
+                        row_vals = clinicaldf.loc[idx, cols].tolist()
+                        # Check if one is numeric and the other is "Unknown"
+                        numeric_vals = [val for val in row_vals if pd.to_numeric(val, errors='coerce') == val and not isinstance(val, str)]
+                        unknown_vals = [val for val in row_vals if val == "Unknown"]
+                        if len(numeric_vals) == 1 and len(unknown_vals) == 1:
+                            is_allowed_pattern = True
+                            break
+                    
+                    if not is_allowed_pattern:
+                        is_text_inconsistent = True
+    else:
+        # Fall back to original logic for non-vital-status cases
+        for str_val in string_vals:
+            # n string values per row
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                is_text_inconsistent = True
+
+    is_redaction_inconsistent = False
+    # Check that the redacted values are consistent
+    is_redacted_int_89 = clinicaldf[interval_col] == ">32485"
+    is_redacted_year_89 = clinicaldf[year_col] == ">89"
+    is_redacted_int = clinicaldf[interval_col] == "<6570"
+    is_redacted_year = clinicaldf[year_col] == "<18"
+    if any(is_redacted_int != is_redacted_year) or any(
+        is_redacted_int_89 != is_redacted_year_89
+    ):
+        is_redaction_inconsistent = True
+
+    col_strs = ", ".join(cols)
+    if is_text_inconsistent and is_redaction_inconsistent:
+        return (
+            "Patient: you have inconsistent redaction and text "
+            f"values in {col_strs}.\n"
+        )
+    if is_redaction_inconsistent:
+        return f"Patient: you have inconsistent redaction values in {col_strs}.\n"
+    if is_text_inconsistent:
+        return f"Patient: you have inconsistent text values in {col_strs}.\n"
+
+    return ""
++ def _check_int_year_consistency(
+    clinicaldf: DataFrame, cols: list, string_vals: list
+) -> str:
+    """
+    Check if vital status interval and year columns are consistent in
+    their values
+
+    Args:
+        clinicaldf: Clinical Data Frame
+        cols: Columns in the clinical data frame
+        string_vals: String values that aren't integers
+
+    Returns:
+        Error message if values and inconsistent or blank string
+    """
+    interval_col = ""
+    year_col = ""
+    for col in cols:
+        # This is assuming that interval and year columns start with
+        # INT/YEAR
+        interval_col = col if col.startswith("INT") else interval_col
+        year_col = col if col.startswith("YEAR") else year_col
+        # Return empty string is columns don't exist because this error
+        # is already handled.
+        if not process_functions.checkColExist(clinicaldf, col):
+            return ""
+
+    is_text_inconsistent = False
+    # Get index of all rows that have 'missing' values
+    for str_val in string_vals:
+        # n string values per row
+        n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+        if n_str.between(0, len(cols), inclusive="neither").any():
+            # SPECIAL CASE: Allow numeric year + "Unknown" INT pattern
+            # Check if this is the specific allowed inconsistency
+            is_allowed_pattern = False
+            if len(cols) == 2 and interval_col and year_col and str_val == "Unknown":
+                inconsistent_indices = n_str[n_str.between(0, len(cols), inclusive="neither")].index
+                for idx in inconsistent_indices:
+                    row_vals = clinicaldf.loc[idx, cols].tolist()
+                    # Check if one value is numeric and the other is "Unknown"
+                    numeric_count = sum(1 for val in row_vals if pd.to_numeric(val, errors='coerce') == val and not isinstance(val, str))
+                    unknown_count = row_vals.count("Unknown")
+                    if numeric_count == 1 and unknown_count == 1:
+                        is_allowed_pattern = True
+                        break
+            
+            # Only flag as inconsistent if it's NOT the allowed pattern
+            if not is_allowed_pattern:
+                is_text_inconsistent = True
+
+    is_redaction_inconsistent = False
+    # Check that the redacted values are consistent
+    is_redacted_int_89 = clinicaldf[interval_col] == ">32485"
+    is_redacted_year_89 = clinicaldf[year_col] == ">89"
+    is_redacted_int = clinicaldf[interval_col] == "<6570"
+    is_redacted_year = clinicaldf[year_col] == "<18"
+    if any(is_redacted_int != is_redacted_year) or any(
+        is_redacted_int_89 != is_redacted_year_89
+    ):
+        is_redaction_inconsistent = True
+
+    col_strs = ", ".join(cols)
+    if is_text_inconsistent and is_redaction_inconsistent:
+        return (
+            "Patient: you have inconsistent redaction and text "
+            f"values in {col_strs}.\n"
+        )
+    if is_redaction_inconsistent:
+        return f"Patient: you have inconsistent redaction values in {col_strs}.\n"
+    if is_text_inconsistent:
+        return f"Patient: you have inconsistent text values in {col_strs}.\n"
+
+    return ""

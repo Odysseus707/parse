@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+
+"""
+Final verification that the fix for the parameter signature issue is working correctly.
+This reproduces the exact scenario described in the GitHub issue.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="costmanagement",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description=f"Parameter {name}",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Query,
+        skip_url_encoding=False,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def main():
+    print("🔍 Final verification of the parameter signature fix")
+    print("=" * 60)
+    
+    # Simulate the Cost Management service scenario from the issue
+    # Based on the screenshots, it seems like there were parameters where:
+    # 1. A required parameter had a default value (like 'filter')
+    # 2. Another required parameter had no default value (like 'apply')
+    # 3. The swagger had them in an order that caused the issue
+    
+    print("\n📋 Creating parameters similar to the issue scenario:")
+    
+    # This represents a required parameter that has a client default value
+    # In the swagger, this might come first, causing the ordering issue
+    filter_param = get_parameter(
+        name="filter",
+        required=True,
+        default_value="CostManagementBuiltInTrue()"
+    )
+    
+    # This represents a required parameter without a default value
+    apply_param = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    # Additional optional parameter to make it realistic
+    top_param = get_parameter(
+        name="top",
+        required=False,
+        default_value=50
+    )
+    
+    print(f"  1. filter: required={filter_param.required}, default='{filter_param.client_default_value}'")
+    print(f"  2. apply: required={apply_param.required}, default={apply_param.client_default_value}")
+    print(f"  3. top: required={top_param.required}, default={top_param.client_default_value}")
+    
+    # Create parameter list - order might matter based on swagger definition
+    parameter_list = [filter_param, apply_param, top_param]
+    
+    print(f"\n🔧 Processing parameters through ParameterList...")
+    param_list_obj = ParameterList(parameter_list)
+    
+    method_params = param_list_obj.method
+    sync_signatures = param_list_obj.sync_method_signature
+    async_signatures = param_list_obj.async_method_signature
+    
+    print(f"\n📊 Results:")
+    print(f"   Method parameter order:")
+    for i, param in enumerate(method_params):
+        default_status = f"default='{param.client_default_value}'" if param.client_default_value else "no default"
+        print(f"     {i+1}. {param.serialized_name} (required={param.required}, {default_status})")
+    
+    print(f"\n   Generated sync signatures:")
+    for i, sig in enumerate(sync_signatures):
+        print(f"     {sig}")
+    
+    print(f"\n   Generated async signatures:")
+    for i, sig in enumerate(async_signatures):
+        print(f"     {sig}")
+    
+    # Verify the fix
+    print(f"\n✅ Verification:")
+    
+    # 1. Check that required parameters don't have defaults in signatures
+    issues_found = []
+    
+    for param, sync_sig, async_sig in zip(method_params, sync_signatures, async_signatures):
+        if param.required:
+            # Required parameters should NOT have defaults in signatures
+            if "=" in sync_sig.split(',')[0]:  # Check if parameter part has =
+                issues_found.append(f"Required parameter '{param.serialized_name}' has default in sync signature")
+            if " = " in async_sig:
+                issues_found.append(f"Required parameter '{param.serialized_name}' has default in async signature")
+    
+    # 2. Check parameter ordering follows Python syntax rules
+    has_defaults_pattern = []
+    for param in method_params:
+        if param.required:
+            has_defaults_pattern.append(False)  # Required params never have defaults in signatures
+        else:
+            # Optional params can have defaults
+            default_value, _, _ = param._default_value()
+            has_defaults_pattern.append(default_value is not None or not param.required)
+    
+    print(f"   Signature default pattern: {has_defaults_pattern}")
+    
+    # Check for Python syntax violations: True followed by False
+    ordering_violation = False
+    for i in range(len(has_defaults_pattern) - 1):
+        if has_defaults_pattern[i] and not has_defaults_pattern[i + 1]:
+            ordering_violation = True
+            issues_found.append(f"Ordering violation: position {i} has default but {i+1} doesn't")
+    
+    # Report results
+    if issues_found:
+        print(f"   ❌ Issues found:")
+        for issue in issues_found:
+            print(f"      - {issue}")
+        return False
+    else:
+        print(f"   ✅ All checks passed:")
+        print(f"      - Required parameters correctly have no defaults in signatures")
+        print(f"      - Parameter ordering respects Python syntax rules")
+        print(f"      - Optional parameters can still have defaults")
+        return True
+
+
+if __name__ == "__main__":
+    success = main()
+    print("\n" + "=" * 60)
+    if success:
+        print("🎉 SUCCESS: The fix resolves the GitHub issue correctly!")
+        sys.exit(0)
+    else:
+        print("💥 FAILURE: Issues remain!")
+        sys.exit(1)

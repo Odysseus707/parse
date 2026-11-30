@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Comprehensive test to verify the cache filename fix."""
+
+import tempfile
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import black
+from black.cache import get_cache_file, CACHE_DIR
+from black.mode import Mode
+
+
+def test_cache_filename_consistency():
+    """Test that the same mode always produces the same cache filename."""
+    
+    mode1 = Mode(
+        target_versions={black.TargetVersion.PY310},
+        line_length=88,
+        string_normalization=True,
+        preview=True
+    )
+    
+    mode2 = Mode(
+        target_versions={black.TargetVersion.PY310},
+        line_length=88,
+        string_normalization=True,
+        preview=True
+    )
+    
+    cache_file1 = get_cache_file(mode1)
+    cache_file2 = get_cache_file(mode2)
+    
+    assert cache_file1.name == cache_file2.name, "Same modes should produce same cache filenames"
+    print(f"✅ Consistency test passed: {cache_file1.name}")
+
+
+def test_cache_filename_uniqueness():
+    """Test that different modes produce different cache filenames."""
+    
+    modes = [
+        Mode(line_length=88),
+        Mode(line_length=120),
+        Mode(string_normalization=False),
+        Mode(preview=True),
+        Mode(is_pyi=True),
+        Mode(target_versions={black.TargetVersion.PY310}),
+        Mode(target_versions={black.TargetVersion.PY311}),
+    ]
+    
+    filenames = set()
+    for i, mode in enumerate(modes):
+        cache_file = get_cache_file(mode)
+        filename = cache_file.name
+        
+        assert len(filename) <= 143, f"Filename too long: {len(filename)} chars"
+        assert filename not in filenames, f"Duplicate filename detected for mode {i}"
+        filenames.add(filename)
+        
+        print(f"Mode {i}: {filename} ({len(filename)} chars)")
+
+
+def test_short_filename_length():
+    """Test that all generated filenames are short enough."""
+    
+    # Test various complex modes
+    test_modes = [
+        Mode(),  # Default
+        Mode(preview=True, unstable=True),
+        Mode(target_versions=set(black.TargetVersion)),  # All versions
+        Mode(python_cell_magics={f"magic_{i}" for i in range(50)}),  # Many magics
+        Mode(enabled_features=set(black.Preview)),  # All preview features
+        Mode(
+            target_versions={black.TargetVersion.PY310, black.TargetVersion.PY311, black.TargetVersion.PY312},
+            line_length=120,
+            string_normalization=False,
+            is_pyi=True,
+            is_ipynb=True,
+            preview=True,
+            unstable=True,
+            python_cell_magics={f"very_long_magic_name_{i}" for i in range(20)},
+            enabled_features={black.Preview.string_processing, black.Preview.multiline_string_handling}
+        )
+    ]
+    
+    for i, mode in enumerate(test_modes):
+        cache_file = get_cache_file(mode)
+        filename = cache_file.name
+        length = len(filename)
+        
+        # Should be well under the eCryptFS limit
+        assert length <= 143, f"Test mode {i}: Filename too long ({length} > 143)"
+        assert length <= 64, f"Test mode {i}: Expected much shorter filename, got {length}"
+        
+        print(f"Test mode {i}: {length} chars ✅")
+
+
+def test_actual_cache_operations():
+    """Test that cache operations still work correctly with shortened filenames."""
+    
+    mode = Mode(preview=True, line_length=100)
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cache_temp_dir = Path(temp_dir) / "black" / "test"
+        cache_temp_dir.mkdir(parents=True)
+        
+        with patch("black.cache.CACHE_DIR", cache_temp_dir):
+            cache_file = get_cache_file(mode)
+            
+            # Test that we can create and read cache files
+            cache = black.Cache.read(mode)
+            
+            # Add some dummy data
+            with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
+                f.write("print('hello world')\n")
+                src_path = Path(f.name)
+            
+            try:
+                # Test cache writing
+                cache.write([src_path])
+                
+                # Test cache reading  
+                new_cache = black.Cache.read(mode)
+                assert not new_cache.is_changed(src_path), "File should be cached"
+                
+                print("✅ Cache operations work correctly with shortened filenames")
+                
+            finally:
+                os.unlink(src_path)
+
+
+def test_filename_format():
+    """Test that filenames follow the expected format."""
+    
+    mode = Mode(preview=True)
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    
+    # Should start with "cache." and end with ".pickle"
+    assert filename.startswith("cache."), f"Wrong prefix: {filename}"
+    assert filename.endswith(".pickle"), f"Wrong suffix: {filename}"
+    
+    # Should contain exactly one dot-separated hash
+    parts = filename.split('.')
+    assert len(parts) == 3, f"Expected 3 parts, got {len(parts)}: {parts}"
+    assert parts[0] == "cache"
+    assert parts[2] == "pickle"
+    
+    # Hash part should be hexadecimal and proper length
+    hash_part = parts[1]
+    assert len(hash_part) == 32, f"Hash should be 32 chars, got {len(hash_part)}"
+    assert all(c in '0123456789abcdef' for c in hash_part), f"Hash should be hex: {hash_part}"
+    
+    print(f"✅ Filename format correct: {filename}")
+
+
+if __name__ == "__main__":
+    print("=== Comprehensive Cache Fix Verification ===\n")
+    
+    print("1. Testing consistency...")
+    test_cache_filename_consistency()
+    
+    print("\n2. Testing uniqueness...")
+    test_cache_filename_uniqueness()
+    
+    print("\n3. Testing filename length...")
+    test_short_filename_length()
+    
+    print("\n4. Testing cache operations...")
+    test_actual_cache_operations()
+    
+    print("\n5. Testing filename format...")
+    test_filename_format()
+    
+    print("\n🎉 All tests passed! The fix is working correctly.")

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""
+Debug the matrix multiplication step.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_matrix_multiplication():
+    """Debug the matrix multiplication that produces v"""
+    print("=== DEBUG MATRIX MULTIPLICATION ===")
+    
+    frequencies = np.array([382], dtype=float)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    receiver_list = [fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", data_type="ppm", component="real")]
+    
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_list = [fdem.sources.MagDipole(
+        receiver_list=receiver_list, frequency=frequencies[0], 
+        location=source_location, orientation="z", moment=1.0)]
+    
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0])
+    sigma = np.array([0.01, 0.1])
+    sigma_map = maps.IdentityMap(nP=2)
+    
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=sigma_map)
+    
+    # Set the model first
+    simulation.model = sigma
+    
+    # Compute coefficients manually
+    simulation._compute_coefficients()
+    
+    print(f"C0s shape: {simulation._C0s.shape}")
+    print(f"C1s shape: {simulation._C1s.shape}")
+    print(f"W shape: {simulation._W.shape}")
+    print(f"fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+    
+    # Get the other variables needed
+    frequencies_array = np.array(simulation.survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+    
+    print(f"i_freq: {i_freq}")
+    print(f"inv_lambs shape: {inv_lambs.shape}")
+    
+    # Compute rTE
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+    
+    from geoana.kernels.tranverse_electric_reflections import rTE_forward
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    print(f"rTE initial shape: {rTE.shape}")
+    
+    rTE = rTE[i_freq]
+    print(f"rTE after i_freq indexing shape: {rTE.shape}")
+    
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    print(f"rTE after take_along_axis shape: {rTE.shape}")
+    
+    # Check the shapes of intermediate terms
+    c0_rte = simulation._C0s * rTE
+    c1_rte = simulation._C1s * rTE
+    print(f"C0s * rTE shape: {c0_rte.shape}")
+    print(f"C1s * rTE shape: {c1_rte.shape}")
+    
+    # Now the critical multiplication
+    term1 = c0_rte @ simulation._fhtfilt.j0
+    term2 = c1_rte @ simulation._fhtfilt.j1
+    combined = term1 + term2
+    print(f"term1 shape: {term1.shape}")
+    print(f"term2 shape: {term2.shape}")
+    print(f"combined shape: {combined.shape}")
+    
+    # Final multiplication
+    v = simulation._W @ combined
+    print(f"Final v shape: {v.shape}")
+    
+    return v
+
+if __name__ == "__main__":
+    v = debug_matrix_multiplication()
+    print(f"Result v: {v}")

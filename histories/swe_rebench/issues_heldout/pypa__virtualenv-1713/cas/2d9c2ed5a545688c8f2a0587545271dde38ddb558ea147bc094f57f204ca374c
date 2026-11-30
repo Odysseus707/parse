@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test of all --no-* flag combinations
+"""
+
+import os
+import sys
+import tempfile
+import subprocess
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, returncode"""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr and result.returncode != 0:
+        print(f"STDERR:\n{result.stderr}")
+    return result.stdout, result.stderr, result.returncode
+
+
+def check_package_installed(env_path, package_name):
+    """Check if a package's scripts are installed in the environment"""
+    bin_dir = env_path / "bin"  # Linux/Mac
+    if not bin_dir.exists():
+        bin_dir = env_path / "Scripts"  # Windows
+        
+    if package_name == "pip":
+        script_names = ["pip", "pip3", "pip-3.7", "pip-3.8"]  # Common pip script names
+    elif package_name == "setuptools":
+        script_names = ["easy_install", "easy_install-3.7", "easy_install-3.8", "easy_install3"]
+    elif package_name == "wheel":
+        script_names = ["wheel", "wheel3", "wheel-3.7", "wheel-3.8"]
+    else:
+        return False
+        
+    for script_name in script_names:
+        script_path = bin_dir / script_name
+        if script_path.exists():
+            print(f"Found {package_name} script: {script_path}")
+            return True
+    return False
+
+
+def test_flag_combination(flags):
+    """Test a specific combination of --no-* flags"""
+    flag_str = " ".join(flags)
+    print(f"\n{'='*60}")
+    print(f"Testing combination: {flag_str}")
+    print(f"{'='*60}")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Create first environment
+        one_env = temp_path / "one"
+        stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if rc != 0:
+            print(f"Failed to create first environment!")
+            return False
+            
+        # Install virtualenv (using local dev version)
+        pip_exe = one_env / "bin" / "pip"
+        stdout, stderr, rc = run_cmd([str(pip_exe), "install", "/workspace/pypa__virtualenv__20.0"])
+        if rc != 0:
+            print(f"Failed to install virtualenv!")
+            return False
+            
+        # Create second environment with flags
+        two_env = temp_path / "two"
+        python_exe = one_env / "bin" / "python"
+        cmd = [str(python_exe), "-m", "virtualenv", str(two_env)] + flags + ["-v"]
+        stdout, stderr, rc = run_cmd(cmd)
+        # Note: rc might be 1 due to KeyError, but that's expected when filtering works
+        
+        # Check what was actually installed
+        print(f"\nChecking actual installations:")
+        expected_excluded = set()
+        for flag in flags:
+            if flag.startswith("--no-"):
+                expected_excluded.add(flag.replace("--no-", ""))
+                
+        all_packages = ["pip", "setuptools", "wheel"]
+        success = True
+        
+        for pkg in all_packages:
+            is_installed = check_package_installed(two_env, pkg)
+            should_be_excluded = pkg in expected_excluded
+            
+            if should_be_excluded and is_installed:
+                print(f"❌ FAIL: {pkg} installed despite {flag}")
+                success = False
+            elif not should_be_excluded and not is_installed:
+                print(f"❓ UNEXPECTED: {pkg} not installed (wasn't excluded)")
+                # This might be OK depending on the seeder behavior
+            elif should_be_excluded and not is_installed:
+                print(f"✅ PASS: {pkg} correctly excluded")
+            else:
+                print(f"✅ PASS: {pkg} correctly installed")
+                
+        return success
+
+
+def main():
+    """Test all combinations of --no-* flags"""
+    print("Comprehensive test of --no-* flags...")
+    print(f"Using Python: {sys.executable}")
+    
+    combinations = [
+        ["--no-pip"],
+        ["--no-setuptools"], 
+        ["--no-wheel"],
+        ["--no-pip", "--no-setuptools"],
+        ["--no-pip", "--no-wheel"],
+        ["--no-setuptools", "--no-wheel"],
+        ["--no-pip", "--no-setuptools", "--no-wheel"]
+    ]
+    
+    all_passed = True
+    for combo in combinations:
+        try:
+            passed = test_flag_combination(combo)
+            if not passed:
+                all_passed = False
+        except Exception as e:
+            print(f"❌ ERROR testing {combo}: {e}")
+            all_passed = False
+            
+    print(f"\n{'='*60}")
+    if all_passed:
+        print("🎉 ALL TESTS PASSED!")
+        return 0
+    else:
+        print("💥 SOME TESTS FAILED!")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the XSD -> DSA post_process_refs issue.
+
+The issue is that when parsing XSD schemas, properties that reference other 
+models via 'ref' or 'type' attributes have their references stored in 
+xsd_ref_to/xsd_type_to fields, but the actual ref_model field is not set 
+during post-processing.
+"""
+
+from spinta.manifests.xsd2.helpers import XSDReader
+from lxml import etree
+
+def test_post_process_refs_issue():
+    """Test that demonstrates the missing post_process_refs implementation."""
+    
+    # XSD schema with references between elements
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    
+    <!-- Define a complex type that will be referenced -->
+    <xs:complexType name="PersonType">
+        <xs:sequence>
+            <xs:element name="name" type="xs:string"/>
+            <xs:element name="age" type="xs:integer"/>
+        </xs:sequence>
+    </xs:complexType>
+    
+    <!-- Define an element that references the complex type -->
+    <xs:element name="person" type="PersonType"/>
+    
+    <!-- Define another element that references person via ref -->
+    <xs:element name="employee">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element ref="person"/>  <!-- This should reference the person element -->
+                <xs:element name="department" type="xs:string"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    
+</xs:schema>'''
+    
+    # Write to temporary file
+    with open('/tmp/test_schema.xsd', 'w') as f:
+        f.write(xsd_content)
+    
+    # Parse the XSD
+    reader = XSDReader('/tmp/test_schema.xsd', 'test_dataset')
+    reader.start()
+    
+    print("=== Models Found ===")
+    for i, model in enumerate(reader.models):
+        print(f"Model {i}: {model.name}")
+        print(f"  xsd_name: {model.xsd_name}")
+        print(f"  is_root_model: {model.is_root_model}")
+        print(f"  source: {model.source}")
+        
+        print("  Properties:")
+        for prop_name, prop in model.properties.items():
+            print(f"    {prop_name}:")
+            print(f"      type: {prop.type.name if prop.type else 'None'}")
+            print(f"      xsd_name: {prop.xsd_name}")
+            print(f"      xsd_ref_to: {prop.xsd_ref_to}")
+            print(f"      xsd_type_to: {prop.xsd_type_to}")
+            print(f"      ref_model: {prop.ref_model}")
+            
+            # This is the issue - ref_model should be set but it's None
+            if prop.xsd_ref_to or prop.xsd_type_to:
+                if prop.ref_model is None:
+                    print(f"      *** ISSUE: ref_model is None but should point to referenced model!")
+                else:
+                    print(f"      ref_model name: {prop.ref_model.name}")
+        print()
+    
+    print("=== Top Level Models Dictionaries ===")
+    print("top_level_element_models:", list(reader.top_level_element_models.keys()))
+    print("top_level_complex_type_models:", list(reader.top_level_complex_type_models.keys()))
+    
+    # Check if the post_process_refs worked
+    print("\n=== Checking References ===")
+    
+    # Find the employee model and its person property
+    employee_model = None
+    for model in reader.models:
+        if model.xsd_name == "employee":
+            employee_model = model
+            break
+    
+    if employee_model:
+        person_prop = None
+        for prop_name, prop in employee_model.properties.items():
+            if prop.xsd_name == "person":
+                person_prop = prop
+                break
+        
+        if person_prop:
+            print(f"Employee model person property:")
+            print(f"  xsd_ref_to: {person_prop.xsd_ref_to}")
+            print(f"  ref_model: {person_prop.ref_model}")
+            
+            if person_prop.ref_model is None:
+                print("*** BUG CONFIRMED: ref_model is not set after post-processing!")
+                return False
+            else:
+                print(f"*** SUCCESS: ref_model is set to {person_prop.ref_model.name}")
+                return True
+        else:
+            print("Could not find person property in employee model")
+    else:
+        print("Could not find employee model")
+    
+    return False
+
+if __name__ == "__main__":
+    print("Testing post_process_refs implementation...")
+    success = test_post_process_refs_issue()
+    if not success:
+        print("\n=== ISSUE REPRODUCED ===")
+        print("The post_process_refs method is not implemented correctly.")
+    else:
+        print("\n=== ISSUE RESOLVED ===")
+        print("The post_process_refs method is working correctly.")

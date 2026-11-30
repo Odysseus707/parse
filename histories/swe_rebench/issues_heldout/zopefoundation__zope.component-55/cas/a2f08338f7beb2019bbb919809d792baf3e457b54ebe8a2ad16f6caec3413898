@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Test to demonstrate that permissions are not enforced for utility factories
+"""
+
+import sys
+import os
+
+# Add the source directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility, adapter
+from zope.component.tests.test_zcml import _makeConfigContext
+from zope.component.security import protectedFactory
+
+
+class ITestUtility(Interface):
+    """Test utility interface"""
+    def sensitive_operation():
+        """Operation that should require permission"""
+
+
+@implementer(ITestUtility) 
+class TestUtilityFactory:
+    """Factory that creates test utilities"""
+    
+    def __init__(self):
+        self.state = "initialized"
+        
+    def sensitive_operation(self):
+        return "sensitive data"
+
+
+def test_utility_factory_wrapping():
+    """Test that utility factory gets wrapped with protectedFactory when permission is specified"""
+    print("Testing utility factory wrapping...")
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register utility with factory and permission
+    utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility, permission='zope.TestPermission')
+    
+    # Get the registerUtility action
+    register_action = cfg_ctx._actions[0][1]
+    factory_kwarg = register_action.get('kw', {}).get('factory')
+    
+    print(f"Original factory: {TestUtilityFactory}")
+    print(f"Registered factory: {factory_kwarg}")
+    print(f"Are they the same? {factory_kwarg is TestUtilityFactory}")
+    
+    # The issue: factory should be wrapped but it's not
+    if factory_kwarg is TestUtilityFactory:
+        print("❌ ISSUE: Factory is NOT wrapped with protectedFactory")
+        return False
+    else:
+        # Check if it's properly wrapped
+        if hasattr(factory_kwarg, 'factory') and factory_kwarg.factory is TestUtilityFactory:
+            print("✅ Factory is properly wrapped with protectedFactory")
+            return True
+        else:
+            print("❓ Factory is different but not properly wrapped")
+            return False
+
+
+def test_adapter_factory_wrapping():
+    """Test that adapter factory gets wrapped correctly for comparison"""
+    print("\nTesting adapter factory wrapping (for comparison)...")
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register adapter with factory and permission
+    adapter(cfg_ctx, factory=[TestUtilityFactory], provides=ITestUtility, for_=[Interface], permission='zope.TestPermission')
+    
+    # Find the registerAdapter action
+    adapter_action = None
+    for _, action in cfg_ctx._actions:
+        if action.get('args', [None])[0] == 'registerAdapter':
+            adapter_action = action
+            break
+    
+    if adapter_action:
+        factory_arg = adapter_action['args'][1]
+        print(f"Adapter factory: {factory_arg}")
+        print(f"Has factory attribute: {hasattr(factory_arg, 'factory')}")
+        if hasattr(factory_arg, 'factory'):
+            print(f"Original factory preserved: {factory_arg.factory is TestUtilityFactory}")
+            return True
+    
+    print("❌ Could not find proper adapter factory wrapping")
+    return False
+
+
+def test_expected_behavior():
+    """Show what the expected behavior should be"""
+    print("\nTesting expected behavior with manual protectedFactory wrapping...")
+    
+    # Manually wrap the factory as it should be done
+    wrapped_factory = protectedFactory(TestUtilityFactory, ITestUtility, 'zope.TestPermission')
+    
+    print(f"Manually wrapped factory: {wrapped_factory}")
+    print(f"Has factory attribute: {hasattr(wrapped_factory, 'factory')}")
+    if hasattr(wrapped_factory, 'factory'):
+        print(f"Original factory preserved: {wrapped_factory.factory is TestUtilityFactory}")
+    
+    # Test that it actually works
+    instance = wrapped_factory()
+    print(f"Created instance: {instance}")
+    print(f"Instance type: {type(instance)}")
+    
+    # Check if security attributes are present
+    has_security_attrs = hasattr(instance, '__Security_checker__')
+    print(f"Has security checker: {has_security_attrs}")
+    
+    return has_security_attrs
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING SECURITY ENFORCEMENT FOR UTILITY FACTORIES")  
+    print("=" * 70)
+    
+    # Test current utility behavior
+    utility_wrapped = test_utility_factory_wrapping()
+    
+    # Test adapter behavior for comparison
+    adapter_wrapped = test_adapter_factory_wrapping()
+    
+    # Show expected behavior
+    expected_works = test_expected_behavior()
+    
+    print("\n" + "=" * 70)
+    print("RESULTS:")
+    print(f"Utility factory properly wrapped: {'✅ YES' if utility_wrapped else '❌ NO'}")
+    print(f"Adapter factory properly wrapped: {'✅ YES' if adapter_wrapped else '❌ NO'}")  
+    print(f"Protected factory mechanism works: {'✅ YES' if expected_works else '❌ NO'}")
+    
+    if not utility_wrapped and adapter_wrapped and expected_works:
+        print("\n🚨 ISSUE CONFIRMED: Utilities don't wrap factories with protectedFactory")
+        print("   while adapters do, leading to security bypass!")
+        sys.exit(1)
+    elif utility_wrapped:
+        print("\n✅ No issue detected - utilities properly wrap factories")
+        sys.exit(0)
+    else:
+        print("\n⚠️ Unexpected state")
+        sys.exit(2)

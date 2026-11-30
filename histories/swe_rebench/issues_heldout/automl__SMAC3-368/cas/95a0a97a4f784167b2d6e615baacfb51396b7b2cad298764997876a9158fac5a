@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the parameter ordering issue in fmin_smac.
+"""
+
+import numpy as np
+import tempfile
+import os
+import shutil
+from smac.facade.func_facade import fmin_smac
+
+
+def to_minimize(x):
+    """Simple quadratic function to minimize."""
+    return sum((xi - 0.5) ** 2 for xi in x)
+
+
+def test_parameter_ordering():
+    """Test that demonstrates the parameter ordering issue."""
+    
+    # Test case from the issue description
+    x0 = [0.5, 20, 0.7, 0.15, 10, 0.5, 1.0, 0.1, 0.25, 1.0, 0.5]
+    bounds = [(0, 1), (5, 25), (0.1, 2.0), (0.0, 1.5), (2, 20), (0, 1), (1, 1.3), (0.001, 1), (0.001, 2), (0.05, 9), (0.2, 0.8)]
+    
+    print("Original x0:", x0)
+    print("Original bounds:", bounds)
+    print()
+    
+    # Create temporary directory for output
+    temp_dir = tempfile.mkdtemp()
+    
+    try:
+        # Run fmin_smac with a very limited search (just to create configspace)
+        x, cost, smac = fmin_smac(func=to_minimize,
+                                  x0=x0,
+                                  bounds=bounds,
+                                  maxfun=1,  # Just one evaluation
+                                  rng=3)
+        
+        # Save the configspace to file
+        scenario = smac.scenario
+        scenario.output_dir_for_this_run = temp_dir
+        scenario.output_dir = temp_dir
+        
+        # Write the configspace file
+        from smac.utils.io.output_writer import OutputWriter
+        writer = OutputWriter()
+        pcs_file = os.path.join(temp_dir, "configspace.pcs")
+        writer.write_pcs_file(scenario.cs, pcs_file)
+        
+        # Read and display the configspace file
+        print("Contents of configspace.pcs:")
+        with open(pcs_file, 'r') as f:
+            lines = f.readlines()
+            for i, line in enumerate(lines):
+                print(f"{i+1:2d}: {line.rstrip()}")
+        
+        print()
+        print("Expected order should be:")
+        for idx in range(len(bounds)):
+            name = f"x{idx + 1}"
+            lower, upper = bounds[idx]
+            default = x0[idx]
+            print(f"     {name} real [{float(lower)}, {float(upper)}] [{default}]")
+            
+        print()
+        print("Actual parameter values returned by fmin_smac:")
+        print("x =", x)
+        print("cost =", cost)
+        
+        # Check if the order is correct by comparing with x0
+        print()
+        print("Comparison of returned x vs original x0:")
+        for i in range(len(x0)):
+            print(f"  x[{i}] = {x[i]:6.3f} vs x0[{i}] = {x0[i]:6.3f} {'✓' if abs(x[i] - x0[i]) < 0.1 else '✗'}")
+        
+        # The issue is that parameters are reordered in the configspace
+        # Let's extract the parameter names from the file
+        param_names = []
+        for line in lines:
+            if 'real' in line and '[' in line:
+                # Extract parameter name (before 'real')
+                name = line.split()[0]
+                param_names.append(name)
+        
+        print()
+        print("Parameter names in configspace.pcs file:", param_names)
+        expected_names = [f"x{i+1}" for i in range(len(bounds))]
+        print("Expected parameter names in order:", expected_names)
+        
+        if param_names != expected_names:
+            print("❌ ISSUE CONFIRMED: Parameter names are in wrong order!")
+            return False
+        else:
+            print("✅ No issue detected")
+            return True
+            
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    test_parameter_ordering()

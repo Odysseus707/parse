@@ -1,0 +1,178 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility factory permission issue.
+
+This script demonstrates that utilities registered with a factory and permission
+do not get their factory wrapped with protectedFactory like adapters and subscribers do.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+from zope.configuration.exceptions import ConfigurationError
+
+
+class ITestUtility(Interface):
+    """A test utility interface."""
+    
+    def do_something():
+        """Do something."""
+
+
+@implementer(ITestUtility)
+class TestUtilityFactory(object):
+    """A test utility factory."""
+    
+    def __init__(self):
+        self.value = "test"
+        
+    def do_something(self):
+        return self.value
+
+
+def _makeConfigContext():
+    """Create a mock configuration context."""
+    class Action:
+        def __init__(self, discriminator, callable, args, kw=None):
+            self.discriminator = discriminator
+            self.callable = callable
+            self.args = args
+            self.kw = kw or {}
+
+    class ConfigContext:
+        def __init__(self):
+            self.actions = []
+            
+        def action(self, discriminator, callable, args, kw=None):
+            self.actions.append(Action(discriminator, callable, args, kw))
+            
+    return ConfigContext()
+
+
+def test_adapter_with_factory_and_permission():
+    """Test that adapter with factory and permission uses protectedFactory."""
+    from zope.component.zcml import adapter
+    
+    print("Testing adapter with factory and permission...")
+    
+    class ITarget(Interface):
+        pass
+        
+    cfg_ctx = _makeConfigContext()
+    
+    # Call adapter with factory and permission
+    try:
+        adapter(cfg_ctx, factory=[TestUtilityFactory], provides=ITarget, 
+                for_=[ITestUtility], permission='zope.View')
+        print("Adapter registration successful")
+        
+        # Check that actions were recorded
+        print(f"Number of actions: {len(cfg_ctx.actions)}")
+        for i, action in enumerate(cfg_ctx.actions):
+            print(f"Action {i}: {action.discriminator}")
+            if hasattr(action, 'kw') and action.kw:
+                print(f"  KW: {action.kw}")
+                
+    except Exception as e:
+        print(f"Error in adapter test: {e}")
+
+
+def test_subscriber_with_factory_and_permission():
+    """Test that subscriber with factory and permission uses protectedFactory."""
+    from zope.component.zcml import subscriber
+    
+    print("\nTesting subscriber with factory and permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Call subscriber with factory and permission
+    try:
+        subscriber(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility,
+                   for_=[ITestUtility], permission='zope.View')
+        print("Subscriber registration successful")
+        
+        # Check that actions were recorded
+        print(f"Number of actions: {len(cfg_ctx.actions)}")
+        for i, action in enumerate(cfg_ctx.actions):
+            print(f"Action {i}: {action.discriminator}")
+                
+    except Exception as e:
+        print(f"Error in subscriber test: {e}")
+
+
+def test_utility_with_factory_and_permission():
+    """Test that utility with factory and permission should use protectedFactory."""
+    print("\nTesting utility with factory and permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Call utility with factory and permission
+    try:
+        utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility,
+                permission='zope.View')
+        print("Utility registration successful")
+        
+        # Check that actions were recorded
+        print(f"Number of actions: {len(cfg_ctx.actions)}")
+        for i, action in enumerate(cfg_ctx.actions):
+            print(f"Action {i}: {action.discriminator}")
+            if hasattr(action, 'args'):
+                print(f"  Args: {action.args}")
+            if hasattr(action, 'kw') and action.kw:
+                print(f"  KW: {action.kw}")
+                if 'factory' in action.kw:
+                    factory = action.kw['factory']
+                    print(f"  Factory type: {type(factory)}")
+                    # Check if factory has been wrapped with protectedFactory
+                    if hasattr(factory, 'factory'):
+                        print(f"  Original factory preserved: {factory.factory is TestUtilityFactory}")
+                    else:
+                        print(f"  Factory NOT wrapped with protectedFactory!")
+                        
+    except Exception as e:
+        print(f"Error in utility test: {e}")
+
+
+def test_utility_with_component_and_permission():
+    """Test that utility with component and permission uses proxify (current behavior)."""
+    print("\nTesting utility with component and permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    component_instance = TestUtilityFactory()
+    
+    # Call utility with component and permission
+    try:
+        utility(cfg_ctx, component=component_instance, provides=ITestUtility,
+                permission='zope.View')
+        print("Utility registration with component successful")
+        
+        # Check that actions were recorded
+        print(f"Number of actions: {len(cfg_ctx.actions)}")
+        for i, action in enumerate(cfg_ctx.actions):
+            print(f"Action {i}: {action.discriminator}")
+            if hasattr(action, 'args'):
+                print(f"  Args: {action.args}")
+                # Check if component was proxified
+                if len(action.args) > 1 and action.args[1] is not None:
+                    component_arg = action.args[1]
+                    if hasattr(component_arg, '__Security_checker__'):
+                        print(f"  Component was proxified")
+                    else:
+                        print(f"  Component was NOT proxified")
+                        
+    except Exception as e:
+        print(f"Error in utility component test: {e}")
+
+
+if __name__ == "__main__":
+    print("Reproducing the utility factory permission issue...\n")
+    
+    test_adapter_with_factory_and_permission()
+    test_subscriber_with_factory_and_permission() 
+    test_utility_with_factory_and_permission()
+    test_utility_with_component_and_permission()
+    
+    print("\nSummary:")
+    print("- Adapter and Subscriber wrap factories with protectedFactory when permission is specified")
+    print("- Utility should also wrap factories with protectedFactory when permission is specified") 
+    print("- Currently, utility only proxifies components, not factories")

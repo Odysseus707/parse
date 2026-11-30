@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""
+Test the real scenario that causes the issue.
+"""
+
+import sys
+sys.path.insert(0, 'src')
+
+import lightkurve as lk
+import numpy as np
+from astropy.table import Table
+from astropy.units import Quantity
+from lightkurve.lightcurve import QColumn
+import traceback
+
+print("Testing the real scenario that causes the issue...")
+
+# The real issue is when we have a table with mixed column types
+# and then try to slice it (as remove_nans does)
+
+try:
+    # Create a table that mimics what might happen internally
+    # where some columns are direct QColumn and others are direct Quantity
+    t = Table()
+    
+    # Add a QColumn (what lightkurve normally creates)
+    t['time'] = [1, 2, 3, 4, 5]
+    t['flux'] = QColumn([1.0, 2.0, np.nan, 4.0, 5.0])
+    
+    print("Table created:")
+    for colname in t.colnames:
+        print(f"  {colname}: {type(t[colname])}")
+    
+    # Now let's manually add a direct Quantity to simulate the problem
+    # This is what might happen if some code path assigns a Quantity directly
+    t['flux_alt'] = Quantity([1.0, 2.0, 3.0, np.nan, 5.0], unit='electron/s')
+    print(f"Added flux_alt: {type(t['flux_alt'])}")
+    
+    # This table now has mixed column types internally
+    # Let's see what happens when we try to slice it (like remove_nans does)
+    
+    print("\nTesting slicing operation (like remove_nans)...")
+    # This is essentially what remove_nans does: self[~np.isnan(self[column])]
+    mask = ~np.isnan(t['flux'])  # Use the QColumn column
+    result = t[mask]  # This should trigger the error in astropy's internals
+    print("Slicing succeeded!")
+    
+    # Try with the Quantity column
+    mask2 = ~np.isnan(t['flux_alt'])  # Use the Quantity column
+    result2 = t[mask2]  # This might also trigger issues
+    print("Slicing with Quantity column succeeded!")
+    
+except Exception as e:
+    print(f"Error during slicing: {e}")
+    traceback.print_exc()
+
+print("\n" + "="*50)
+print("Now testing with the fix...")
+
+# Test if our fix prevents the issue by ensuring consistent column types
+try:
+    # Create a new table and see if our conversion logic works
+    from lightkurve.lightcurve import QTimeSeries
+    
+    qts = QTimeSeries()
+    
+    # Test converting different types of columns
+    regular_col = [1.0, 2.0, 3.0, 4.0, 5.0]
+    quantity_col = Quantity([1.0, 2.0, np.nan, 4.0, 5.0], unit='electron/s')
+    qcolumn_col = QColumn([1.0, 2.0, np.nan, 4.0, 5.0])
+    
+    print("Converting different column types:")
+    conv1 = qts._convert_col_for_table(regular_col)
+    print(f"  list -> {type(conv1)}")
+    
+    conv2 = qts._convert_col_for_table(quantity_col)
+    print(f"  Quantity -> {type(conv2)}")
+    
+    conv3 = qts._convert_col_for_table(qcolumn_col)
+    print(f"  QColumn -> {type(conv3)} (same object: {conv3 is qcolumn_col})")
+    
+    # Now create a table with consistently converted columns
+    t2 = Table()
+    t2['time'] = qts._convert_col_for_table([1, 2, 3, 4, 5])
+    t2['flux'] = qts._convert_col_for_table(Quantity([1.0, 2.0, np.nan, 4.0, 5.0], unit='electron/s'))
+    t2['flux_err'] = qts._convert_col_for_table([0.1, 0.1, 0.1, 0.1, 0.1])
+    
+    print("\nConsistently converted table:")
+    for colname in t2.colnames:
+        print(f"  {colname}: {type(t2[colname])}")
+    
+    # Now slicing should work fine
+    mask3 = ~np.isnan(t2['flux'])
+    result3 = t2[mask3]
+    print("Slicing consistently converted table succeeded!")
+    print(f"Result length: {len(result3)}")
+    
+except Exception as e:
+    print(f"Error with fix: {e}")
+    traceback.print_exc()

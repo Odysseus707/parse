@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Script to reproduce the cache filename length issue more realistically."""
+
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import black
+from black.cache import get_cache_file, CACHE_DIR
+from black.mode import Mode
+
+
+def test_filename_too_long_simulation():
+    """Simulate the filename too long error by checking against limits."""
+    
+    # Create a mode that generates a very long cache key
+    mode = Mode(
+        target_versions={black.TargetVersion.PY310, black.TargetVersion.PY311, black.TargetVersion.PY312},
+        line_length=120,  # Longer line length
+        string_normalization=True,
+        is_pyi=False,
+        is_ipynb=False,
+        skip_source_first_line=False,
+        magic_trailing_comma=True,
+        python_cell_magics={
+            "matplotlib", "plotly", "ipywidgets", "some_other_magic", 
+            "another_magic", "yet_another", "extra_magic", "more_magic"
+        },  # More magics = longer hash
+        preview=True,
+        unstable=False,
+        enabled_features={
+            black.Preview.string_processing, 
+            black.Preview.wrap_long_dict_values_in_parens,
+            black.Preview.hug_parens_with_braces_and_square_brackets,
+            black.Preview.multiline_string_handling
+        }  # More features = longer hash
+    )
+    
+    # Get the cache file path
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    
+    print(f"Generated cache filename: {filename}")
+    print(f"Filename length: {len(filename)} characters")
+    
+    # Common filesystem limits
+    limits = {
+        "eCryptFS": 143,
+        "ecryptfs (alternative)": 143,
+        "btrfs subvolume name": 255,
+        "ext4 filename": 255,
+        "NTFS": 255,
+        "APFS": 255
+    }
+    
+    exceeded_limits = []
+    for fs_name, limit in limits.items():
+        if len(filename) > limit:
+            exceeded_limits.append((fs_name, limit, len(filename) - limit))
+    
+    if exceeded_limits:
+        print("\n❌ Exceeded filesystem limits:")
+        for fs_name, limit, excess in exceeded_limits:
+            print(f"  - {fs_name}: {limit} chars (exceeds by {excess} chars)")
+        return False
+    else:
+        print("\n✅ All filesystem limits satisfied")
+        return True
+
+
+def test_edge_case_maximal_mode():
+    """Test with maximally complex mode to generate longest possible filename."""
+    
+    # Create a mode with maximum complexity
+    mode = Mode(
+        target_versions=set(black.TargetVersion),  # All versions
+        line_length=999,  # Very long line length
+        string_normalization=True,
+        is_pyi=True,
+        is_ipynb=True,
+        skip_source_first_line=True,
+        magic_trailing_comma=False,
+        python_cell_magics={f"magic_{i}" for i in range(20)},  # Many magics
+        preview=True,
+        unstable=True,
+        enabled_features=set(black.Preview)  # All preview features
+    )
+    
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    
+    print(f"\nMaximal mode cache filename: {filename}")
+    print(f"Length: {len(filename)} characters")
+    
+    return len(filename)
+
+
+def demonstrate_original_error():
+    """Show the exact filename from the original error report."""
+    
+    # Based on the error: cache.-.130.0.0.0.0.1.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.0.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.pickle
+    original_filename = "cache.-.130.0.0.0.0.1.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.0.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.pickle"
+    
+    print(f"\nOriginal error filename: {original_filename}")
+    print(f"Original filename length: {len(original_filename)} characters")
+    print(f"eCryptFS limit: 143 characters")
+    print(f"Exceeds limit by: {len(original_filename) - 143} characters")
+
+
+if __name__ == "__main__":
+    print("=== Reproducing cache filename length issue ===")
+    
+    demonstrate_original_error()
+    
+    print("\n" + "="*50)
+    test_filename_too_long_simulation()
+    
+    print("\n" + "="*50)
+    max_length = test_edge_case_maximal_mode()
+    print(f"\nMaximum observed filename length: {max_length} characters")

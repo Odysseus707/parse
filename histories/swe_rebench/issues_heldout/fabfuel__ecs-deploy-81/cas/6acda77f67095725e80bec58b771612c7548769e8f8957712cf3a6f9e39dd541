@@ -1,0 +1,97 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the timeout issue and test the fix for infinite timeout support.
+"""
+
+import sys
+from click.testing import CliRunner
+from mock.mock import patch
+
+from ecs_deploy import cli
+from tests.test_ecs import EcsTestClient, CLUSTER_NAME, SERVICE_NAME
+
+
+def test_current_timeout_behavior():
+    """Test current timeout behavior - should fail with timeout=1 and wait=2"""
+    print("Testing current timeout behavior...")
+    
+    runner = CliRunner()
+    with patch('ecs_deploy.cli.get_client') as mock_get_client:
+        # Simulate a deployment that takes 2 seconds but timeout is 1 second
+        mock_get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=2)
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '1'))
+        
+        print(f"Exit code: {result.exit_code}")
+        print(f"Output: {result.output}")
+        
+        expected_msg = "Deployment failed due to timeout"
+        if expected_msg in result.output:
+            print("✓ Current timeout behavior works as expected")
+            return True
+        else:
+            print("✗ Current timeout behavior not working as expected")
+            return False
+
+
+def test_zero_timeout_should_wait_indefinitely():
+    """Test that timeout=0 should wait indefinitely (our new feature)"""
+    print("\nTesting zero timeout behavior (should wait indefinitely)...")
+    
+    runner = CliRunner()
+    with patch('ecs_deploy.cli.get_client') as mock_get_client:
+        # Simulate a deployment that takes 2 seconds with timeout=0 (should succeed)
+        mock_get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=2)
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '0'))
+        
+        print(f"Exit code: {result.exit_code}")
+        print(f"Output: {result.output}")
+        
+        if result.exit_code == 0 and "Deployment successful" in result.output:
+            print("✓ Zero timeout allows indefinite wait")
+            return True
+        else:
+            print("✗ Zero timeout did not work as expected")
+            return False
+
+
+def test_negative_timeout_edge_case():
+    """Test negative timeout values"""
+    print("\nTesting negative timeout behavior...")
+    
+    runner = CliRunner()
+    with patch('ecs_deploy.cli.get_client') as mock_get_client:
+        # Test with timeout=-1
+        mock_get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=2)
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '-1'))
+        
+        print(f"Exit code: {result.exit_code}")
+        print(f"Output: {result.output}")
+        
+        # Negative timeouts could either be treated as 0 (infinite) or rejected
+        # For now, let's see what happens
+        return result.exit_code == 0
+
+
+if __name__ == "__main__":
+    print("Reproducing timeout issue and testing fix...")
+    
+    # Test 1: Current behavior should work
+    test1_passed = test_current_timeout_behavior()
+    
+    # Test 2: New feature - zero timeout should work (this will fail until we implement the fix)
+    test2_passed = test_zero_timeout_should_wait_indefinitely()
+    
+    # Test 3: Edge case
+    test3_passed = test_negative_timeout_edge_case()
+    
+    print(f"\nResults:")
+    print(f"Current timeout behavior: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"Zero timeout behavior: {'PASS' if test2_passed else 'FAIL'}")  
+    print(f"Negative timeout behavior: {'PASS' if test3_passed else 'FAIL'}")
+    
+    if not test2_passed:
+        print("\nExpected: Zero timeout test fails because feature is not implemented yet")
+        sys.exit(1)
+    else:
+        print("\nSuccess: All tests passed!")
+        sys.exit(0)

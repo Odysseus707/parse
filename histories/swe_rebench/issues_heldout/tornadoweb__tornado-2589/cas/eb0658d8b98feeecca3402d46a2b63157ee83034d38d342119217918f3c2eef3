@@ -1,0 +1,90 @@
+#!/usr/bin/env python
+"""Simple script to reproduce the WebSocket open coroutine exception issue."""
+
+import tornado
+import tornado.websocket
+import tornado.ioloop
+from tornado import gen
+import sys
+import traceback
+
+
+close_called_for_sync = False
+close_called_for_async = False
+
+
+class SyncOpenSocket(tornado.websocket.WebSocketHandler):
+    """WebSocket handler with synchronous open method that raises exception."""
+    
+    def open(self):
+        print('sync socket opened')
+        raise Exception('bad sync')
+
+    def on_message(self, message):
+        print('sync message:', message)
+
+    def on_close(self):
+        global close_called_for_sync
+        close_called_for_sync = True
+        print('sync closed')
+
+
+class AsyncOpenSocket(tornado.websocket.WebSocketHandler):
+    """WebSocket handler with coroutine open method that raises exception."""
+    
+    @gen.coroutine
+    def open(self):
+        print('async socket opened')
+        raise Exception('bad async')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print('async message:', message)
+
+    def on_close(self):
+        global close_called_for_async
+        close_called_for_async = True
+        print('async closed')
+
+
+def create_application():
+    return tornado.web.Application([
+        (r"^/sync/?$", SyncOpenSocket),
+        (r"^/async/?$", AsyncOpenSocket),
+    ])
+
+
+def test_behavior():
+    """Test to demonstrate the difference in behavior."""
+    print("Creating applications...")
+    
+    # Test sync version
+    print("\n=== Testing Synchronous Open (should close properly) ===")
+    app_sync = create_application()
+    server_sync = app_sync.listen(8001)
+    
+    # Test async version  
+    print("\n=== Testing Asynchronous Open (should NOT close properly) ===")
+    app_async = create_application()
+    server_async = app_async.listen(8002)
+    
+    # Give servers time to start
+    tornado.ioloop.IOLoop.current().call_later(2, lambda: tornado.ioloop.IOLoop.current().stop())
+    tornado.ioloop.IOLoop.current().start()
+    
+    server_sync.stop()
+    server_async.stop()
+    
+    print(f"\nSync close called: {close_called_for_sync}")
+    print(f"Async close called: {close_called_for_async}")
+    
+    if close_called_for_sync and not close_called_for_async:
+        print("ISSUE CONFIRMED: Async open doesn't close connection properly!")
+        return True
+    else:
+        print("Issue not reproduced")
+        return False
+
+
+if __name__ == "__main__":
+    test_behavior()

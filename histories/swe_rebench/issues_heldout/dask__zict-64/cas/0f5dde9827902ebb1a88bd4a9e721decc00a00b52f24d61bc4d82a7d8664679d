@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Targeted test to demonstrate the iterable conversion issue.
+"""
+
+import os
+import shutil
+import pickle
+import tempfile
+from unittest.mock import patch, MagicMock
+from zict import Func, File
+
+
+def test_iterable_conversion_issue():
+    """Test that demonstrates the iterable conversion issue."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="conversion_test_")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        # Mock the list append operations to track when items are converted to list
+        original_list_iadd = list.__iadd__
+        
+        conversion_count = {'count': 0}
+        
+        def tracked_iadd(self, other):
+            # Count how many times we extend a list with items
+            if hasattr(other, '__iter__') and not isinstance(other, (str, bytes)):
+                try:
+                    # Try to detect if this looks like key-value pairs
+                    items = list(other)
+                    if items and isinstance(items[0], tuple) and len(items[0]) == 2:
+                        conversion_count['count'] += len(items)
+                        print(f"CONVERSION ALERT: Converting {len(items)} items to list")
+                except:
+                    pass
+            return original_list_iadd(self, other)
+        
+        # Patch list.__iadd__ to track conversions
+        with patch.object(list, '__iadd__', side_effect=tracked_iadd, autospec=True):
+            # Create the setup
+            file_backend = File(temp_dir)
+            func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+            
+            # Create test data as a generator (most memory-efficient iterable)
+            def data_generator():
+                for i in range(50):
+                    yield (f"key_{i}", {"data": [i] * 100, "index": i})
+            
+            print("Calling update with generator...")
+            func_dict.update(data_generator())
+            
+            print(f"Total items converted to list: {conversion_count['count']}")
+            
+            # With the bug, all 50 items should be converted at once
+            # Without the bug, items should be processed one by one
+            
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def test_current_behavior_vs_expected():
+    """Compare current behavior with expected behavior."""
+    
+    temp_dir = tempfile.mkdtemp(prefix="behavior_test_")
+    print(f"\n\n=== Behavior Comparison Test ===")
+    print(f"Using temporary directory: {temp_dir}")
+    
+    try:
+        file_backend = File(temp_dir)
+        func_dict = Func(pickle.dumps, pickle.loads, file_backend)
+        
+        # Track __setitem__ calls to see processing pattern
+        original_setitem = file_backend.__setitem__
+        call_count = {'count': 0, 'batch_sizes': []}
+        current_batch = {'size': 0}
+        
+        def tracked_setitem(self, key, value):
+            call_count['count'] += 1
+            current_batch['size'] += 1
+            # print(f"Setting item {call_count['count']}: {key}")
+            return original_setitem(key, value)
+        
+        # Override __setitem__ to track calls
+        import types
+        file_backend.__setitem__ = types.MethodType(tracked_setitem, file_backend)
+        
+        # Test with moderate-sized data
+        test_data = {f"item_{i}": f"value_{i}" * 100 for i in range(20)}
+        
+        print("Calling update() on 20 items...")
+        func_dict.update(test_data)
+        
+        print(f"Total __setitem__ calls: {call_count['count']}")
+        print(f"Expected calls: 20")
+        print(f"Result: {'PASS' if call_count['count'] == 20 else 'FAIL - wrong number of calls'}")
+        
+        # Verify data integrity
+        assert len(func_dict) == 20
+        assert func_dict["item_5"] == "value_5" * 100
+        print("Data integrity: PASS")
+        
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def demonstrate_the_fix_needed():
+    """Show what the fix should accomplish."""
+    
+    print("\n\n=== What The Fix Should Accomplish ===")
+    print("CURRENT behavior:")
+    print("1. Func.update() receives iterable")
+    print("2. Passes iterable to File.update()")
+    print("3. File.update() inherits from ZictBase.update()")
+    print("4. ZictBase.update() converts iterable to list")
+    print("5. All items pickled and held in memory simultaneously")
+    print("6. Memory usage spikes, then drops when list is processed")
+    
+    print("\nEXPECTED behavior after fix:")
+    print("1. Func.update() receives iterable")
+    print("2. Passes iterable to File.update()")
+    print("3. File.update() processes items one-by-one")
+    print("4. Each item is pickled, written to disk, and released immediately")
+    print("5. Constant low memory usage throughout operation")
+    print("6. No memory spike - memory usage stays flat")
+
+
+if __name__ == "__main__":
+    test_current_behavior_vs_expected()
+    test_iterable_conversion_issue()
+    demonstrate_the_fix_needed()

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+Test the fix with a more realistic scenario that includes makeConnection.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from twisted.internet.address import IPv4Address
+from treq.content import _BodyCollector
+
+
+class MockTransport:
+    """Mock transport that tracks connection state."""
+    def __init__(self):
+        self.loseConnection_called = False
+        self.abortConnection_called = False
+        
+    def loseConnection(self):
+        self.loseConnection_called = True
+        print("MockTransport.loseConnection() called")
+        
+    def abortConnection(self):
+        self.abortConnection_called = True
+        print("MockTransport.abortConnection() called")
+
+
+class MockConnection:
+    """Mock connection object.""" 
+    def __init__(self):
+        self.transport = MockTransport()
+
+
+def test_with_make_connection():
+    """Test the fix with proper protocol lifecycle."""
+    print("Testing _BodyCollector with makeConnection...")
+    
+    # Create finished deferred
+    finished = Deferred()
+    results = []
+    failures = []
+    
+    finished.addCallback(results.append)
+    finished.addErrback(failures.append)
+    
+    # Create collector that throws exception
+    def failing_collector(data):
+        raise RuntimeError("Collector intentionally failed")
+    
+    # Create BodyCollector
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Simulate the full protocol lifecycle
+    connection = MockConnection()
+    collector.makeConnection(connection.transport)
+    
+    print(f"Transport before dataReceived: {collector.transport}")
+    
+    # Test dataReceived with failing collector
+    try:
+        collector.dataReceived(b"test data")
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except RuntimeError as e:
+        print(f"Exception correctly propagated: {e}")
+        
+    # Check if transport was closed
+    print(f"Transport loseConnection called: {connection.transport.loseConnection_called}")
+    print(f"Transport abortConnection called: {connection.transport.abortConnection_called}")
+    
+    # Check if deferred failed
+    print(f"Deferred results: {results}")
+    print(f"Deferred failures count: {len(failures)}")
+    
+    # In real Twisted, connectionLost might also be called after dataReceived exception
+    # But our fix should have already closed the connection
+    
+    success = (connection.transport.loseConnection_called and len(failures) > 0)
+    
+    if success:
+        print("SUCCESS: Fix works correctly with real protocol lifecycle")
+    else:
+        print("FAILURE: Fix not working as expected")
+        
+    return success
+
+
+def test_normal_with_make_connection():
+    """Test normal operation with proper protocol lifecycle."""
+    print("\nTesting normal _BodyCollector with makeConnection...")
+    
+    # Create finished deferred
+    finished = Deferred()
+    results = []
+    failures = []
+    
+    finished.addCallback(results.append)
+    finished.addErrback(failures.append)
+    
+    # Create normal collector
+    data_received = []
+    def normal_collector(data):
+        data_received.append(data)
+    
+    # Create BodyCollector
+    collector = _BodyCollector(finished, normal_collector)
+    
+    # Simulate the full protocol lifecycle
+    connection = MockConnection()
+    collector.makeConnection(connection.transport)
+    
+    # Test normal dataReceived
+    collector.dataReceived(b"chunk1")
+    collector.dataReceived(b"chunk2")
+    
+    # Simulate connection completion
+    collector.connectionLost(Failure(ResponseDone()))
+    
+    print(f"Data received: {data_received}")
+    print(f"Deferred results: {results}")
+    print(f"Deferred failures: {failures}")
+    
+    success = (data_received == [b"chunk1", b"chunk2"] and 
+               len(results) == 1 and len(failures) == 0)
+    
+    if success:
+        print("SUCCESS: Normal operation works correctly")
+    else:
+        print("FAILURE: Normal operation broken")
+        
+    return success
+
+
+if __name__ == "__main__":
+    print("Testing _BodyCollector with realistic protocol lifecycle...")
+    
+    fix_works = test_with_make_connection()
+    normal_works = test_normal_with_make_connection()
+    
+    print(f"\nResults:")
+    print(f"Fix works with real protocol lifecycle: {fix_works}")
+    print(f"Normal operation works: {normal_works}")
+    
+    if fix_works and normal_works:
+        print("\nALL TESTS PASSED!")
+    else:
+        print("\nSOME TESTS FAILED!")

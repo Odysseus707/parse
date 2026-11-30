@@ -1,0 +1,205 @@
+edit r5/poetry_plugin_mono_repo_deps/plugin.py
+- def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
++ def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
+
+
+def modify_pyproject_toml_content(content: str, config: Config, poetry: Poetry) -> str:
+    """
+    Modify pyproject.toml content to replace path dependencies with named dependencies.
+    
+    Args:
+        content: Original pyproject.toml content as string
+        config: Plugin configuration
+        poetry: Poetry instance
+    
+    Returns:
+        Modified pyproject.toml content as string
+    """
+    try:
+        import tomlkit
+        
+        # Parse the TOML content
+        doc = tomlkit.parse(content)
+        
+        # Navigate to [tool.poetry.dependencies]
+        if "tool" in doc and "poetry" in doc["tool"] and "dependencies" in doc["tool"]["poetry"]:
+            dependencies = doc["tool"]["poetry"]["dependencies"]
+            
+            # Get locked repository to find versions
+            locked_repository = poetry._locker.locked_repository()
+            
+            # Process each dependency
+            modified_deps = {}
+            for dep_name, dep_value in dependencies.items():
+                # Check if this is a path dependency that should be replaced
+                should_replace = False
+                path_value = None
+                
+                if isinstance(dep_value, dict) and "path" in dep_value:
+                    # This is a path dependency, check if it should be replaced
+                    dep_obj = Dependency(dep_name, "*")  # dummy dependency for checking
+                    dep_obj._source_type = "directory" if "develop" in dep_value else "file"
+                    if "develop" in dep_value:
+                        dep_obj._develop = dep_value.get("develop", False)
+                    
+                    should_replace = is_to_be_replaced_dependency(config, dep_obj)
+                    path_value = dep_value.get("path")
+                
+                if should_replace:
+                    # Find the locked package to get its version
+                    package = find_package(locked_repository, dep_name)
+                    if package is not None:
+                        # Create named dependency constraint
+                        version_constraint = config.constraint + package.version.text
+                        modified_deps[dep_name] = version_constraint
+                    else:
+                        # Keep original if we can't find version
+                        modified_deps[dep_name] = dep_value
+                else:
+                    # Keep original dependency
+                    modified_deps[dep_name] = dep_value
+            
+            # Update the dependencies in the document
+            for dep_name, dep_value in modified_deps.items():
+                dependencies[dep_name] = dep_value
+        
+        # Return the modified content
+        return tomlkit.dumps(doc)
+        
+    except Exception as e:
+        # If anything goes wrong, return original content
+        # This ensures the build doesn't break if our modification fails
+        return content
+
+
+class MonoRepoDepsSdistBuilderMixin:
+    """Mixin to modify SdistBuilder behavior for mono-repo dependencies."""
+    
+    def build(self, target_dir=None):  # type: ignore
+        """Override build method to modify pyproject.toml content."""
+        # Store original build method for potential fallback
+        super_build = super().build  # type: ignore
+        
+        # Check if we should modify pyproject.toml
+        try:
+            # Try to get plugin config - if this fails, use original build
+            from poetry.console.application import Application
+            import inspect
+            
+            # Try to get the application instance from various places
+            poetry_instance = getattr(self, '_poetry', None)
+            if poetry_instance is None:
+                # Fallback - use original build
+                return super_build(target_dir)
+            
+            config = load_config(poetry_instance)
+            if config is None:
+                # Plugin not enabled - use original build
+                return super_build(target_dir)
+            
+            # Temporarily store original method
+            original_find_files = self.find_files_to_add
+            
+            # Override the build method to modify pyproject.toml handling
+            return self._build_with_modified_pyproject(target_dir, config)
+            
+        except Exception:
+            # If anything goes wrong, fall back to original build
+            return super_build(target_dir)
+    
+    def _build_with_modified_pyproject(self, target_dir, config):  # type: ignore
+        """Build with modified pyproject.toml handling."""
+        # Import here to avoid circular imports
+        from poetry.core.masonry.builders.sdist import SdistBuilder
+        from poetry.core.masonry.builders.builder import BuildIncludeFile
+        
+        # Call parent build but with modified file handling
+        return self._custom_build(target_dir, config)
+    
+    def _custom_build(self, target_dir, config):  # type: ignore
+        """Custom build implementation that modifies pyproject.toml."""
+        import logging
+        from pathlib import Path
+        from gzip import GzipFile
+        from poetry.core.masonry.utils.helpers import distribution_name
+        
+        logger = logging.getLogger(__name__)
+        
+        logger.info("Building <info>sdist</info> with mono-repo deps plugin")
+        target_dir = Path(target_dir) if target_dir else self.default_target_dir  # type: ignore
+
+        if not target_dir.exists():
+            target_dir.mkdir(parents=True)
+
+        name = distribution_name(self._package.name)  # type: ignore
+        target = target_dir / f"{name}-{self._meta.version}.tar.gz"  # type: ignore
+        gz = GzipFile(target.as_posix(), mode="wb", mtime=getattr(self, '_archive_mtime', None))  # type: ignore
+        tar = tarfile.TarFile(
+            target.as_posix(), mode="w", fileobj=gz, format=tarfile.PAX_FORMAT
+        )
+
+        try:
+            tar_dir = f"{name}-{self._meta.version}"  # type: ignore
+
+            files_to_add = self.find_files_to_add(exclude_build=False)  # type: ignore
+
+            for file in sorted(files_to_add, key=lambda x: x.relative_to_source_root()):
+                tar_info = tar.gettarinfo(
+                    str(file.path),
+                    arcname=pjoin(tar_dir, str(file.relative_to_source_root())),
+                )
+                tar_info = self.clean_tarinfo(tar_info)  # type: ignore
+
+                if tar_info.isreg():
+                    # Special handling for pyproject.toml
+                    if file.path.name == "pyproject.toml":
+                        # Read original content
+                        with file.path.open("rb") as f:
+                            original_content = f.read()
+                        
+                        # Convert to string for modification
+                        try:
+                            content_str = original_content.decode('utf-8')
+                            # Modify the content
+                            modified_content_str = modify_pyproject_toml_content(content_str, config, self._poetry)  # type: ignore
+                            modified_content = modified_content_str.encode('utf-8')
+                            
+                            # Update tar info with new size
+                            tar_info.size = len(modified_content)
+                            tar_info = self.clean_tarinfo(tar_info)  # type: ignore
+                            
+                            # Add modified content to tar
+                            tar.addfile(tar_info, BytesIO(modified_content))
+                        except Exception:
+                            # If modification fails, use original content
+                            tar.addfile(tar_info, BytesIO(original_content))
+                    else:
+                        # Handle other files normally
+                        with file.path.open("rb") as f:
+                            tar.addfile(tar_info, f)
+                else:
+                    tar.addfile(tar_info)  # Symlinks & ?
+
+            # Add setup.py if needed
+            if self._poetry.package.build_should_generate_setup():  # type: ignore
+                setup = self.build_setup()  # type: ignore
+                self.add_file_to_tar(tar, pjoin(tar_dir, "setup.py"), setup)  # type: ignore
+
+            # Add PKG-INFO
+            pkg_info = self.build_pkg_info()  # type: ignore
+            self.add_file_to_tar(tar, pjoin(tar_dir, "PKG-INFO"), pkg_info)  # type: ignore
+            
+        finally:
+            tar.close()
+            gz.close()
+
+        logger.info(f"Built <comment>{target.name}</comment>")
+        return target

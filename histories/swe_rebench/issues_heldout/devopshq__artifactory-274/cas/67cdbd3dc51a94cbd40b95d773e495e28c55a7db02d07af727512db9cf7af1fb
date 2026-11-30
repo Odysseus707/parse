@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the fix
+"""
+
+import sys
+import io
+from unittest.mock import patch, MagicMock
+
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+import artifactory
+
+
+def test_explode_archive_atomic_with_parameters():
+    """Test explode_archive_atomic with parameters also triggers the fix"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.tar")
+    pathobj.drive = "http://server/artifactory"
+    
+    # Track calls
+    rest_put_stream_calls = []
+    set_properties_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+        
+    def mock_set_properties(pathobj_param, props, recursive):
+        set_properties_calls.append({
+            'pathobj': pathobj_param,
+            'props': props,
+            'recursive': recursive,
+        })
+        return "OK"
+    
+    # Apply patches
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        with patch.object(accessor, 'set_properties', side_effect=mock_set_properties):
+            
+            # Create file object
+            fobj = io.BytesIO(b"test content")
+            
+            # Test explode_archive_atomic with parameters
+            accessor.deploy(
+                pathobj=pathobj,
+                fobj=fobj,
+                parameters={"rpm.architecture": "x86_64"},
+                explode_archive_atomic=True
+            )
+            
+            # Verify exactly 1 rest_put_stream call (upload) and 1 set_properties call
+            assert len(rest_put_stream_calls) == 1
+            assert len(set_properties_calls) == 1
+            
+            # Verify upload call has atomic header but no parameters in URL
+            upload_call = rest_put_stream_calls[0]
+            assert upload_call['url'] == "http://server/artifactory/repo/test.tar"
+            assert ';rpm.architecture=x86_64' not in upload_call['url']  # Parameters should NOT be in URL
+            assert upload_call['headers']['X-Explode-Archive-Atomic'] == 'true'  # Atomic header should be present
+            
+            # Verify properties call
+            props_call = set_properties_calls[0]
+            assert props_call['props'] == {"rpm.architecture": "x86_64"}
+            
+            print("✅ Test passed: explode_archive_atomic with parameters handled correctly")
+
+
+def test_both_explode_flags_with_parameters():
+    """Test both explode_archive and explode_archive_atomic with parameters"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.tar")
+    pathobj.drive = "http://server/artifactory"
+    
+    # Track calls
+    rest_put_stream_calls = []
+    set_properties_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+        
+    def mock_set_properties(pathobj_param, props, recursive):
+        set_properties_calls.append({
+            'pathobj': pathobj_param,
+            'props': props,
+            'recursive': recursive,
+        })
+        return "OK"
+    
+    # Apply patches
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        with patch.object(accessor, 'set_properties', side_effect=mock_set_properties):
+            
+            # Create file object
+            fobj = io.BytesIO(b"test content")
+            
+            # Test both explode flags with parameters
+            accessor.deploy(
+                pathobj=pathobj,
+                fobj=fobj,
+                parameters={"custom.param": "value"},
+                explode_archive=True,
+                explode_archive_atomic=True
+            )
+            
+            # Verify exactly 1 rest_put_stream call (upload) and 1 set_properties call
+            assert len(rest_put_stream_calls) == 1
+            assert len(set_properties_calls) == 1
+            
+            # Verify upload call has both headers but no parameters in URL
+            upload_call = rest_put_stream_calls[0]
+            assert upload_call['url'] == "http://server/artifactory/repo/test.tar"
+            assert ';custom.param=value' not in upload_call['url']  # Parameters should NOT be in URL
+            assert upload_call['headers']['X-Explode-Archive'] == 'true'  # Archive header should be present
+            assert upload_call['headers']['X-Explode-Archive-Atomic'] == 'true'  # Atomic header should be present
+            
+            # Verify properties call
+            props_call = set_properties_calls[0]
+            assert props_call['props'] == {"custom.param": "value"}
+            
+            print("✅ Test passed: Both explode flags with parameters handled correctly")
+
+
+def test_empty_parameters():
+    """Test that empty parameters don't trigger the special logic"""
+    
+    # Setup
+    accessor = artifactory._ArtifactoryAccessor()
+    
+    # Mock path object
+    pathobj = MagicMock()
+    pathobj.__str__ = MagicMock(return_value="http://server/artifactory/repo/test.tar")
+    
+    # Track calls
+    rest_put_stream_calls = []
+    
+    def mock_rest_put_stream(url, fobj, **kwargs):
+        rest_put_stream_calls.append({
+            'url': url,
+            'headers': kwargs.get('headers', {}),
+        })
+        return ("OK", 201)
+    
+    # Apply patch
+    with patch.object(accessor, 'rest_put_stream', side_effect=mock_rest_put_stream):
+        
+        # Create file object
+        fobj = io.BytesIO(b"test content")
+        
+        # Test empty parameters with explode
+        accessor.deploy(
+            pathobj=pathobj,
+            fobj=fobj,
+            parameters={},  # Empty parameters
+            explode_archive=True
+        )
+        
+        # Should use normal path since parameters is falsy
+        assert len(rest_put_stream_calls) == 1
+        upload_call = rest_put_stream_calls[0]
+        assert upload_call['url'] == "http://server/artifactory/repo/test.tar"  # Clean URL
+        assert upload_call['headers']['X-Explode-Archive'] == 'true'  # Explode header should be present
+        
+        print("✅ Test passed: Empty parameters don't trigger special logic")
+
+
+if __name__ == "__main__":
+    print("Running edge case tests for deploy fix...")
+    
+    try:
+        test_explode_archive_atomic_with_parameters()
+        test_both_explode_flags_with_parameters()
+        test_empty_parameters()
+        
+        print("\n🎉 ALL EDGE CASE TESTS PASSED!")
+        sys.exit(0)
+    except Exception as e:
+        print(f"\n❌ EDGE CASE TEST FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Test script to verify validation interval properties mentioned in the issue.
+
+The issue asks to check:
+1. If the prediction for `x_opt` leads to the significance `1`
+2. If the significance approaches zero for larger and larger deviations
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def simple_quadratic_objective(optimum_location):
+    """
+    Returns an objective for the function f(x) = (x - optimum_location)^2
+    """
+    def f(x):
+        return np.sum((x[0] - optimum_location)**2)
+
+    def grad(x):
+        return 2 * (x - optimum_location)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_significance_at_optimum():
+    """Test that significance = 1 when validating at the optimum."""
+    print("=== Testing significance at optimum ===")
+    
+    # Create a simple 1D optimization problem
+    lb = np.array([-5.0])
+    ub = np.array([5.0])
+    
+    # Training data problem with optimum at x=0
+    problem_training = pypesto.Problem(
+        simple_quadratic_objective(0.0),
+        lb, ub
+    )
+    
+    # Fit to get the optimal parameters
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    fval_opt = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Optimal parameters: {x_opt}")
+    print(f"Optimal function value: {fval_opt}")
+    
+    # Now create a "full data" problem that's the same as training data
+    # This simulates validating the optimal parameters against the same data
+    problem_full_same = pypesto.Problem(
+        simple_quadratic_objective(0.0),  # Same objective
+        lb, ub
+    )
+    
+    # Get result for full data (should be same since same objective)
+    result_full_same = optimize.minimize(problem_full_same, n_starts=1)
+    
+    # Compute significance when validating the optimal parameters against the same data
+    significance = profile.validation_profile_significance(
+        problem_full_same,
+        result_training,
+        result_full_same
+    )
+    
+    print(f"Significance when validating at optimum: {significance}")
+    print(f"Expected significance: 1.0")
+    print(f"Difference from 1.0: {abs(significance - 1.0)}")
+    
+    # This should be close to 1.0
+    assert abs(significance - 1.0) < 1e-10, f"Significance should be 1.0, got {significance}"
+    print("✓ Test passed: significance = 1 at optimum")
+
+
+def test_significance_approaches_zero():
+    """Test that significance approaches 0 for larger deviations."""
+    print("\n=== Testing significance approaches zero ===")
+    
+    # Create a simple 1D optimization problem
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Training data problem with optimum at x=0
+    problem_training = pypesto.Problem(
+        simple_quadratic_objective(0.0),
+        lb, ub
+    )
+    
+    # Fit to get the optimal parameters
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    
+    print(f"Optimal parameters: {x_opt}")
+    
+    # Test with increasing deviations from optimum
+    deviations = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+    significances = []
+    
+    for deviation in deviations:
+        # Create validation data that prefers a different optimum
+        problem_full_deviated = pypesto.Problem(
+            simple_quadratic_objective(deviation),  # Objective prefers x=deviation
+            lb, ub
+        )
+        
+        # Get result for full data
+        result_full_deviated = optimize.minimize(problem_full_deviated, n_starts=1)
+        
+        # Compute significance
+        significance = profile.validation_profile_significance(
+            problem_full_deviated,
+            result_training,
+            result_full_deviated
+        )
+        
+        significances.append(significance)
+        print(f"Deviation: {deviation:5.1f}, Significance: {significance:.6f}")
+    
+    # Check that significance decreases with larger deviations
+    print("\nChecking monotonic decrease:")
+    for i in range(len(significances) - 1):
+        if significances[i] >= significances[i + 1]:
+            print(f"✓ {significances[i]:.6f} >= {significances[i + 1]:.6f}")
+        else:
+            print(f"✗ {significances[i]:.6f} < {significances[i + 1]:.6f} - MONOTONICITY VIOLATED!")
+    
+    # Check that last significance is close to 0
+    final_significance = significances[-1]
+    print(f"\nFinal significance (deviation=10.0): {final_significance}")
+    print(f"This should be close to 0")
+    
+    # Note: We won't assert this strictly because it depends on the statistical properties
+    # but we can check that it's reasonably small
+    if final_significance < 0.1:
+        print("✓ Final significance is reasonably small (< 0.1)")
+    else:
+        print(f"⚠ Final significance {final_significance} might be too large")
+
+
+if __name__ == "__main__":
+    print("Testing validation interval properties...")
+    test_significance_at_optimum()
+    test_significance_approaches_zero()
+    print("\nAll tests completed!")

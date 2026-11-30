@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the nesting directories issue.
+
+This script demonstrates the current behavior where:
+1. With precreate_dirs=True: store creation is slow but storing is fast
+2. With precreate_dirs=False: store creation is fast but storing might be slow due to mkdir operations
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_current_behavior():
+    """Test the current behavior with precreate_dirs settings."""
+    
+    # Test with precreate_dirs = True (current default)
+    print("=== Testing with precreate_dirs = True ===")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        # Create backend with precreate_dirs = True
+        backend_true = PosixFS(tmp_path / "store_true")
+        backend_true.precreate_dirs = True
+        
+        # Time store creation
+        start_time = time.time()
+        store_true = Store(backend=backend_true, levels={"test/": [2]})
+        store_true.create()
+        creation_time_true = time.time() - start_time
+        print(f"Store creation time (precreate_dirs=True): {creation_time_true:.4f}s")
+        
+        # Time storing operations
+        start_time = time.time()
+        with store_true as store:
+            for i in range(10):
+                key = f"test/{i:032x}"  # hex key for nesting
+                store.store(key, b"test data")
+        store_time_true = time.time() - start_time
+        print(f"Storing 10 items time (precreate_dirs=True): {store_time_true:.4f}s")
+        
+        # Clean up
+        store_true.destroy()
+    
+    # Test with precreate_dirs = False 
+    print("\n=== Testing with precreate_dirs = False ===")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        # Create backend with precreate_dirs = False
+        backend_false = PosixFS(tmp_path / "store_false")
+        backend_false.precreate_dirs = False
+        
+        # Time store creation
+        start_time = time.time()
+        store_false = Store(backend=backend_false, levels={"test/": [2]})
+        store_false.create()
+        creation_time_false = time.time() - start_time
+        print(f"Store creation time (precreate_dirs=False): {creation_time_false:.4f}s")
+        
+        # Time storing operations
+        start_time = time.time()
+        with store_false as store:
+            for i in range(10):
+                key = f"test/{i:032x}"  # hex key for nesting
+                store.store(key, b"test data")
+        store_time_false = time.time() - start_time
+        print(f"Storing 10 items time (precreate_dirs=False): {store_time_false:.4f}s")
+        
+        # Clean up
+        store_false.destroy()
+    
+    print(f"\nComparison:")
+    print(f"Creation time ratio (True/False): {creation_time_true/creation_time_false:.2f}x")
+    print(f"Store time ratio (True/False): {store_time_true/store_time_false:.2f}x")
+
+
+def test_missing_directory_error():
+    """Test what happens when directories are missing."""
+    print("\n=== Testing missing directory behavior ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        
+        # Create backend with precreate_dirs = False
+        backend = PosixFS(tmp_path / "store")
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"test/": [2]})
+        store.create()
+        
+        try:
+            with store as store_obj:
+                # Try to store with deep nesting without pre-creating directories
+                key = "test/deeply/nested/key/0123456789abcdef0123456789abcdef"
+                print(f"Attempting to store key: {key}")
+                
+                # This should work because the backend handles directory creation
+                store_obj.store(key, b"test data")
+                print("Successfully stored data!")
+                
+                # Verify we can load it back
+                data = store_obj.load(key)
+                print(f"Loaded data: {data}")
+                
+        except Exception as e:
+            print(f"Error occurred: {type(e).__name__}: {e}")
+        finally:
+            store.destroy()
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_missing_directory_error()

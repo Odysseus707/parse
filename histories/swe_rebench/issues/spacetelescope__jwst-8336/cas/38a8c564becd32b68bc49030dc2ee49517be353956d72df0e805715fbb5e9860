@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+Isolate the propagation logic to test it independently
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+
+# Define constants
+GOOD = dqflags.pixel["GOOD"]
+DNU = dqflags.pixel["DO_NOT_USE"] 
+CHLO = dqflags.pixel["CHARGELOSS"]
+CHLO_DNU = CHLO + DNU
+
+def test_propagation_logic_only():
+    """Test just the propagation logic"""
+    print("Testing propagation logic in isolation...")
+    
+    # Create test data
+    n_ints, n_grps, n_rows, n_cols = 1, 4, 2, 2
+    gdq = np.zeros(shape=(n_ints, n_grps, n_rows, n_cols), dtype=np.uint8)
+    
+    # Manually set up the initial flags as they would be after threshold checking
+    # Pixel [0,0]: group 1 exceeds threshold
+    gdq[0, 1, 0, 0] = CHLO_DNU  # Group 1 flagged
+    
+    # Pixel [0,1]: group 2 exceeds threshold  
+    gdq[0, 2, 0, 1] = CHLO_DNU  # Group 2 flagged
+    
+    print("Initial GDQ state:")
+    print("Pixel [0,0]:", gdq[0, :, 0, 0])
+    print("Pixel [0,1]:", gdq[0, :, 0, 1])
+    print("Pixel [1,0]:", gdq[0, :, 1, 0])
+    print("Pixel [1,1]:", gdq[0, :, 1, 1])
+    
+    # Apply JUST the propagation logic
+    new_gdq = gdq.copy()
+    
+    # Propagate CHARGELOSS flag to all subsequent groups in each ramp
+    # For each integration and pixel, if group n is flagged as CHARGELOSS,
+    # then all groups n+k (where k >= 0 and n+k < n_grps) should also be flagged
+    for integ in range(n_ints):
+        for row in range(n_rows):
+            for col in range(n_cols):
+                # Find groups that are flagged as CHARGELOSS in this pixel
+                chargeloss_groups = np.where(np.bitwise_and(new_gdq[integ, :, row, col], CHLO))[0]
+                if len(chargeloss_groups) > 0:
+                    # Get the first group that was flagged as CHARGELOSS
+                    first_chargeloss_group = chargeloss_groups[0]
+                    # Propagate CHARGELOSS flag to all subsequent groups
+                    for grp in range(first_chargeloss_group + 1, n_grps):
+                        # Only flag groups that are not already flagged as DNU
+                        if not (new_gdq[integ, grp, row, col] & DNU):
+                            new_gdq[integ, grp, row, col] = np.bitwise_or(
+                                new_gdq[integ, grp, row, col], CHLO | DNU)
+    
+    print("\nAfter propagation:")
+    print("Pixel [0,0]:", new_gdq[0, :, 0, 0])
+    print("Pixel [0,1]:", new_gdq[0, :, 0, 1])
+    print("Pixel [1,0]:", new_gdq[0, :, 1, 0])
+    print("Pixel [1,1]:", new_gdq[0, :, 1, 1])
+    
+    # Check expectations
+    expected_00 = [0, CHLO_DNU, CHLO_DNU, CHLO_DNU]
+    expected_01 = [0, 0, CHLO_DNU, CHLO_DNU]
+    expected_10 = [0, 0, 0, 0]
+    expected_11 = [0, 0, 0, 0]
+    
+    success_00 = np.array_equal(new_gdq[0, :, 0, 0], expected_00)
+    success_01 = np.array_equal(new_gdq[0, :, 0, 1], expected_01)
+    success_10 = np.array_equal(new_gdq[0, :, 1, 0], expected_10)
+    success_11 = np.array_equal(new_gdq[0, :, 1, 1], expected_11)
+    
+    print(f"\nResults:")
+    print(f"Pixel [0,0]: {'✅ PASS' if success_00 else '❌ FAIL'} (got {list(new_gdq[0, :, 0, 0])}, expected {expected_00})")
+    print(f"Pixel [0,1]: {'✅ PASS' if success_01 else '❌ FAIL'} (got {list(new_gdq[0, :, 0, 1])}, expected {expected_01})")
+    print(f"Pixel [1,0]: {'✅ PASS' if success_10 else '❌ FAIL'} (got {list(new_gdq[0, :, 1, 0])}, expected {expected_10})")
+    print(f"Pixel [1,1]: {'✅ PASS' if success_11 else '❌ FAIL'} (got {list(new_gdq[0, :, 1, 1])}, expected {expected_11})")
+    
+    return success_00 and success_01 and success_10 and success_11
+
+if __name__ == "__main__":
+    test_propagation_logic_only()

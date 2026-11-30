@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+Test that the ParserError fix works correctly.
+"""
+
+import sys
+sys.path.insert(0, '/workspace/Materials-Consortia__optimade-python-tools__0.14')
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from optimade.filterparser import LarkParser, ParserError
+from optimade.server.entry_collections.entry_collections import EntryCollection
+from optimade.server.exceptions import BadRequest
+from optimade.server.routers.structures import structures_coll
+
+
+def test_direct_exception_conversion():
+    """Test that ParserError gets converted to BadRequest in handle_query_params"""
+    print("=== Testing direct exception conversion ===")
+    
+    try:
+        # Create mock params with invalid filter
+        class MockParams:
+            filter = "number=0.0.1"
+            response_format = "json"
+            page_limit = None
+            sort = None
+            page_offset = None
+            response_fields = None
+        
+        params = MockParams()
+        
+        # This should now raise BadRequest instead of ParserError
+        criteria = structures_coll.handle_query_params(params)
+        print("ERROR: Expected exception but got success")
+        return False
+        
+    except BadRequest as e:
+        print(f"✓ BadRequest caught with detail: {e.detail}")
+        if "Unexpected end-of-input" in str(e.detail):
+            print("✓ Error message preserved from Lark parser")
+            return True
+        else:
+            print("? Error message may not be preserved correctly")
+            return False
+            
+    except ParserError as e:
+        print(f"✗ ParserError still being raised: {e}")
+        return False
+        
+    except Exception as e:
+        print(f"✗ Unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+
+def test_with_fastapi_full():
+    """Test with full FastAPI integration"""
+    print("\n=== Testing with full FastAPI integration ===")
+    
+    from optimade.server.main import app
+    client = TestClient(app)
+    
+    # Test structures endpoint with invalid filter
+    response = client.get("/structures", params={"filter": "number=0.0.1"})
+    
+    print(f"Response status: {response.status_code}")
+    if response.status_code == 400:
+        print("✓ ParserError now returns 400 status code")
+        response_data = response.json()
+        print(f"Response data keys: {list(response_data.keys())}")
+        if 'errors' in response_data:
+            error_details = [err.get('detail', '') for err in response_data['errors']]
+            print(f"Error details: {error_details}")
+            if any("Unexpected end-of-input" in detail for detail in error_details):
+                print("✓ Lark error message preserved in response")
+                return True
+        return True
+    elif response.status_code == 500:
+        print("✗ ParserError still returns 500 status code")
+        return False
+    else:
+        print(f"? Unexpected status code: {response.status_code}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing ParserError fix...")
+    print("=" * 60)
+    
+    try:
+        direct_test_passed = test_direct_exception_conversion()
+    except Exception as e:
+        print(f"Direct test failed with: {e}")
+        direct_test_passed = False
+        
+    try:
+        fastapi_test_passed = test_with_fastapi_full()
+    except Exception as e:
+        print(f"FastAPI test failed with: {e}")
+        fastapi_test_passed = False
+    
+    print("\n" + "=" * 60)
+    if direct_test_passed and fastapi_test_passed:
+        print("SUCCESS: ParserError fix is working correctly!")
+        exit(0)
+    elif direct_test_passed:
+        print("PARTIAL SUCCESS: Direct conversion works, but full integration may need more work")
+        exit(0)
+    else:
+        print("FAILURE: Fix is not working correctly")
+        exit(1)

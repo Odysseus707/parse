@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue where files linked to the main TOSCA yaml 
+are not accessible to the orchestrator - testing from different directory.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path as PathLib
+
+def create_test_case():
+    """Create a test case that reproduces the issue."""
+    
+    # Create a temporary directory structure
+    base_dir = PathLib(tempfile.mkdtemp(prefix="opera_base_"))
+    test_subdir = base_dir / "test_service"
+    test_subdir.mkdir()
+    
+    print(f"Created test directory: {test_subdir}")
+    
+    # Create the main TOSCA file
+    main_service_content = """tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_type:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/create_script.sh
+          delete: scripts/delete_script.sh
+
+topology_template:
+  node_templates:
+    my-workstation:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+
+    test_node:
+      type: test_type
+      requirements:
+        - host: my-workstation
+"""
+    
+    # Create the referenced files
+    (test_subdir / "scripts").mkdir()
+    
+    create_script_content = """#!/bin/bash
+echo "Creating test resource"
+"""
+    
+    delete_script_content = """#!/bin/bash
+echo "Deleting test resource"
+"""
+    
+    # Write files
+    with open(test_subdir / "service.yaml", "w") as f:
+        f.write(main_service_content)
+        
+    with open(test_subdir / "scripts" / "create_script.sh", "w") as f:
+        f.write(create_script_content)
+        
+    with open(test_subdir / "scripts" / "delete_script.sh", "w") as f:
+        f.write(delete_script_content)
+        
+    # Make scripts executable
+    os.chmod(test_subdir / "scripts" / "create_script.sh", 0o755)
+    os.chmod(test_subdir / "scripts" / "delete_script.sh", 0o755)
+    
+    return base_dir, test_subdir
+
+def test_issue_from_different_directory():
+    """Test the issue by calling from a different directory."""
+    base_dir, test_subdir = create_test_case()
+    
+    try:
+        # Stay in base directory and reference the service file
+        original_cwd = os.getcwd()
+        os.chdir(base_dir)
+        
+        print(f"Current working directory: {os.getcwd()}")
+        print(f"Service directory: {test_subdir}")
+        print("Files in service directory:")
+        for f in test_subdir.iterdir():
+            print(f"  {f}")
+            
+        print("\nFiles in scripts directory:")
+        scripts_dir = test_subdir / "scripts"
+        for f in scripts_dir.iterdir():
+            print(f"  {f}")
+        
+        # Try to load the service template using the same logic as deploy command
+        from opera.parser import tosca
+        from pathlib import Path, PurePath
+        
+        print(f"\nTrying to load service template from {test_subdir.name}/service.yaml...")
+        try:
+            # This simulates: opera deploy test_service/service.yaml
+            service_path = PurePath(test_subdir.name) / "service.yaml"
+            print(f"Service path: {service_path}")
+            ast = tosca.load(Path.cwd(), service_path)
+            print("SUCCESS: Service template loaded successfully!")
+            return True
+        except Exception as e:
+            print(f"ERROR: Failed to load service template: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+            
+    finally:
+        os.chdir(original_cwd)
+        # Clean up
+        shutil.rmtree(base_dir)
+
+def test_issue_with_relative_path():
+    """Test the issue with just filename (like the hello example)."""
+    base_dir, test_subdir = create_test_case()
+    
+    try:
+        # Change to test directory
+        original_cwd = os.getcwd()
+        os.chdir(test_subdir)
+        
+        print(f"Current working directory: {os.getcwd()}")
+        print("Files in current directory:")
+        for f in PathLib(".").iterdir():
+            print(f"  {f}")
+            
+        print("\nFiles in scripts directory:")
+        for f in (PathLib(".") / "scripts").iterdir():
+            print(f"  {f}")
+        
+        # Try to load the service template using the same logic as deploy command
+        from opera.parser import tosca
+        from pathlib import Path, PurePath
+        
+        print("\nTrying to load service template with just filename...")
+        try:
+            # This simulates: opera deploy service.yaml (when in the same directory)
+            ast = tosca.load(Path.cwd(), PurePath("service.yaml"))
+            print("SUCCESS: Service template loaded successfully!")
+            return True
+        except Exception as e:
+            print(f"ERROR: Failed to load service template: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+            
+    finally:
+        os.chdir(original_cwd)
+        # Clean up
+        shutil.rmtree(base_dir)
+
+if __name__ == "__main__":
+    print("=== Test 1: Calling from parent directory ===")
+    success1 = test_issue_from_different_directory()
+    
+    print("\n=== Test 2: Calling from same directory ===")
+    success2 = test_issue_with_relative_path()
+    
+    if success1 and success2:
+        print("\nAll tests passed - no issue found")
+    else:
+        print(f"\nTests failed - issue reproduced (Test 1: {success1}, Test 2: {success2})")

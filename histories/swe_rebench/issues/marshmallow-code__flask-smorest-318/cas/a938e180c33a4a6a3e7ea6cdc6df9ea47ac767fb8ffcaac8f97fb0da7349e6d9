@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Final script to reproduce the 304 documentation issue"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from flask import Flask
+from flask.views import MethodView
+import marshmallow as ma
+from flask_smorest import Api, Blueprint
+import json
+import http
+
+
+def main():
+    """Main function to reproduce the issue"""
+    print("=== Final Reproduction of 304 Documentation Issue ===")
+    
+    app = Flask(__name__)
+    
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Create a blueprint with ETag enabled
+    class TestSchema(ma.Schema):
+        id = ma.fields.Int()
+        name = ma.fields.Str()
+
+    blp = Blueprint('test', 'test', url_prefix='/test')
+
+    @blp.route('/')
+    class TestView(MethodView):
+        @blp.etag  # This enables ETag documentation
+        @blp.response(200, TestSchema)
+        def get(self):
+            """Get test resource"""
+            return {'id': 1, 'name': 'test'}
+
+    api.register_blueprint(blp)
+    
+    with app.app_context():
+        # Get the full spec
+        spec_dict = api.spec.to_dict()
+        
+        print("\n1. Global components.responses:")
+        global_responses = spec_dict.get('components', {}).get('responses', {})
+        print(f"   Total global responses: {len(global_responses)}")
+        
+        # Check for problematic codes in global responses
+        for code in [204, 304]:
+            for status in http.HTTPStatus:
+                if status.value == code:
+                    if status.name in global_responses:
+                        response_def = global_responses[status.name]
+                        print(f"\n   {code} {status.name} (global):")
+                        print(json.dumps(response_def, indent=4))
+                        
+                        has_content = 'content' in response_def
+                        has_schema = 'schema' in response_def
+                        
+                        if has_content or has_schema:
+                            print(f"   ❌ PROBLEM: Global {code} response INCORRECTLY has content/schema!")
+                        else:
+                            print(f"   ✅ Global {code} response correctly has no content/schema")
+        
+        print("\n2. Operation responses (paths):")
+        paths = spec_dict.get('paths', {})
+        for path, path_item in paths.items():
+            for method, operation in path_item.items():
+                if 'responses' in operation:
+                    print(f"\n   {method.upper()} {path}:")
+                    for status_code, response_ref in operation['responses'].items():
+                        print(f"     {status_code}: {response_ref}")
+                        
+                        # Check if it references problematic global responses
+                        if isinstance(response_ref, dict) and '$ref' in response_ref:
+                            ref = response_ref['$ref']
+                            if '#/components/responses/NOT_MODIFIED' in ref:
+                                print(f"     ❌ PROBLEM: References NOT_MODIFIED global response!")
+                            elif '#/components/responses/NO_CONTENT' in ref:
+                                print(f"     ❌ PROBLEM: References NO_CONTENT global response!")
+
+
+if __name__ == '__main__':
+    main()

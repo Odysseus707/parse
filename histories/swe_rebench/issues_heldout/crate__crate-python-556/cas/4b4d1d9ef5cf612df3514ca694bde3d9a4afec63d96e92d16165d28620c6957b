@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the server_default issue and verify the fix.
+"""
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+from unittest.mock import patch, MagicMock
+from crate.client.cursor import Cursor
+
+# Mock the cursor to capture SQL statements
+fake_cursor = MagicMock(name='fake_cursor')
+FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+FakeCursor.return_value = fake_cursor
+
+
+def test_current_behavior():
+    """Test current behavior - should not include DEFAULT clause."""
+    print("=== Testing Current Behavior ===")
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        engine = sa.create_engine('crate://')
+        Base = declarative_base()
+        
+        class TestTable(Base):
+            __tablename__ = 'test_table'
+            id = sa.Column(sa.Integer, primary_key=True)
+            # This should generate DEFAULT NOW() but currently won't
+            timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"))
+            
+        # Clear previous calls
+        fake_cursor.reset_mock()
+        
+        # Create the table
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_statement = call_args[0][0]
+            print("Generated SQL:")
+            print(sql_statement)
+            
+            # Check if DEFAULT clause is present
+            if "DEFAULT" in sql_statement:
+                print("✓ DEFAULT clause found")
+                if "NOW()" in sql_statement:
+                    print("✓ NOW() function found in DEFAULT clause")
+                else:
+                    print("✗ NOW() function NOT found in DEFAULT clause")
+            else:
+                print("✗ DEFAULT clause NOT found")
+        else:
+            print("No SQL execution captured")
+
+
+def test_string_default():
+    """Test with string default."""
+    print("\n=== Testing String Default ===")
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        engine = sa.create_engine('crate://')
+        Base = declarative_base()
+        
+        class TestTable(Base):
+            __tablename__ = 'test_table'
+            id = sa.Column(sa.Integer, primary_key=True)
+            # Test with string default
+            name = sa.Column(sa.String, server_default="default_name")
+            
+        # Clear previous calls
+        fake_cursor.reset_mock()
+        
+        # Create the table
+        Base.metadata.create_all(bind=engine)
+        
+        # Check what SQL was generated
+        call_args = fake_cursor.execute.call_args
+        if call_args:
+            sql_statement = call_args[0][0]
+            print("Generated SQL:")
+            print(sql_statement)
+            
+            # Check if DEFAULT clause is present
+            if "DEFAULT" in sql_statement:
+                print("✓ DEFAULT clause found")
+                if "default_name" in sql_statement:
+                    print("✓ String default found in DEFAULT clause")
+                else:
+                    print("✗ String default NOT found in DEFAULT clause")
+            else:
+                print("✗ DEFAULT clause NOT found")
+        else:
+            print("No SQL execution captured")
+
+
+def test_expected_behavior():
+    """Show what the expected SQL should look like."""
+    print("\n=== Expected Behavior ===")
+    print("For timestamp column with server_default=sa.text('NOW()'):")
+    print("Expected SQL fragment: timestamp TIMESTAMP DEFAULT NOW()")
+    print("")
+    print("For string column with server_default='default_value':")
+    print("Expected SQL fragment: name STRING DEFAULT 'default_value'")
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_string_default()
+    test_expected_behavior()

@@ -1,0 +1,195 @@
+#!/usr/bin/env python
+
+"""
+Integration test to simulate the actual DVC workflow and verify the fix.
+"""
+
+import os
+import tempfile
+import shutil
+import time
+import sqlite3
+from unittest.mock import patch, MagicMock
+
+# Add the dvc module to the path
+import sys
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+from dvc.state import State
+from dvc.utils.fs import get_mtime_and_size
+
+
+def create_mock_repo(temp_dir):
+    """Create a mock DVC repo for testing."""
+    class MockRepo:
+        def __init__(self, root_dir):
+            self.root_dir = root_dir
+            self.dvc_dir = os.path.join(root_dir, '.dvc')
+            os.makedirs(self.dvc_dir, exist_ok=True)
+            
+    return MockRepo(temp_dir)
+
+
+def test_state_update_behavior():
+    """Test that State.update behaves correctly with the fix."""
+    
+    # Create a temporary directory structure
+    temp_dir = tempfile.mkdtemp(prefix='dvc_integration_test_')
+    print(f"Created temp directory: {temp_dir}")
+    
+    try:
+        # Create mock repo
+        mock_repo = create_mock_repo(temp_dir)
+        
+        # Create a config dict
+        config = {}
+        
+        # Create State instance
+        state = State(mock_repo, config)
+        
+        # Create a directory with files
+        test_dir = os.path.join(temp_dir, 'data_dir')
+        os.makedirs(test_dir)
+        
+        # Create several files
+        file_paths = []
+        for i in range(10):
+            file_path = os.path.join(test_dir, f'data_{i}.txt')
+            with open(file_path, 'w') as f:
+                f.write(f"Data content {i}\n" * 5)
+            file_paths.append(file_path)
+        
+        print(f"Created {len(file_paths)} files in {test_dir}")
+        
+        # Initialize the state database
+        with state:
+            # First call to update - should compute and cache
+            print("First update call (no cache exists)...")
+            initial_md5 = state.update(test_dir)
+            print(f"Initial directory MD5: {initial_md5}")
+            
+            # Second call to update - should use cache
+            print("Second update call (should use cache)...")
+            second_md5 = state.update(test_dir)
+            print(f"Second directory MD5: {second_md5}")
+            
+            # Verify they're the same
+            assert initial_md5 == second_md5, "MD5s should match on consecutive calls"
+            print("✅ Cache working correctly - same MD5 returned")
+            
+            # Now modify a file content (this triggered the bug)
+            print("\nModifying file content (simulating the bug trigger)...")
+            time.sleep(1)  # Ensure timestamp difference
+            with open(file_paths[5], 'w') as f:
+                f.write("MODIFIED content\n" * 5)
+            
+            # Third call - with the fix, this should still use cache
+            print("Third update call after file modification...")
+            third_md5 = state.update(test_dir)
+            print(f"Third directory MD5: {third_md5}")
+            
+            # With our fix, this should still return the cached MD5
+            # because we're only checking directory structure changes
+            if third_md5 == initial_md5:
+                print("✅ SUCCESS: Directory MD5 unchanged despite file content modification")
+                print("   This means collect_dir_cache won't be called unnecessarily")
+                return True
+            else:
+                print("⚠️  Directory MD5 changed - collect_dir_cache would be called")
+                print("   This might still trigger the progress bar in some cases")
+                # This might be OK in some scenarios, but let's check why
+                return False
+                
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up temp directory: {temp_dir}")
+
+
+def test_directory_structure_changes_detected():
+    """Test that actual directory structure changes ARE detected."""
+    
+    # Create a temporary directory structure
+    temp_dir = tempfile.mkdtemp(prefix='dvc_structure_test_')
+    print(f"Created temp directory: {temp_dir}")
+    
+    try:
+        # Create mock repo
+        mock_repo = create_mock_repo(temp_dir)
+        config = {}
+        state = State(mock_repo, config)
+        
+        # Create a directory with files
+        test_dir = os.path.join(temp_dir, 'struct_dir')
+        os.makedirs(test_dir)
+        
+        # Create several files
+        for i in range(5):
+            file_path = os.path.join(test_dir, f'file_{i}.txt')
+            with open(file_path, 'w') as f:
+                f.write(f"Content {i}\n")
+        
+        print(f"Created {len(os.listdir(test_dir))} files in {test_dir}")
+        
+        # Initialize the state database
+        with state:
+            # First call to establish baseline
+            initial_md5 = state.update(test_dir)
+            print(f"Initial directory MD5: {initial_md5}")
+            
+            # Add a new file (structural change)
+            time.sleep(1)  # Ensure timestamp difference
+            new_file_path = os.path.join(test_dir, 'new_file.txt')
+            with open(new_file_path, 'w') as f:
+                f.write("New file content\n")
+                
+            # This SHOULD trigger a change because directory structure changed
+            second_md5 = state.update(test_dir)
+            print(f"After adding file - directory MD5: {second_md5}")
+            
+            if second_md5 != initial_md5:
+                print("✅ SUCCESS: Structural changes correctly detected")
+                return True
+            else:
+                print("❌ FAILED: Structural changes not detected")
+                return False
+                
+    except Exception as e:
+        print(f"Error during test: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up temp directory: {temp_dir}")
+
+
+if __name__ == "__main__":
+    print("Running DVC State integration tests...")
+    print("=" * 60)
+    
+    print("\nTest 1: File content changes should not trigger directory recomputation")
+    test1_result = test_state_update_behavior()
+    
+    print("\n" + "=" * 60)
+    print("\nTest 2: Directory structure changes should still be detected")
+    test2_result = test_directory_structure_changes_detected()
+    
+    print("\n" + "=" * 60)
+    print("FINAL RESULTS:")
+    print(f"Test 1 (content changes ignored): {'PASS' if test1_result else 'FAIL'}")
+    print(f"Test 2 (structure changes detected): {'PASS' if test2_result else 'FAIL'}")
+    
+    if test1_result and test2_result:
+        print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")
+        print("The original issue should now be resolved.")
+    else:
+        print("\n❌ SOME TESTS FAILED - Fix may need adjustment")

@@ -1,0 +1,150 @@
+#!/usr/bin/env python
+"""
+Edge case tests for the utility factory permission fix.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import PermissionProxy
+
+
+# Mock configuration context to capture actions
+class MockConfigContext:
+    def __init__(self):
+        self._actions = []
+        self.info = 'TESTING'
+        
+    def action(self, discriminator, callable, args, kw=None):
+        self._actions.append((discriminator, {
+            'callable': callable,
+            'args': args,
+            'kw': kw or {}
+        }))
+
+
+def test_public_permission():
+    """Test utility with factory and public permission"""
+    print("Testing utility with factory and public permission...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    utility(context, factory=TestFactory, provides=ITestUtility, permission='zope.Public')
+    
+    action = context._actions[0][1]
+    factory_kwarg = action['kw']['factory']
+    
+    # With public permission, factory should still be wrapped (but with public checker)
+    if hasattr(factory_kwarg, 'factory') and factory_kwarg.factory is TestFactory:
+        print("✓ Public permission: Factory is wrapped")
+        return True
+    else:
+        print("✗ Public permission: Factory not wrapped")
+        return False
+
+
+def test_both_factory_and_component_error():
+    """Test that providing both factory and component still raises error"""
+    print("\nTesting utility with both factory and component (should error)...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        pass
+        
+    component = object()
+    
+    context = MockConfigContext()
+    
+    try:
+        utility(context, factory=TestFactory, component=component, provides=ITestUtility)
+        print("✗ FAILED: Should have raised TypeError")
+        return False
+    except TypeError as e:
+        if "Can't specify factory and component" in str(e):
+            print("✓ Correctly raises TypeError for both factory and component")
+            return True
+        else:
+            print(f"✗ Wrong error message: {e}")
+            return False
+
+
+def test_neither_factory_nor_component():
+    """Test utility registration without factory or component"""
+    print("\nTesting utility with neither factory nor component...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    context = MockConfigContext()
+    
+    try:
+        utility(context, provides=ITestUtility)
+        print("✗ FAILED: Should have raised error")
+        return False
+    except (TypeError, AttributeError) as e:
+        print(f"✓ Correctly raises error: {type(e).__name__}")
+        return True
+
+
+def test_factory_wrapping_preserves_metadata():
+    """Test that factory wrapping preserves original factory metadata"""
+    print("\nTesting that wrapped factory preserves original metadata...")
+    
+    class ITestUtility(Interface):
+        def method(self):
+            "A method"
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        def method(self):
+            return "result"
+    
+    # Set some metadata on the factory
+    TestFactory.__name__ = "MyTestFactory"
+    TestFactory.custom_attr = "custom_value"
+    
+    context = MockConfigContext()
+    utility(context, factory=TestFactory, provides=ITestUtility, permission='test.perm')
+    
+    action = context._actions[0][1]
+    wrapped_factory = action['kw']['factory']
+    
+    # Check that the wrapped factory has reference to original
+    if hasattr(wrapped_factory, 'factory') and wrapped_factory.factory is TestFactory:
+        print("✓ Wrapped factory references original factory")
+        
+        # Check that we can access original factory attributes
+        if wrapped_factory.factory.custom_attr == "custom_value":
+            print("✓ Can access original factory attributes through wrapper")
+            return True
+        else:
+            print("✗ Cannot access original factory attributes")
+            return False
+    else:
+        print("✗ Wrapped factory does not reference original")
+        return False
+
+
+if __name__ == '__main__':
+    print("Testing edge cases for utility factory permission fix...\n")
+    
+    results = []
+    results.append(test_public_permission())
+    results.append(test_both_factory_and_component_error())
+    results.append(test_neither_factory_nor_component())
+    results.append(test_factory_wrapping_preserves_metadata())
+    
+    print(f"\nEDGE CASE RESULTS: {sum(results)}/{len(results)} tests passed")
+    
+    if all(results):
+        print("🎉 ALL EDGE CASE TESTS PASSED!")
+    else:
+        print("❌ Some edge case tests failed.")

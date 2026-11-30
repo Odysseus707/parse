@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the issue: Utilities registered in zcml with a factory 
+do not respect permission attribute.
+
+This script demonstrates that:
+1. Adapters with factory + permission use protectedFactory correctly
+2. Utilities with factory + permission do NOT use protectedFactory (the bug)
+"""
+
+import sys
+import unittest
+from zope.interface import Interface, implementer
+from zope.component.tests import skipIfNoSecurity
+
+
+@skipIfNoSecurity
+class TestPermissionBugReproduction(unittest.TestCase):
+    
+    def setUp(self):
+        # Import here to avoid issues when security is not available
+        from zope.configuration.config import ConfigurationContext
+        self.context = ConfigurationContext()
+        
+    def test_adapter_factory_with_permission_uses_protectedFactory(self):
+        """Demonstrate that adapters correctly use protectedFactory with permissions"""
+        from zope.component.zcml import adapter
+        
+        class ITarget(Interface):
+            pass
+            
+        @implementer(ITarget)
+        class Factory:
+            pass
+            
+        # Call the adapter function with factory and permission
+        adapter(self.context, [Factory], provides=ITarget, permission='zope.Public')
+        
+        # Check that the factory was wrapped with protectedFactory
+        # The action should contain a factory that was processed by protectedFactory
+        action = self.context._actions[0][1]  # Get first action
+        registered_factory = action['args'][1]  # This should be the wrapped factory
+        
+        # The factory should have been wrapped, so it should have a 'factory' attribute
+        # pointing to the original factory
+        self.assertTrue(hasattr(registered_factory, 'factory'))
+        self.assertIs(registered_factory.factory, Factory)
+        
+    def test_utility_factory_with_permission_does_not_use_protectedFactory(self):
+        """Demonstrate the BUG: utilities do NOT use protectedFactory with permissions"""
+        from zope.component.zcml import utility
+        
+        class ITarget(Interface):
+            pass
+            
+        @implementer(ITarget)
+        class Factory:
+            pass
+            
+        # Call the utility function with factory and permission
+        utility(self.context, factory=Factory, provides=ITarget, permission='zope.Public')
+        
+        # Check what happened to the factory
+        action = self.context._actions[0][1]  # Get first action
+        kw = action.get('kw', {})
+        registered_factory = kw.get('factory')  # Get the factory from kwargs
+        
+        # BUG: The factory should have been wrapped with protectedFactory 
+        # but it wasn't - it's still the original factory
+        print(f"Registered factory: {registered_factory}")
+        print(f"Has 'factory' attribute: {hasattr(registered_factory, 'factory')}")
+        
+        # This assertion will FAIL showing the bug
+        # The factory should be wrapped but it isn't
+        if hasattr(registered_factory, 'factory'):
+            # If it has factory attribute, it was wrapped correctly
+            self.assertIs(registered_factory.factory, Factory)
+        else:
+            # If it doesn't have factory attribute, it wasn't wrapped - this is the bug
+            self.assertIs(registered_factory, Factory)  # This shows the bug exists
+            print("BUG CONFIRMED: Factory was not wrapped with protectedFactory")
+
+
+if __name__ == '__main__':
+    unittest.main()

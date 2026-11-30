@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Final verification that the issue described in the GitHub issue is resolved.
+
+This reproduces the exact scenario from the issue description.
+"""
+
+import sys
+import traceback
+sys.path.insert(0, '/workspace/canonical__operator__2.7')
+
+from ops import pebble
+
+def test_original_issue_scenario():
+    """Test the exact scenario described in the GitHub issue."""
+    print("Testing the original issue scenario...")
+    print("=" * 60)
+    
+    # Simulate the scenario: container gets restarted, pebble socket missing
+    # This would happen when charm hook fires but pebble is not available
+    socket_path = '/var/lib/juju/agents/unit-postgresql-k8s-0/charm/pebble.socket'
+    
+    # Create client (this would be done by the charm framework)
+    client = pebble.Client(socket_path=socket_path)
+    
+    try:
+        # This is what happens in _on_postgresql_pebble_ready -> current_layer = container.get_plan()
+        current_layer = client.get_plan()
+        print("ERROR: Expected ConnectionError but succeeded")
+        return False
+    except pebble.ConnectionError as e:
+        print("EXCEPTION CAUGHT:")
+        print(f"  Type: {type(e).__name__}")
+        print(f"  Message: {e}")
+        print()
+        
+        # Show the old vs new behavior
+        old_message = "[Errno 2] No such file or directory"
+        new_message = str(e)
+        
+        print("BEFORE (old unhelpful message):")
+        print(f"  '{old_message}'")
+        print()
+        print("AFTER (new helpful message):")
+        print(f"  '{new_message}'")
+        print()
+        
+        # Verify the fix
+        if "Could not connect to Pebble" in new_message:
+            print("✅ SUCCESS: Error message now clearly indicates Pebble connection issue")
+        else:
+            print("❌ FAILURE: Error message still not clear enough")
+            return False
+            
+        if "socket not found" in new_message:
+            print("✅ SUCCESS: Error message indicates socket not found")
+        else:
+            print("❌ FAILURE: Error message doesn't mention socket")
+            return False
+            
+        if socket_path in new_message:
+            print("✅ SUCCESS: Error message includes socket path")
+        else:
+            print("❌ FAILURE: Error message doesn't include socket path") 
+            return False
+            
+        return True
+    except Exception as e:
+        print(f"UNEXPECTED EXCEPTION: {type(e).__name__}: {e}")
+        traceback.print_exc()
+        return False
+
+def test_backwards_compatibility():
+    """Ensure we didn't break existing behavior for other errors.""" 
+    print("\nTesting backwards compatibility...")
+    print("=" * 60)
+    
+    # Test that other connection errors are unaffected
+    import tempfile
+    import os
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        socket_path = os.path.join(temp_dir, 'exists_but_no_server.socket')
+        
+        # Create file to exist, but no server listening (connection refused)
+        with open(socket_path, 'w') as f:
+            f.write('dummy')
+            
+        client = pebble.Client(socket_path=socket_path)
+        
+        try:
+            client.get_system_info()
+            print("ERROR: Expected ConnectionError")
+            return False
+        except pebble.ConnectionError as e:
+            message = str(e)
+            print(f"Connection refused error: {message}")
+            
+            # Should NOT be our enhanced message
+            if "Could not connect to Pebble" in message:
+                print("❌ FAILURE: Enhanced message applied to wrong error type")
+                return False
+            else:
+                print("✅ SUCCESS: Other errors preserved unchanged")
+                return True
+        except Exception as e:
+            print(f"Other exception (acceptable): {type(e).__name__}: {e}")
+            return True
+
+if __name__ == "__main__":
+    print("FINAL VERIFICATION OF PEBBLE SOCKET ERROR HANDLING FIX")
+    print("=" * 70)
+    print()
+    
+    success1 = test_original_issue_scenario()
+    success2 = test_backwards_compatibility()
+    
+    print("\n" + "=" * 70)
+    if success1 and success2:
+        print("🎉 ALL VERIFICATIONS PASSED")
+        print("✅ Issue has been successfully resolved!")
+        print("✅ Error messages are now more helpful")
+        print("✅ Backward compatibility maintained")
+    else:
+        print("❌ VERIFICATION FAILED")
+        if not success1:
+            print("❌ Original issue scenario not fixed")
+        if not success2:
+            print("❌ Backward compatibility broken")
+    print("=" * 70)

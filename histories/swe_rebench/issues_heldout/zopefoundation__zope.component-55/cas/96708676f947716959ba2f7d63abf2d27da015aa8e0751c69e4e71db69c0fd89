@@ -1,0 +1,139 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility factory permission issue.
+
+This script demonstrates that utilities registered with a factory and permission
+do not respect the permission attribute, unlike adapters and subscribers.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+from zope.component.tests.test_zcml import _makeConfigContext
+
+
+class ITestUtility(Interface):
+    """Test utility interface"""
+    def do_something():
+        """Do something"""
+
+
+@implementer(ITestUtility)
+class TestUtilityFactory(object):
+    """Test utility factory"""
+    
+    def __init__(self):
+        self.value = "test"
+        
+    def do_something(self):
+        return self.value
+
+
+def test_utility_with_component_and_permission():
+    """Test that utility with component and permission works correctly"""
+    print("Testing utility with COMPONENT and permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    component_instance = TestUtilityFactory()
+    
+    # This should work correctly - component gets wrapped with proxify
+    utility(cfg_ctx, component=component_instance, 
+            provides=ITestUtility, permission='testing')
+    
+    action = cfg_ctx._actions[0][1]
+    registered_component = action['args'][1]
+    
+    # Check if component is properly proxied
+    from zope.component.security import PermissionProxy
+    is_proxied = isinstance(registered_component, PermissionProxy)
+    print(f"  Component is PermissionProxy: {is_proxied}")
+    
+    if is_proxied:
+        print("  ✓ Component correctly wrapped with permission")
+    else:
+        print("  ✗ Component NOT wrapped with permission")
+    
+    return is_proxied
+
+
+def test_utility_with_factory_and_permission():
+    """Test that utility with factory and permission works correctly"""
+    print("\nTesting utility with FACTORY and permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # This is the problematic case - factory should be wrapped with protectedFactory
+    utility(cfg_ctx, factory=TestUtilityFactory, 
+            provides=ITestUtility, permission='testing')
+    
+    action = cfg_ctx._actions[0][1]
+    factory_kwarg = action['kw'].get('factory')
+    
+    # Check if factory is properly protected
+    # It should be wrapped with protectedFactory, not the original factory
+    is_original_factory = factory_kwarg is TestUtilityFactory
+    print(f"  Factory is original TestUtilityFactory: {is_original_factory}")
+    
+    if is_original_factory:
+        print("  ✗ Factory NOT wrapped with permission (THIS IS THE BUG)")
+        print("    Expected: Factory should be wrapped with protectedFactory")
+        return False
+    else:
+        print("  ✓ Factory correctly wrapped with permission")
+        return True
+
+
+def test_protected_factory_behavior():
+    """Demonstrate what protectedFactory does"""
+    print("\nDemonstrating protectedFactory behavior...")
+    
+    # Show what protectedFactory does
+    protected_factory = protectedFactory(TestUtilityFactory, ITestUtility, 'testing')
+    
+    # Create an instance using the protected factory
+    instance = protected_factory()
+    
+    # Check if the instance is properly secured
+    from zope.component.security import PermissionProxy
+    is_proxied = isinstance(instance, PermissionProxy)
+    print(f"  Instance from protected factory is PermissionProxy: {is_proxied}")
+    
+    if is_proxied:
+        print("  ✓ Instances from protected factory are properly secured")
+    else:
+        print("  ✗ Instances from protected factory are NOT secured")
+    
+    return is_proxied
+
+
+def main():
+    print("=" * 60)
+    print("REPRODUCING UTILITY FACTORY PERMISSION ISSUE")
+    print("=" * 60)
+    
+    # Test the working case (component + permission)
+    component_works = test_utility_with_component_and_permission()
+    
+    # Test the broken case (factory + permission) 
+    factory_works = test_utility_with_factory_and_permission()
+    
+    # Show what should happen
+    protected_works = test_protected_factory_behavior()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"  Utility with component + permission:     {'✓ WORKS' if component_works else '✗ BROKEN'}")
+    print(f"  Utility with factory + permission:       {'✓ WORKS' if factory_works else '✗ BROKEN'}")
+    print(f"  Protected factory behavior demonstration: {'✓ CORRECT' if protected_works else '✗ BROKEN'}")
+    
+    if not factory_works:
+        print("\n🐛 BUG CONFIRMED: Utility with factory + permission does not apply permission!")
+        print("   The factory should be wrapped with protectedFactory like adapters/subscribers.")
+        return False
+    else:
+        print("\n✅ No issue found - permissions work correctly for utilities with factories.")
+        return True
+
+
+if __name__ == '__main__':
+    main()

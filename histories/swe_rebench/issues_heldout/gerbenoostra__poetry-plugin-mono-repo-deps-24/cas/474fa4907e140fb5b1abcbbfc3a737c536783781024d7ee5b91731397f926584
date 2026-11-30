@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test that replicates the exact issue from the problem description.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import tarfile
+from zipfile import ZipFile
+
+
+def create_exact_issue_scenario():
+    """Create the exact scenario from the issue description."""
+    
+    # Create temporary directory
+    temp_dir = Path(tempfile.mkdtemp(prefix="exact_issue_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create mpd-inspector package (the dependency)
+        inspector_dir = temp_dir / "mpd-inspector"
+        inspector_dir.mkdir()
+        
+        # mpd-inspector pyproject.toml
+        inspector_pyproject = inspector_dir / "pyproject.toml"
+        inspector_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "mpd-inspector"
+version = "0.8.0"
+description = "MPD Inspector package"
+authors = ["Test Author <test@example.com>"]
+license = "MIT"
+
+[tool.poetry.dependencies]
+python = "^3.9"
+""")
+
+        # mpd-inspector package structure
+        inspector_pkg = inspector_dir / "mpd_inspector"
+        inspector_pkg.mkdir()
+        (inspector_pkg / "__init__.py").write_text("__version__ = '0.8.0'")
+        
+        # Create media-muncher package (the main package)
+        muncher_dir = temp_dir / "media-muncher"
+        muncher_dir.mkdir()
+        
+        # Exact pyproject.toml from issue description
+        muncher_pyproject = muncher_dir / "pyproject.toml"
+        muncher_pyproject.write_text("""[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+packages = [{ include = "media_muncher" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+mpd-inspector = { path = "../mpd-inspector", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+""")
+        
+        # Create README.md
+        (muncher_dir / "README.md").write_text("# Media Muncher\n\nA test package.")
+        
+        # media-muncher package structure
+        muncher_pkg = muncher_dir / "media_muncher"
+        muncher_pkg.mkdir()
+        (muncher_pkg / "__init__.py").write_text("__version__ = '1.2.0'")
+        
+        # Change to media-muncher directory and create lock file
+        original_cwd = os.getcwd()
+        os.chdir(muncher_dir)
+        
+        print("Creating lock file...")
+        result = os.system("poetry lock")
+        if result != 0:
+            print("❌ Failed to create lock file")
+            return False
+            
+        print("Lock file created successfully!")
+        
+        # Run poetry build
+        print("\nRunning: poetry build")
+        result = os.system("poetry build")
+        if result != 0:
+            print("❌ Poetry build failed!")
+            return False
+            
+        print("✅ Poetry build completed successfully!")
+        
+        # Check the generated distributions
+        dist_dir = muncher_dir / "dist"
+        if not dist_dir.exists():
+            print("❌ No dist directory found!")
+            return False
+            
+        sdist_file = None
+        wheel_file = None
+        
+        for file in dist_dir.iterdir():
+            if file.name.endswith('.tar.gz'):
+                sdist_file = file
+            elif file.name.endswith('.whl'):
+                wheel_file = file
+                
+        success = True
+        
+        if sdist_file:
+            print(f"\n🔍 Analyzing sdist: {sdist_file.name}")
+            success &= check_sdist_contents(sdist_file, temp_dir)
+            
+        if wheel_file:
+            print(f"\n🔍 Analyzing wheel: {wheel_file.name}")
+            success &= check_wheel_contents(wheel_file)
+            
+        return success
+        
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"\nCleaned up test directory: {temp_dir}")
+
+
+def check_sdist_contents(sdist_path, temp_dir):
+    """Check sdist contents for the fix."""
+    print(f"Checking pyproject.toml in sdist: {sdist_path}")
+    
+    with tarfile.open(sdist_path, "r:gz") as tar:
+        # Find and extract pyproject.toml
+        pyproject_member = None
+        for member in tar.getnames():
+            if member.endswith("/pyproject.toml"):
+                pyproject_member = member
+                break
+        
+        if not pyproject_member:
+            print("❌ No pyproject.toml found in sdist!")
+            return False
+            
+        print(f"Found pyproject.toml: {pyproject_member}")
+        pyproject_file = tar.extractfile(pyproject_member)
+        if not pyproject_file:
+            print("❌ Could not extract pyproject.toml!")
+            return False
+            
+        pyproject_content = pyproject_file.read().decode('utf-8')
+        print("\npyproject.toml content:")
+        print("=" * 50)
+        print(pyproject_content)
+        print("=" * 50)
+        
+        # Key checks
+        if 'path = "../mpd-inspector"' in pyproject_content:
+            print("❌ ISSUE STILL EXISTS: pyproject.toml still contains path dependency!")
+            return False
+        elif 'mpd-inspector = "~=' in pyproject_content:
+            print("✅ FIXED: pyproject.toml contains named dependency!")
+            return True
+        else:
+            print("? Unclear state - manual inspection needed")
+            return False
+
+
+def check_wheel_contents(wheel_path):
+    """Check wheel contents for consistency."""
+    print(f"Checking wheel metadata: {wheel_path}")
+    
+    with ZipFile(wheel_path, 'r') as wheel:
+        # Find METADATA file
+        metadata_member = None
+        for member in wheel.namelist():
+            if member.endswith('/METADATA'):
+                metadata_member = member
+                break
+                
+        if not metadata_member:
+            print("❌ No METADATA found in wheel!")
+            return False
+            
+        print(f"Found METADATA: {metadata_member}")
+        with wheel.open(metadata_member) as metadata_file:
+            metadata_content = metadata_file.read().decode('utf-8')
+            print("\nMETADATA content:")
+            print("=" * 50)
+            print(metadata_content)
+            print("=" * 50)
+            
+            # Check for named dependency
+            if 'mpd-inspector (~=' in metadata_content or 'mpd-inspector (>=0.8.0,<0.9.0)' in metadata_content:
+                print("✅ METADATA contains correct named dependency!")
+                return True
+            elif 'mpd-inspector @' in metadata_content:
+                print("❌ METADATA still contains path dependency!")
+                return False
+            else:
+                print("? Unclear state in METADATA")
+                return False
+
+
+def simulate_pypi_validation():
+    """Simulate PyPI validation that was failing before the fix."""
+    print("\n🧪 Simulating PyPI validation...")
+    print("Before fix: PyPI would reject with:")
+    print('  "HTTP Error 400: Can\'t have direct dependency: media_muncher@ file:///..."')
+    print("After fix: Package should be accepted as it contains only named dependencies")
+    
+
+def main():
+    """Run the comprehensive test."""
+    print("=" * 80)
+    print("COMPREHENSIVE TEST: Replicating exact issue from problem description")
+    print("=" * 80)
+    
+    success = create_exact_issue_scenario()
+    
+    print("\n" + "=" * 80)
+    print("FINAL RESULT:")
+    if success:
+        print("🎉 SUCCESS: Issue has been FIXED!")
+        print("✅ pyproject.toml in sdist now contains named dependencies")
+        print("✅ PyPI should accept the package")
+    else:
+        print("❌ FAILURE: Issue still exists")
+    print("=" * 80)
+    
+    simulate_pypi_validation()
+
+
+if __name__ == "__main__":
+    main()

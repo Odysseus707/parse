@@ -1,0 +1,180 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test for the socket cleanup fix in OutboundSession.connect()
+"""
+
+import mock
+from greenswitch import esl
+
+
+def test_connect_success_no_cleanup():
+    """Test that successful connect doesn't trigger cleanup"""
+    print("Testing successful connect (no cleanup expected)...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Mock send to succeed
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'test': 'data'}
+    session.send = mock.MagicMock(return_value=mock_response)
+    
+    # Mock close methods to track if they're called
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    # Call connect - should succeed
+    result = session.connect()
+    
+    # Verify success
+    assert result == {'test': 'data'}
+    assert session._outbound_connected == True
+    assert session.session_data == {'test': 'data'}
+    
+    # Verify cleanup methods were NOT called
+    assert sock_mock.close.called == False
+    assert session.sock_file.close.called == False
+    
+    print("SUCCESS: No cleanup on successful connect")
+
+
+def test_connect_raises_notconnectederror():
+    """Test that NotConnectedError also triggers cleanup"""
+    print("Testing NotConnectedError triggers cleanup...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Mock send to raise NotConnectedError
+    session.send = mock.MagicMock(side_effect=esl.NotConnectedError())
+    
+    # Mock close methods to track cleanup
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    try:
+        session.connect()
+        assert False, "Expected NotConnectedError was not raised"
+    except esl.NotConnectedError:
+        print("SUCCESS: NotConnectedError was raised")
+    except Exception as e:
+        assert False, f"Unexpected exception: {type(e).__name__}: {e}"
+    
+    # Verify cleanup occurred
+    assert sock_mock.close.called == True
+    assert session.sock_file.close.called == True
+    
+    print("SUCCESS: Cleanup occurred for NotConnectedError")
+
+
+def test_connect_raises_socket_error():
+    """Test that socket.error also triggers cleanup"""
+    print("Testing socket.error triggers cleanup...")
+    
+    import socket
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Mock send to raise socket.error
+    session.send = mock.MagicMock(side_effect=socket.error("test error"))
+    
+    # Mock close methods to track cleanup
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    try:
+        session.connect()
+        assert False, "Expected socket.error was not raised"
+    except socket.error:
+        print("SUCCESS: socket.error was raised")
+    except Exception as e:
+        assert False, f"Unexpected exception: {type(e).__name__}: {e}"
+    
+    # Verify cleanup occurred
+    assert sock_mock.close.called == True
+    assert session.sock_file.close.called == True
+    
+    print("SUCCESS: Cleanup occurred for socket.error")
+
+
+def test_already_connected_no_send():
+    """Test that already connected session doesn't call send or cleanup"""
+    print("Testing already connected session...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Set as already connected
+    session._outbound_connected = True
+    session.session_data = {'existing': 'data'}
+    
+    # Mock send to track if it's called
+    session.send = mock.MagicMock()
+    
+    # Mock close methods to track cleanup
+    sock_mock.close = mock.MagicMock()
+    session.sock_file.close = mock.MagicMock()
+    
+    # Call connect - should return existing data without calling send
+    result = session.connect()
+    
+    # Verify behavior
+    assert result == {'existing': 'data'}
+    assert session.send.called == False  # send should not be called
+    
+    # Verify no cleanup occurred (not needed for this case)
+    assert sock_mock.close.called == False
+    assert session.sock_file.close.called == False
+    
+    print("SUCCESS: Already connected session handled correctly")
+
+
+def test_cleanup_exceptions_handled():
+    """Test that cleanup exceptions don't interfere with original exception"""
+    print("Testing cleanup exceptions are handled...")
+    
+    sock_mock = mock.MagicMock()
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, sock_mock)
+    
+    # Mock send to raise OutboundSessionHasGoneAway
+    session.send = mock.MagicMock(side_effect=esl.OutboundSessionHasGoneAway())
+    
+    # Mock close methods to raise exceptions (should be caught)
+    sock_mock.close = mock.MagicMock(side_effect=Exception("sock close error"))
+    session.sock_file.close = mock.MagicMock(side_effect=Exception("file close error"))
+    
+    try:
+        session.connect()
+        assert False, "Expected OutboundSessionHasGoneAway was not raised"
+    except esl.OutboundSessionHasGoneAway:
+        print("SUCCESS: Original OutboundSessionHasGoneAway was raised despite cleanup errors")
+    except Exception as e:
+        assert False, f"Unexpected exception: {type(e).__name__}: {e}"
+    
+    # Verify cleanup was attempted
+    assert sock_mock.close.called == True
+    assert session.sock_file.close.called == True
+    
+    print("SUCCESS: Cleanup exceptions were handled")
+
+
+if __name__ == "__main__":
+    print("Running comprehensive tests for OutboundSession.connect() fix...")
+    print("=" * 70)
+    
+    test_connect_success_no_cleanup()
+    test_connect_raises_notconnectederror()
+    test_connect_raises_socket_error()
+    test_already_connected_no_send()
+    test_cleanup_exceptions_handled()
+    
+    print("\n" + "=" * 70)
+    print("ALL TESTS PASSED! Fix is working correctly.")

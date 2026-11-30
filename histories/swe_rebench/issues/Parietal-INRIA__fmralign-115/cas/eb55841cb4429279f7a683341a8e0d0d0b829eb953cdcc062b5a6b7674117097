@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix for the issue:
+"Inconsistence between 3D inputs and 4D templates"
+"""
+
+import numpy as np
+from nibabel.nifti1 import Nifti1Image
+from nilearn.image import concat_imgs
+from fmralign.template_alignment import TemplateAlignment
+from fmralign.preprocessing import ParcellationMasker
+from fmralign.tests.utils import random_niimg
+
+
+def test_main_issue_fixed():
+    """Test that the main issue is fixed: 3D inputs can work with 4D templates."""
+    print("=== Testing Main Issue Fix ===")
+    print("Issue: Inconsistence between 3D inputs and 4D templates")
+    
+    # Simulate the real-world scenario:
+    # 1. Single contrast fMRI data comes as 3D images
+    # 2. Template alignment creates 4D templates 
+    # 3. These should work together without shape errors
+    
+    # Create 3D images for single contrast (typical fMRI scenario)
+    img_3d_1, mask_img = random_niimg((8, 7, 6))
+    img_3d_2 = random_niimg((8, 7, 6))[0]
+    img_3d_3 = random_niimg((8, 7, 6))[0]
+    
+    print(f"Single contrast 3D image shape: {img_3d_1.shape}")
+    
+    # Simulate multiple subjects with multiple contrasts (3D each)
+    subject_1_contrasts = [img_3d_1, img_3d_2, img_3d_3]
+    subject_2_contrasts = [img_3d_2, img_3d_3, img_3d_1]  
+    subject_3_contrasts = [img_3d_3, img_3d_1, img_3d_2]
+    
+    subjects_3d_data = [subject_1_contrasts, subject_2_contrasts, subject_3_contrasts]
+    
+    # Test TemplateAlignment with 3D list-of-lists (this creates internal 4D templates)
+    try:
+        print("\n1. Testing TemplateAlignment.fit() with 3D list-of-lists...")
+        template_algo = TemplateAlignment(alignment_method="identity", mask=mask_img)
+        template_algo.fit(subjects_3d_data)
+        print(f"   ✓ SUCCESS: Template created with shape {template_algo.template.shape}")
+        
+        # The key test: can we now use 3D images with this 4D template?
+        # This would have failed before our fix in preprocessing shape checking
+        print("\n2. Testing ParcellationMasker with mixed 3D data and 4D template context...")
+        
+        # Create a scenario where 3D images would be checked against 4D template-equivalent shapes
+        parcel_masker = ParcellationMasker(mask=mask_img)
+        
+        # Extract a single 3D image from our data
+        single_3d_img = subject_1_contrasts[0]
+        
+        # Create a 4D image that's equivalent to 3D (singleton time dimension) 
+        data_4d_equiv = single_3d_img.get_fdata()[..., np.newaxis]
+        equiv_4d_img = Nifti1Image(data_4d_equiv, single_3d_img.affine)
+        
+        print(f"   3D image shape: {single_3d_img.shape}")
+        print(f"   Equivalent 4D shape: {equiv_4d_img.shape}")
+        
+        # This combination should now work (was the bug)
+        parcel_masker.fit([single_3d_img, equiv_4d_img])
+        print("   ✓ SUCCESS: 3D and equivalent 4D images work together!")
+        
+    except Exception as e:
+        print(f"   ✗ FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    return True
+
+
+def test_edge_cases():
+    """Test edge cases to ensure robustness."""
+    print("\n=== Testing Edge Cases ===")
+    
+    img_3d, mask_img = random_niimg((5, 5, 5))
+    
+    # Test various combinations of trailing singletons
+    test_cases = [
+        ("3D", img_3d.shape),
+        ("4D singleton", (*img_3d.shape, 1)),
+        ("5D with 2 singletons", (*img_3d.shape, 1, 1)),
+    ]
+    
+    # Create corresponding images
+    images = [img_3d]  # 3D base
+    
+    # 4D singleton
+    data_4d = img_3d.get_fdata()[..., np.newaxis]
+    img_4d = Nifti1Image(data_4d, img_3d.affine)
+    images.append(img_4d)
+    
+    # 5D with 2 singletons  
+    data_5d = img_3d.get_fdata()[..., np.newaxis, np.newaxis]
+    img_5d = Nifti1Image(data_5d, img_3d.affine)
+    images.append(img_5d)
+    
+    print("Testing shape normalization:")
+    for i, (desc, shape) in enumerate(test_cases):
+        print(f"   {desc}: {shape}")
+    
+    try:
+        # All these should be considered the same shape after normalization
+        parcel_masker = ParcellationMasker(mask=mask_img)
+        parcel_masker.fit(images)
+        print("   ✓ SUCCESS: All equivalent shapes work together")
+        return True
+    except Exception as e:
+        print(f"   ✗ FAILED: {e}")
+        return False
+
+
+def test_still_rejects_real_differences():
+    """Ensure we still properly reject truly different shapes."""
+    print("\n=== Testing Proper Rejection of Real Differences ===")
+    
+    img_3d_small, mask_img = random_niimg((4, 4, 4))
+    img_3d_large, _ = random_niimg((6, 6, 6))  # Actually different spatial dims
+    
+    try:
+        parcel_masker = ParcellationMasker(mask=mask_img)
+        parcel_masker.fit([img_3d_small, img_3d_large])
+        print("   ✗ FAILED: Should have rejected different spatial dimensions")
+        return False
+    except NotImplementedError as e:
+        if "different shapes" in str(e):
+            print("   ✓ SUCCESS: Properly rejects truly different shapes")
+            return True
+        else:
+            print(f"   ✗ FAILED: Wrong error message: {e}")
+            return False
+    except Exception as e:
+        print(f"   ✗ FAILED: Unexpected error: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing fix for: Inconsistence between 3D inputs and 4D templates")
+    print("=" * 60)
+    
+    success1 = test_main_issue_fixed()
+    success2 = test_edge_cases() 
+    success3 = test_still_rejects_real_differences()
+    
+    print("\n" + "=" * 60)
+    if success1 and success2 and success3:
+        print("🎉 ALL TESTS PASSED! The issue has been successfully fixed.")
+    else:
+        print("❌ Some tests failed. The fix needs more work.")

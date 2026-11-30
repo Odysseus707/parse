@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+
+"""
+Test to verify the fix works correctly.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_fix():
+    """Test that the fix works correctly."""
+    
+    print("=== Testing the fix ===")
+    
+    # Required parameter with default value
+    filter_param = get_parameter(
+        name="filter",
+        required=True,
+        default_value="SomeDefaultFilter"
+    )
+    
+    # Required parameter without default value
+    apply_param = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    # Optional parameter
+    top_param = get_parameter(
+        name="top",
+        required=False,
+        default_value=10
+    )
+    
+    parameter_list = [filter_param, apply_param, top_param]
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Input parameters:")
+    for i, param in enumerate(parameter_list):
+        req_status = "required" if param.required else "optional"
+        default_info = f"default='{param.client_default_value}'" if param.client_default_value else "no default"
+        print(f"  {i+1}. {param.serialized_name}: {req_status}, {default_info}")
+    
+    print("\nMethod parameter order:")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        req_status = "required" if param.required else "optional"
+        default_info = f"default='{param.client_default_value}'" if param.client_default_value else "no default"
+        print(f"  {i+1}. {param.serialized_name}: {req_status}, {default_info}")
+    
+    print("\nGenerated signatures:")
+    print("Sync signatures:")
+    sync_sigs = param_list_obj.sync_method_signature
+    for sig in sync_sigs:
+        print(f"  {sig}")
+    
+    print("Async signatures:")
+    async_sigs = param_list_obj.async_method_signature
+    for sig in async_sigs:
+        print(f"  {sig}")
+    
+    # Verify correctness
+    print("\nVerification:")
+    all_correct = True
+    
+    for i, (param, sync_sig, async_sig) in enumerate(zip(method_params, sync_sigs, async_sigs)):
+        # Required parameters should NOT have defaults in signatures
+        if param.required:
+            # Check sync signature
+            if "=" in sync_sig and not param.serialized_name + "=" in sync_sig.replace("=", "==", 1):
+                print(f"  ❌ Required parameter '{param.serialized_name}' has default in sync signature: {sync_sig}")
+                all_correct = False
+            else:
+                print(f"  ✅ Required parameter '{param.serialized_name}' correctly has no default in sync signature")
+            
+            # Check async signature  
+            if " = " in async_sig:
+                print(f"  ❌ Required parameter '{param.serialized_name}' has default in async signature: {async_sig}")
+                all_correct = False
+            else:
+                print(f"  ✅ Required parameter '{param.serialized_name}' correctly has no default in async signature")
+                
+        # Optional parameters CAN have defaults
+        elif not param.required:
+            print(f"  ℹ️  Optional parameter '{param.serialized_name}' can have defaults (behavior unchanged)")
+    
+    # Check ordering (no default followed by default)
+    has_defaults_in_signature = []
+    for param in method_params:
+        default_value, _, _ = param._default_value()
+        # CORRECT logic: required params never have defaults, optional params can have defaults
+        has_default = False
+        if not param.required:
+            # Optional parameters follow the old logic
+            has_default = (default_value is not None or not param.required)
+        has_defaults_in_signature.append(has_default)
+    
+    print(f"\nSignature default pattern: {has_defaults_in_signature}")
+    
+    # Valid Python: [False, False, True] or [False, True, True] etc. - no True followed by False
+    valid_ordering = True
+    for i in range(len(has_defaults_in_signature) - 1):
+        if has_defaults_in_signature[i] and not has_defaults_in_signature[i + 1]:
+            print(f"  ❌ ORDERING VIOLATION: Position {i} has default but {i+1} doesn't")
+            valid_ordering = False
+    
+    if valid_ordering:
+        print("  ✅ Parameter ordering respects Python syntax")
+    
+    overall_success = all_correct and valid_ordering
+    return overall_success
+
+
+if __name__ == "__main__":
+    print("Testing the fix for parameter signature issue...")
+    
+    success = test_fix()
+    
+    print(f"\n=== Result ===")
+    if success:
+        print("✅ Fix works correctly!")
+        sys.exit(0)
+    else:
+        print("❌ Fix has issues!")
+        sys.exit(1)

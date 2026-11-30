@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+
+"""
+Script to test fixed ASGI behavior supporting both ASGI2 and ASGI3
+"""
+
+import asyncio
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from engineio.async_drivers import asgi as async_asgi
+from unittest import mock
+
+
+def AsyncMock(*args, **kwargs):
+    """Return a mock asynchronous function."""
+    m = mock.MagicMock(*args, **kwargs)
+
+    async def mock_coro(*args, **kwargs):
+        return m(*args, **kwargs)
+
+    mock_coro.mock = m
+    return mock_coro
+
+
+def _run(coro):
+    """Run the given coroutine."""
+    return asyncio.get_event_loop().run_until_complete(coro)
+
+
+def test_asgi2_backward_compatibility():
+    """Test that ASGI2 behavior still works: app(scope)(receive, send)"""
+    print("=== Testing ASGI2 Backward Compatibility ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    
+    # ASGI2 pattern: app(scope) returns handler, then handler(receive, send)
+    handler = app(scope)
+    print(f"✓ app(scope) returned: {type(handler).__name__}")
+    
+    _run(handler('receive', 'send'))
+    mock_server.handle_request.mock.assert_called_once_with(
+        scope, 'receive', 'send')
+    print("✓ ASGI2 pattern works correctly")
+
+
+def test_asgi3_new_functionality():
+    """Test new ASGI3 behavior: app(scope, receive, send)"""
+    print("\n=== Testing New ASGI3 Functionality ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    receive = 'receive'
+    send = 'send'
+    
+    try:
+        # ASGI3 pattern: app(scope, receive, send) directly
+        result = app(scope, receive, send)
+        print(f"✓ app(scope, receive, send) returned: {type(result).__name__}")
+        
+        # The result should be a coroutine that we need to run
+        if asyncio.iscoroutine(result):
+            _run(result)
+            mock_server.handle_request.mock.assert_called_once_with(
+                scope, receive, send)
+            print("✓ ASGI3 pattern works correctly")
+            return True
+        else:
+            print(f"✗ Expected coroutine, got {type(result)}")
+            return False
+    except Exception as e:
+        print(f"✗ ASGI3 pattern failed: {e}")
+        return False
+
+
+def test_asgi3_engineio_routing():
+    """Test ASGI3 routing to engineio server"""
+    print("\n=== Testing ASGI3 EngineIO Routing ===")
+    
+    mock_server = mock.MagicMock()
+    mock_server.handle_request = AsyncMock()
+    
+    app = async_asgi.ASGIApp(mock_server)
+    scope = {'type': 'http', 'path': '/engine.io/'}
+    receive = mock.MagicMock()
+    send = mock.MagicMock()
+    
+    result = app(scope, receive, send)
+    _run(result)
+    
+    mock_server.handle_request.mock.assert_called_once_with(
+        scope, receive, send)
+    print("✓ ASGI3 routes to EngineIO server correctly")
+
+
+def test_asgi3_static_files():
+    """Test ASGI3 static file handling"""
+    print("\n=== Testing ASGI3 Static File Handling ===")
+    
+    # Create a temporary file for testing
+    with open('/tmp/test_static.txt', 'w') as f:
+        f.write('static content')
+    
+    app = async_asgi.ASGIApp('eio', static_files={
+        '/test': {'content_type': 'text/plain', 'filename': '/tmp/test_static.txt'}
+    })
+    
+    scope = {'type': 'http', 'path': '/test'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    result = app(scope, receive, send)
+    _run(result)
+    
+    send.mock.assert_called_with({'type': 'http.response.body',
+                                  'body': b'static content'})
+    print("✓ ASGI3 handles static files correctly")
+    
+    # Clean up
+    os.unlink('/tmp/test_static.txt')
+
+
+def test_asgi3_not_found():
+    """Test ASGI3 404 handling"""
+    print("\n=== Testing ASGI3 404 Handling ===")
+    
+    app = async_asgi.ASGIApp('eio')
+    scope = {'type': 'http', 'path': '/nonexistent'}
+    receive = AsyncMock(return_value={'type': 'http.request'})
+    send = AsyncMock()
+    
+    result = app(scope, receive, send)
+    _run(result)
+    
+    send.mock.assert_any_call(
+        {'type': 'http.response.start', 'status': 404,
+         'headers': [(b'Content-Type', b'text/plain')]})
+    print("✓ ASGI3 handles 404 correctly")
+
+
+if __name__ == '__main__':
+    test_asgi2_backward_compatibility()
+    success = test_asgi3_new_functionality()
+    if success:
+        test_asgi3_engineio_routing()
+        test_asgi3_static_files()
+        test_asgi3_not_found()
+        print("\n🎉 All tests passed! ASGI3 support implemented successfully.")
+    else:
+        print("\n❌ ASGI3 support failed.")

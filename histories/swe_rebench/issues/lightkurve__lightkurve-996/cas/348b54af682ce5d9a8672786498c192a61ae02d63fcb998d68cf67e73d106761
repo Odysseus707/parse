@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Final test to reproduce the exact issue and develop a fix
+"""
+
+import numpy as np
+from astropy.table import Column, Table
+from astropy.units import Quantity
+from astropy.table import vstack
+from lightkurve.lightcurve import QColumn, LightCurve, QTimeSeries
+
+def create_problematic_scenario():
+    """Create the exact scenario that leads to the error"""
+    print("Creating the problematic scenario...")
+    
+    # We need to create tables where one has Quantity columns and another has QColumn columns
+    # This can happen when light curves come from different sources or processing paths
+    
+    # Table 1: Simulate a light curve with Quantity columns (typical case)
+    t1 = Table()
+    # Time column will be handled specially by LightCurve
+    t1['flux'] = Quantity([1.0, 2.0, 3.0], unit='electron/s')  # Quantity with unit
+    # Add a column that has no unit - this might become QColumn in some cases
+    t1['centroid_col'] = Column([0.1, 0.2, 0.3], name='centroid_col')  # No unit
+    
+    # Table 2: Simulate a light curve where columns get converted to QColumn
+    # This happens in QTimeSeries._convert_col_for_table when column has no unit and no .value attr
+    t2 = Table()
+    t2['flux'] = Quantity([4.0, 5.0, 6.0], unit='electron/s')  # Quantity with unit
+    # This column has no unit and no .value attribute, so it will be converted to QColumn
+    centroid_col2 = Column([0.4, 0.5, 0.6], name='centroid_col')
+    # Manually create the QColumn to simulate what QTimeSeries does
+    qcol2 = QColumn(
+        data=centroid_col2.data,
+        name=centroid_col2.name,
+        dtype=centroid_col2.dtype,
+        description=centroid_col2.description,
+        format=centroid_col2.format,
+        meta=centroid_col2.meta,
+        copy=False,
+    )
+    t2['centroid_col'] = qcol2
+    
+    print(f"t1['flux'] type: {type(t1['flux'])}")
+    print(f"t1['centroid_col'] type: {type(t1['centroid_col'])}")
+    print(f"t2['flux'] type: {type(t2['flux'])}")
+    print(f"t2['centroid_col'] type: {type(t2['centroid_col'])}")
+    
+    # Now try to vstack them - this should fail
+    try:
+        print("\nAttempting vstack that should fail...")
+        result = vstack([t1, t2], join_type='inner')
+        print("UNEXPECTED: vstack succeeded")
+        print(f"Result['flux'] type: {type(result['flux'])}")
+        print(f"Result['centroid_col'] type: {type(result['centroid_col'])}")
+        return False
+    except ValueError as e:
+        if "unmergeable object classes" in str(e) and "Quantity" in str(e) and "QColumn" in str(e):
+            print(f"SUCCESS: Got expected error: {e}")
+            return True
+        else:
+            print(f"Got different ValueError: {e}")
+            return False
+    except Exception as e:
+        print(f"Got unexpected error: {type(e).__name__}: {e}")
+        return False
+
+def test_with_actual_lightcurves():
+    """Test with actual LightCurve objects"""
+    print("\n\nTesting with actual LightCurve objects...")
+    
+    # Create light curves that will have the problematic column types
+    try:
+        # LightCurve 1 - normal case
+        lc1 = LightCurve(time=[1, 2, 3], flux=[1.0, 2.0, 3.0])
+        
+        # LightCurve 2 - force creation of QColumn 
+        # We need to trick it into having a column that gets converted
+        lc2 = LightCurve(time=[4, 5, 6], flux=[4.0, 5.0, 6.0])
+        
+        # Add a custom column to both that will trigger the conversion in one but not the other
+        # This is tricky because LightCurve has special handling
+        
+        print(f"lc1 type: {type(lc1)}")
+        print(f"lc2 type: {type(lc2)}")
+        print(f"lc1['flux'] type: {type(lc1['flux'])}")
+        print(f"lc2['flux'] type: {type(lc2['flux'])}")
+        
+        # Try to stack them
+        try:
+            result = vstack([lc1, lc2], join_type='inner')
+            print("LightCurve vstack succeeded")
+            return False
+        except Exception as e:
+            print(f"LightCurve vstack failed: {type(e).__name__}: {e}")
+            if "unmergeable object classes" in str(e):
+                return True
+            return False
+            
+    except Exception as e:
+        print(f"Failed to create light curves: {e}")
+        return False
+
+def demonstrate_fix_approach():
+    """Show what kind of fix might work"""
+    print("\n\nDemonstrating potential fix approach...")
+    
+    # The issue is that QColumn and Quantity are incompatible
+    # One approach: ensure all columns are of the same type before vstack
+    # Another approach: make QColumn compatible with Quantity's info
+    
+    # Let's see what happens if we convert QColumn to regular Column first
+    t1 = Table()
+    t1['flux'] = Quantity([1.0, 2.0, 3.0], unit='electron/s')
+    t1['bg'] = Column([0.1, 0.2, 0.3], name='bg')  # Will stay as Column
+    
+    t2 = Table()
+    t2['flux'] = Quantity([4.0, 5.0, 6.0], unit='electron/s')
+    qcol = QColumn([0.4, 0.5, 0.6], name='bg')
+    # Convert QColumn back to regular Column
+    regular_col = Column(qcol.data, name=qcol.name, dtype=qcol.dtype, 
+                        description=qcol.description, format=qcol.format,
+                        meta=qcol.meta, copy=False)
+    t2['bg'] = regular_col
+    
+    print(f"Fixed t1['bg'] type: {type(t1['bg'])}")
+    print(f"Fixed t2['bg'] type: {type(t2['bg'])}")
+    
+    try:
+        result = vstack([t1, t2], join_type='inner')
+        print("SUCCESS: Fixed vstack worked")
+        return True
+    except Exception as e:
+        print(f"Fixed approach still failed: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Reproducing and analyzing the exact ValueError issue...")
+    print("=" * 70)
+    
+    # Test 1: Create the exact problematic scenario
+    success1 = create_problematic_scenario()
+    
+    # Test 2: Try with actual light curves  
+    success2 = test_with_actual_lightcurves()
+    
+    # Test 3: Demonstrate a potential fix
+    success3 = demonstrate_fix_approach()
+    
+    print("\n" + "=" * 70)
+    print("Results:")
+    print(f"Problematic scenario reproduced: {'YES' if success1 else 'NO'}")
+    print(f"Actual LightCurve issue: {'YES' if success2 else 'NO'}")  
+    print(f"Fix approach works: {'YES' if success3 else 'NO'}")
+    
+    if success1:
+        print("\nThe issue is confirmed: Quantity and QColumn columns cannot be vstacked")
+        print("due to incompatible info attributes in astropy.")

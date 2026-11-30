@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""
+Reproduction script to demonstrate the session cookie path issue.
+This script shows that session cookies currently use hardcoded '/' path
+instead of respecting the ASGI root_path.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def test_current_behavior():
+    """Test the current behavior - session cookies use hardcoded '/' path"""
+    print("=== Testing Current Behavior ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    
+    # Test with default root_path (should be empty)
+    client = TestClient(app)
+    response = client.post("/update_session", json={"key": "value"})
+    
+    set_cookie = response.headers["set-cookie"]
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        assert path == "/", f"Expected path '/', got '{path}'"
+        print("✓ Current behavior confirmed: cookie path is hardcoded to '/'")
+    else:
+        print("✗ Could not extract path from cookie")
+
+
+def test_submounted_behavior():
+    """Test behavior when app is submounted (this should show the issue)"""
+    print("\n=== Testing Submounted Behavior ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    
+    # Test with root_path set to simulate submounting
+    client = TestClient(app, root_path="/api/v1")
+    response = client.post("/update_session", json={"key": "value"})
+    
+    set_cookie = response.headers["set-cookie"]
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        
+        # This is the issue - it should be '/api/v1' but is '/'
+        if path == "/":
+            print("✗ ISSUE CONFIRMED: Cookie path is still '/' despite root_path='/api/v1'")
+            return False
+        elif path == "/api/v1":
+            print("✓ FIXED: Cookie path correctly uses root_path")
+            return True
+        else:
+            print(f"? Unexpected path: {path}")
+            return False
+    else:
+        print("✗ Could not extract path from cookie")
+        return False
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    success = test_submounted_behavior()
+    
+    if not success:
+        print("\n=== ISSUE SUMMARY ===")
+        print("Session cookies use hardcoded '/' path instead of ASGI root_path")
+        print("Expected: When root_path='/api/v1', cookie path should be '/api/v1'")
+        print("Actual: Cookie path is always '/'")
+        exit(1)
+    else:
+        print("\n=== SUCCESS ===")
+        print("Session cookies correctly use ASGI root_path")
+        exit(0)

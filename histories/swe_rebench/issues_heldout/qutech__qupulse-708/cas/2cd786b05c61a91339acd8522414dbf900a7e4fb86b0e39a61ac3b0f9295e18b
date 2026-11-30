@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Carefully trace the variable meanings."""
+
+from qupulse.pulses.interpolation import HoldInterpolationStrategy, LinearInterpolationStrategy
+
+# Three entries: constant, then linear change
+entries = [
+    (0.0, 2.0, HoldInterpolationStrategy()),      # Entry 0 (first)
+    (1.0, 2.0, HoldInterpolationStrategy()),      # Entry 1 (second) 
+    (2.0, 3.0, LinearInterpolationStrategy())     # Entry 2 (third)
+]
+
+hold = HoldInterpolationStrategy()
+linear = LinearInterpolationStrategy()
+
+print("CAREFUL VARIABLE TRACE")
+print("=" * 40)
+
+input_iter = iter(entries)
+
+# Line 282: first_t, first_v, first_interp = next(input_iter)
+entry0 = next(input_iter)
+first_t, first_v, first_interp = entry0
+print(f"Entry 0 (first): t={first_t}, v={first_v}, interp={first_interp}")
+
+# Lines 289-291
+previous_t, previous_v = 0.0, first_v
+print(f"After setup: previous_t={previous_t}, previous_v={previous_v}")
+
+# Line 294: t, v, interp = next(input_iter)  
+entry1 = next(input_iter)
+t, v, interp = entry1
+print(f"Entry 1 (second): t={t}, v={v}, interp={interp}")
+
+# Line 301: constant_v = first_interp.constant_value((previous_t, previous_v), (t, v))
+# This checks if the FIRST entry's interpolation strategy produces a constant
+# when applied to the segment from Entry 0 to Entry 1
+constant_v = first_interp.constant_value((previous_t, previous_v), (t, v))
+print(f"\nLine 301: constant_v = first_interp.constant_value(({previous_t},{previous_v}), ({t},{v}))")
+print(f"          = {first_interp}.constant_value(({previous_t},{previous_v}), ({t},{v})) = {constant_v}")
+
+print(f"\nThe logic here is: if the interpolation FROM entry 0 TO entry 1 produces")
+print(f"a constant value {constant_v}, then check if all subsequent segments also")
+print(f"produce that same constant value.")
+
+# Lines 303+: for next_t, next_v, next_interp in input_iter:
+print(f"\nNow entering for loop to process remaining entries...")
+remaining = list(input_iter)
+print(f"Remaining entries: {remaining}")
+
+if remaining:
+    print(f"Processing {len(remaining)} remaining entries:")
+    
+    # Reset iterator for actual processing
+    input_iter = iter(entries)
+    next(input_iter)  # Skip first
+    next(input_iter)  # Skip second
+    
+    # Current state: t=1.0, v=2.0, interp=Hold (this is the strategy that governs 0->1)
+    current_t, current_v, current_interp = t, v, interp
+    print(f"Current state: t={current_t}, v={current_v}, interp={current_interp} (governs prev->current)")
+    
+    for next_t, next_v, next_interp in input_iter:
+        print(f"\n  Processing next entry: t={next_t}, v={next_v}, next_interp={next_interp}")
+        print(f"  This next_interp governs the segment from ({current_t},{current_v}) to ({next_t},{next_v})")
+        
+        # Line 310: THE BUG IS HERE
+        # interp.constant_value((t, v), (next_t, next_v))
+        # 'interp' is the strategy that governs the PREVIOUS segment (0->1)
+        # But we should be checking 'next_interp' which governs the CURRENT segment (1->2)
+        wrong_check = current_interp.constant_value((current_t, current_v), (next_t, next_v))
+        right_check = next_interp.constant_value((current_t, current_v), (next_t, next_v))
+        
+        print(f"  WRONG (original): interp.constant_value(...) = {current_interp}.constant_value(...) = {wrong_check}")
+        print(f"  RIGHT (should be): next_interp.constant_value(...) = {next_interp}.constant_value(...) = {right_check}")
+        
+        # Original logic
+        if constant_v is not None and wrong_check != constant_v:
+            print(f"  Original would set constant_v = None (because {wrong_check} != {constant_v})")
+        else:
+            print(f"  Original keeps constant_v = {constant_v}")
+            
+        # What should happen  
+        if constant_v is not None and right_check != constant_v:
+            print(f"  CORRECT would set constant_v = None (because {right_check} != {constant_v})")
+        else:
+            print(f"  CORRECT keeps constant_v = {constant_v}")
+else:
+    print("No remaining entries - two-entry case")
+
+print(f"\nCONCLUSION:")
+print(f"For multi-entry waveforms, the original code checks the WRONG interpolation strategy")
+print(f"in the loop. It should check next_interp, not interp.")

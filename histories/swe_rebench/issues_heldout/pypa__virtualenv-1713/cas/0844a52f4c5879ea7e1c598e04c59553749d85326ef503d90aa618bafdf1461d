@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where --no-pip, --no-wheel, --no-setuptools 
+are ignored when creating environments from other environments.
+"""
+
+import os
+import sys
+import tempfile
+import subprocess
+import shutil
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, returncode"""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    return result.stdout, result.stderr, result.returncode
+
+
+def test_no_flags_issue():
+    """Test the reported issue"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in: {temp_path}")
+        
+        # Step 1: Create first environment
+        one_env = temp_path / "one"
+        print("\n=== Creating first environment ===")
+        stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if rc != 0:
+            print("Failed to create first environment!")
+            return False
+            
+        # Step 2: Install virtualenv in first environment  
+        print("\n=== Installing virtualenv in first environment ===")
+        pip_exe = one_env / "bin" / "pip"  # Linux/Mac
+        if not pip_exe.exists():
+            pip_exe = one_env / "Scripts" / "pip.exe"  # Windows
+            
+        stdout, stderr, rc = run_cmd([str(pip_exe), "install", "virtualenv"])
+        if rc != 0:
+            print("Failed to install virtualenv in first environment!")
+            return False
+            
+        # Step 3: Create second environment with --no-pip from first environment
+        two_env = temp_path / "two"
+        print("\n=== Creating second environment with --no-pip ===")
+        python_exe = one_env / "bin" / "python"  # Linux/Mac
+        if not python_exe.exists():
+            python_exe = one_env / "Scripts" / "python.exe"  # Windows
+            
+        stdout, stderr, rc = run_cmd([
+            str(python_exe), "-m", "virtualenv", str(two_env), "--no-pip", "-v"
+        ])
+        if rc != 0:
+            print("Failed to create second environment!")
+            return False
+            
+        # Step 4: Check if pip was installed despite --no-pip
+        print("\n=== Checking if pip was installed ===")
+        pip_check = two_env / "bin" / "pip"  # Linux/Mac
+        if not pip_check.exists():
+            pip_check = two_env / "Scripts" / "pip.exe"  # Windows
+            
+        if pip_check.exists():
+            print("❌ BUG CONFIRMED: pip was installed despite --no-pip flag!")
+            return False
+        else:
+            print("✅ GOOD: pip was correctly excluded")
+            return True
+
+
+def test_all_no_flags():
+    """Test all --no-* flags individually"""
+    flags_to_test = ["--no-pip", "--no-setuptools", "--no-wheel"]
+    
+    for flag in flags_to_test:
+        print(f"\n{'='*60}")
+        print(f"Testing {flag}")
+        print(f"{'='*60}")
+        
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            
+            # Create first environment
+            one_env = temp_path / "one"
+            stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+            if rc != 0:
+                print(f"Failed to create first environment for {flag} test!")
+                continue
+                
+            # Install virtualenv in first environment  
+            pip_exe = one_env / "bin" / "pip"
+            if not pip_exe.exists():
+                pip_exe = one_env / "Scripts" / "pip.exe"
+                
+            stdout, stderr, rc = run_cmd([str(pip_exe), "install", "virtualenv"])
+            if rc != 0:
+                print(f"Failed to install virtualenv for {flag} test!")
+                continue
+                
+            # Create second environment with the flag
+            two_env = temp_path / "two"
+            python_exe = one_env / "bin" / "python"
+            if not python_exe.exists():
+                python_exe = one_env / "Scripts" / "python.exe"
+                
+            stdout, stderr, rc = run_cmd([
+                str(python_exe), "-m", "virtualenv", str(two_env), flag, "-v"
+            ])
+            if rc != 0:
+                print(f"Failed to create second environment for {flag} test!")
+                continue
+                
+            # Check if the flagged package was installed
+            package_name = flag.replace("--no-", "")
+            if package_name == "pip":
+                script_check = two_env / "bin" / "pip"
+                if not script_check.exists():
+                    script_check = two_env / "Scripts" / "pip.exe"
+            elif package_name == "setuptools":
+                # Check for easy_install scripts
+                script_check = two_env / "bin" / "easy_install"
+                if not script_check.exists():
+                    script_check = two_env / "Scripts" / "easy_install.exe"
+            elif package_name == "wheel":
+                # Check for wheel scripts
+                script_check = two_env / "bin" / "wheel"
+                if not script_check.exists():
+                    script_check = two_env / "Scripts" / "wheel.exe"
+                    
+            if script_check.exists():
+                print(f"❌ BUG: {package_name} was installed despite {flag}!")
+            else:
+                print(f"✅ GOOD: {package_name} was correctly excluded")
+
+
+if __name__ == "__main__":
+    print("Reproducing virtualenv --no-* flags issue...")
+    print(f"Using Python: {sys.executable}")
+    
+    success = test_no_flags_issue()
+    test_all_no_flags()
+    
+    if not success:
+        print("\n🐛 Issue reproduced successfully!")
+        sys.exit(1)
+    else:
+        print("\n✅ No issue found - flags are working correctly!")
+        sys.exit(0)

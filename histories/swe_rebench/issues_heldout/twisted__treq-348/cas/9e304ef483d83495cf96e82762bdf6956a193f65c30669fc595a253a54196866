@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Final verification that the issue described has been resolved.
+
+Issue: treq.collect() should close the HTTP transport when the collector function throws an exception
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+from treq.content import _BodyCollector, collect
+from treq.client import _BufferedResponse
+
+
+class TrackingTransport:
+    """Transport that tracks all connection-related calls."""
+    def __init__(self):
+        self.loseConnection_count = 0
+        self.abortConnection_count = 0
+        
+    def loseConnection(self):
+        self.loseConnection_count += 1
+        print(f"Transport.loseConnection() called (count: {self.loseConnection_count})")
+        
+    def abortConnection(self):
+        self.abortConnection_count += 1
+        print(f"Transport.abortConnection() called (count: {self.abortConnection_count})")
+
+
+def demonstrate_fix():
+    """
+    Demonstrate that the fix resolves the issue described:
+    'treq.collect() should close the HTTP transport when the collector function throws an exception'
+    """
+    print("=" * 70)
+    print("DEMONSTRATING THE FIX FOR TREQ COLLECT TRANSPORT CLOSING ISSUE")
+    print("=" * 70)
+    
+    print("\n1. Testing the core issue: collector exception should close transport")
+    
+    # Setup
+    finished = Deferred()
+    failures = []
+    finished.addErrback(failures.append)
+    
+    # Create a collector that throws an exception (simulating length-constrained content)
+    def length_limited_collector(data):
+        """
+        Example of a length-constrained collector as mentioned in the issue.
+        If body exceeds limit, this indicates buggy/malicious server.
+        """
+        if len(data) > 100:  # Arbitrary limit
+            raise ValueError("Response body too large - possible malicious server")
+        # Process data...
+        print(f"Processing {len(data)} bytes of data")
+    
+    # Create BodyCollector (this is what collect() uses internally)
+    collector = _BodyCollector(finished, length_limited_collector)
+    
+    # Simulate real protocol lifecycle
+    transport = TrackingTransport()
+    collector.makeConnection(transport)
+    
+    print(f"   Initial transport state - loseConnection: {transport.loseConnection_count}")
+    
+    # Simulate receiving data that exceeds our limit (malicious/bad server scenario)
+    malicious_data = b"A" * 150  # Exceeds our 100-byte limit
+    
+    try:
+        print(f"   Attempting to process {len(malicious_data)} bytes (should trigger exception)")
+        collector.dataReceived(malicious_data)
+        print("   ERROR: Should have thrown exception!")
+        return False
+    except ValueError as e:
+        print(f"   ✓ Correctly caught exception: {e}")
+    
+    # Verify the fix: transport should be closed
+    print(f"   Final transport state - loseConnection: {transport.loseConnection_count}")
+    
+    if transport.loseConnection_count > 0:
+        print("   ✓ SUCCESS: Transport was closed when collector threw exception")
+        transport_closed = True
+    else:
+        print("   ✗ FAILURE: Transport was NOT closed when collector threw exception")
+        transport_closed = False
+    
+    # Verify deferred was failed
+    if len(failures) > 0:
+        print("   ✓ SUCCESS: Deferred was properly failed with collector exception")
+        deferred_failed = True
+    else:
+        print("   ✗ FAILURE: Deferred was not failed")
+        deferred_failed = False
+    
+    print("\n2. Verifying normal operation still works")
+    
+    # Test normal operation
+    finished2 = Deferred()
+    results2 = []
+    finished2.addCallback(results2.append)
+    
+    data_processed = []
+    def normal_collector(data):
+        data_processed.append(data)
+    
+    collector2 = _BodyCollector(finished2, normal_collector)
+    transport2 = TrackingTransport()
+    collector2.makeConnection(transport2)
+    
+    # Normal data processing
+    collector2.dataReceived(b"normal")
+    collector2.dataReceived(b"data")
+    collector2.connectionLost(Failure(ResponseDone()))
+    
+    normal_success = (len(results2) == 1 and len(data_processed) == 2 and
+                     data_processed == [b"normal", b"data"])
+    
+    if normal_success:
+        print("   ✓ SUCCESS: Normal operation unaffected")
+    else:
+        print("   ✗ FAILURE: Normal operation broken")
+    
+    print("\n3. Summary")
+    print("=" * 40)
+    issue_resolved = transport_closed and deferred_failed
+    overall_success = issue_resolved and normal_success
+    
+    print(f"Issue resolved (transport closed on collector exception): {issue_resolved}")
+    print(f"Normal functionality preserved: {normal_success}")
+    print(f"Overall fix successful: {overall_success}")
+    
+    if overall_success:
+        print("\n🎉 FIX VERIFICATION SUCCESSFUL!")
+        print("The issue described has been resolved:")
+        print("- When collector throws exception, transport is now closed")
+        print("- Deferred is properly failed with the original exception") 
+        print("- Normal operation remains unaffected")
+    else:
+        print("\n❌ FIX VERIFICATION FAILED!")
+        
+    return overall_success
+
+
+if __name__ == "__main__":
+    success = demonstrate_fix()
+    exit(0 if success else 1)

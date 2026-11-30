@@ -1,0 +1,128 @@
+#!/usr/bin/env python
+"""Comprehensive test for the WebSocket open coroutine fix."""
+
+import tornado
+import tornado.websocket
+from tornado import gen
+from tornado.testing import AsyncHTTPTestCase, gen_test
+import unittest
+
+
+class TestSocketSyncException(tornado.websocket.WebSocketHandler):
+    def open(self):
+        raise Exception('sync exception')
+
+    def on_message(self, message):
+        pass
+
+    def on_close(self):
+        pass
+
+
+class TestSocketCoroutineException(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        raise Exception('coroutine exception')
+
+    @gen.coroutine
+    def on_message(self, message):
+        pass
+
+    def on_close(self):
+        pass
+
+
+class TestSocketCoroutineSuccess(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        # Successful coroutine open
+        pass
+
+    @gen.coroutine
+    def on_message(self, message):
+        self.write_message("echo: " + message)
+
+    def on_close(self):
+        pass
+
+
+class ComprehensiveWebSocketTest(AsyncHTTPTestCase):
+    
+    def get_app(self):
+        return tornado.web.Application([
+            (r"^/sync_exception/?$", TestSocketSyncException),
+            (r"^/coroutine_exception/?$", TestSocketCoroutineException),
+            (r"^/coroutine_success/?$", TestSocketCoroutineSuccess),
+        ])
+
+    @gen_test
+    def test_sync_exception_closes_connection(self):
+        """Test that sync exception properly closes connection."""
+        closed_called = [False]
+        original_on_close = TestSocketSyncException.on_close
+        def track_close(self):
+            closed_called[0] = True
+            original_on_close(self)
+        TestSocketSyncException.on_close = track_close
+        
+        try:
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/sync_exception' % self.get_http_port())
+            # Try to send message - should fail
+            yield ws.write_message("test")
+            response = yield ws.read_message()
+        except Exception:
+            pass  # Expected
+            
+        TestSocketSyncException.on_close = original_on_close
+        self.assertTrue(closed_called[0], "Sync exception should close connection")
+
+    @gen_test
+    def test_coroutine_exception_closes_connection(self):
+        """Test that coroutine exception properly closes connection."""
+        closed_called = [False]
+        original_on_close = TestSocketCoroutineException.on_close
+        def track_close(self):
+            closed_called[0] = True
+            original_on_close(self)
+        TestSocketCoroutineException.on_close = track_close
+        
+        try:
+            ws = yield tornado.websocket.websocket_connect(
+                'ws://127.0.0.1:%d/coroutine_exception' % self.get_http_port())
+            # Try to send message - should fail
+            yield ws.write_message("test")
+            response = yield ws.read_message()
+        except Exception:
+            pass  # Expected
+            
+        TestSocketCoroutineException.on_close = original_on_close
+        self.assertTrue(closed_called[0], "Coroutine exception should close connection")
+
+    @gen_test
+    def test_coroutine_success_works_normally(self):
+        """Test that successful coroutine open still works normally."""
+        closed_called = [False]
+        original_on_close = TestSocketCoroutineSuccess.on_close
+        def track_close(self):
+            closed_called[0] = True
+            original_on_close(self)
+        TestSocketCoroutineSuccess.on_close = track_close
+        
+        ws = yield tornado.websocket.websocket_connect(
+            'ws://127.0.0.1:%d/coroutine_success' % self.get_http_port())
+        
+        # Send message and receive echo
+        yield ws.write_message("hello")
+        response = yield ws.read_message()
+        self.assertEqual(response, "echo: hello")
+        
+        # Close connection
+        yield ws.close()
+        
+        TestSocketCoroutineSuccess.on_close = original_on_close
+        self.assertTrue(closed_called[0], "Successful connection should close properly")
+
+
+if __name__ == '__main__':
+    unittest.main()

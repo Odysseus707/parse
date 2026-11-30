@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the encapsulate_extended issue.
+
+The issue is that the extended offset table positions don't account for 
+padding that occurs during frame encapsulation, causing them to differ
+from basic offset table positions for the same input.
+"""
+
+import struct
+from pydicom.encaps import encapsulate, encapsulate_extended
+
+def test_original_issue():
+    """Test case from the original issue report"""
+    print("=== Original Issue Test Case ===")
+    frames = [bytes([1]), bytes([2]), bytes([3])]
+    eot_encapsulated, eot, eot_lengths = encapsulate_extended(frames)
+    positions = struct.unpack(f'<{len(frames)}Q', eot)
+    lengths = struct.unpack(f'<{len(frames)}Q', eot_lengths)
+    print("EOT positions:", positions)
+    print("EOT lengths:", lengths)
+
+    bot_encapsulated = encapsulate(frames, has_bot=True)
+    bot = struct.unpack(f'<{len(frames)}L', bot_encapsulated[8: 8 + 4* len(frames)])
+    print("BOT positions:", bot)
+    
+    print("Positions match?", positions == bot)
+    print()
+
+def test_various_frame_sizes():
+    """Test with various frame sizes to see the pattern"""
+    print("=== Various Frame Sizes Test ===")
+    
+    test_cases = [
+        ([bytes([1])], "Single 1-byte frame"),
+        ([bytes([1, 2])], "Single 2-byte frame"), 
+        ([bytes([1]), bytes([2])], "Two 1-byte frames"),
+        ([bytes([1, 2]), bytes([3, 4])], "Two 2-byte frames"),
+        ([bytes([1]), bytes([2, 3]), bytes([4])], "Mixed sizes: 1, 2, 1 bytes"),
+        ([bytes([1]), bytes([2]), bytes([3])], "Three 1-byte frames"),
+    ]
+    
+    for frames, description in test_cases:
+        print(f"\n{description}:")
+        print(f"Original frame lengths: {[len(f) for f in frames]}")
+        
+        # Get EOT results
+        eot_encapsulated, eot, eot_lengths = encapsulate_extended(frames)
+        eot_positions = struct.unpack(f'<{len(frames)}Q', eot)
+        eot_lengths_out = struct.unpack(f'<{len(frames)}Q', eot_lengths)
+        
+        # Get BOT results
+        bot_encapsulated = encapsulate(frames, has_bot=True)
+        bot_positions = struct.unpack(f'<{len(frames)}L', bot_encapsulated[8: 8 + 4* len(frames)])
+        
+        print(f"EOT positions: {eot_positions}")
+        print(f"EOT lengths:   {eot_lengths_out}")
+        print(f"BOT positions: {bot_positions}")
+        print(f"Match? {eot_positions == bot_positions}")
+
+def analyze_encapsulation_details():
+    """Analyze the detailed structure of encapsulated data"""
+    print("\n\n=== Detailed Encapsulation Analysis ===")
+    
+    frames = [bytes([1]), bytes([2]), bytes([3])]
+    print("Input frames:", [f.hex() for f in frames])
+    
+    # Analyze BOT encapsulation
+    bot_encapsulated = encapsulate(frames, has_bot=True)
+    print(f"\nBOT encapsulated data length: {len(bot_encapsulated)}")
+    print("BOT encapsulated hex (first 50 bytes):")
+    print(bot_encapsulated[:50].hex())
+    
+    # Parse BOT manually to understand structure
+    offset = 0
+    print(f"\nParsing BOT structure:")
+    print(f"0x{offset:02x}: {bot_encapsulated[offset:offset+4].hex()} - Item tag (FFFE,E000)")
+    offset += 4
+    bot_length = int.from_bytes(bot_encapsulated[offset:offset+4], 'little')
+    print(f"0x{offset:02x}: {bot_encapsulated[offset:offset+4].hex()} - BOT length ({bot_length})")
+    offset += 4
+    
+    bot_offsets = []
+    for i in range(len(frames)):
+        bot_offset = int.from_bytes(bot_encapsulated[offset:offset+4], 'little')
+        bot_offsets.append(bot_offset)
+        print(f"0x{offset:02x}: {bot_encapsulated[offset:offset+4].hex()} - BOT offset {i}: {bot_offset}")
+        offset += 4
+        
+    print(f"BOT parsed offsets: {bot_offsets}")
+    
+    # Analyze actual frame data structure
+    print(f"\nFrame data structure:")
+    while offset < len(bot_encapsulated):
+        if offset + 4 <= len(bot_encapsulated):
+            item_tag = bot_encapsulated[offset:offset+4]
+            print(f"0x{offset:02x}: {item_tag.hex()} - Item tag", end="")
+            if item_tag == b'\xFE\xFF\x00\xE0':
+                print(" (FFFE,E000)")
+                offset += 4
+                if offset + 4 <= len(bot_encapsulated):
+                    item_length = int.from_bytes(bot_encapsulated[offset:offset+4], 'little')
+                    print(f"0x{offset:02x}: {bot_encapsulated[offset:offset+4].hex()} - Item length ({item_length})")
+                    offset += 4
+                    if offset + item_length <= len(bot_encapsulated):
+                        item_data = bot_encapsulated[offset:offset+item_length]
+                        print(f"0x{offset:02x}: {item_data.hex()} - Item data ({item_length} bytes)")
+                        # Show if padded
+                        if item_length > len(frames[(offset-12)//10]):  # rough estimate
+                            print(f"         (padded from {len(frames[(offset-12)//10])} bytes)")
+                        offset += item_length
+                        # Handle padding to even length
+                        if item_length % 2 == 1:
+                            if offset < len(bot_encapsulated) and bot_encapsulated[offset:offset+1] == b'\x00':
+                                print(f"0x{offset:02x}: 00 - Padding byte")
+                                offset += 1
+            elif item_tag == b'\xFE\xFF\xDD\xE0':
+                print(" (FFFE,E0DD - Sequence Delimiter)")
+                break
+            else:
+                print()
+                break
+        else:
+            break
+
+if __name__ == "__main__":
+    test_original_issue()
+    test_various_frame_sizes()
+    analyze_encapsulation_details()

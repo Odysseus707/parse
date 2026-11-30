@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""
+Test to reproduce the exact issue from the bug report.
+"""
+
+import os
+import sys
+import tempfile
+import subprocess
+from pathlib import Path
+
+
+def test_issue_exact_reproduction():
+    """Try to reproduce the exact issue scenario"""
+    print("Testing exact issue reproduction...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Step 1: Create first environment 
+        one_env = temp_path / "one"
+        print("Creating first environment...")
+        result = subprocess.run([
+            sys.executable, "-m", "virtualenv", str(one_env)
+        ], capture_output=True, text=True)
+        
+        if result.returncode != 0:
+            print(f"Failed to create first env: {result.stderr}")
+            return False
+            
+        # Step 2: Install virtualenv in first environment
+        print("Installing virtualenv in first environment...")
+        pip_exe = one_env / "bin" / "pip"
+        result = subprocess.run([
+            str(pip_exe), "install", "virtualenv==20.0.10"  # Try to use the exact version from issue
+        ], capture_output=True, text=True)
+        
+        if result.returncode != 0:
+            print("Trying with latest virtualenv instead...")
+            result = subprocess.run([
+                str(pip_exe), "install", "virtualenv"
+            ], capture_output=True, text=True)
+            
+            if result.returncode != 0:
+                print(f"Failed to install virtualenv: {result.stderr}")
+                return False
+                
+        # Step 3: Create second environment with --no-pip using first env's python
+        two_env = temp_path / "two"
+        print("Creating second environment with --no-pip...")
+        python_exe = one_env / "bin" / "python"
+        
+        result = subprocess.run([
+            str(python_exe), "-m", "virtualenv", str(two_env), "--no-pip", "-v"
+        ], capture_output=True, text=True)
+        
+        print("Return code:", result.returncode)
+        print("STDOUT:")
+        print(result.stdout)
+        if result.stderr:
+            print("STDERR:")  
+            print(result.stderr)
+            
+        # Check if pip is installed
+        pip_script = two_env / "bin" / "pip"
+        if pip_script.exists():
+            print("❌ BUG: pip script exists despite --no-pip!")
+            # Try to run pip to double-check
+            try:
+                pip_result = subprocess.run([
+                    str(python_exe), "-m", "pip", "--version"
+                ], capture_output=True, text=True, cwd=two_env)
+                if pip_result.returncode == 0:
+                    print("❌ CONFIRMED: pip is actually installed and working!")
+                    print("pip version:", pip_result.stdout.strip())
+                    return False
+                else:
+                    print("pip script exists but doesn't work")
+            except Exception as e:
+                print(f"Error testing pip: {e}")
+        else:
+            print("✅ GOOD: pip script does not exist")
+            
+        # Also check by trying to import pip
+        try:
+            import_result = subprocess.run([
+                str(two_env / "bin" / "python"), "-c", 
+                "import pip; print('pip imported successfully')"
+            ], capture_output=True, text=True)
+            if import_result.returncode == 0:
+                print("❌ BUG: pip module can be imported despite --no-pip!")
+                return False
+            else:
+                print("✅ GOOD: pip module cannot be imported")
+        except Exception as e:
+            print(f"Error checking pip import: {e}")
+            
+        return True
+
+
+if __name__ == "__main__":
+    success = test_issue_exact_reproduction()
+    if success:
+        print("\n✅ Test passed - no issue detected")
+    else:
+        print("\n❌ Issue reproduced!")
+    sys.exit(0 if success else 1)

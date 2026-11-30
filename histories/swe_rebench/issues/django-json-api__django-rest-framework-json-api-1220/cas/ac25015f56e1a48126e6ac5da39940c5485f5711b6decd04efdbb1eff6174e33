@@ -1,0 +1,225 @@
+edit r4/reproduce_issue.py
+- #!/usr/bin/env python
+"""
+Script to reproduce the issue with include parameter validation 
+causing unhandled exception in browsable API.
+"""
+
+import os
+import sys
+import django
+from django.conf import settings
+from django.test import RequestFactory
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+from rest_framework.request import Request
+from rest_framework.test import APIClient
+from django.urls import reverse
+from tests.models import BasicModel
+from tests.serializers import BasicModelSerializer
+from tests.views import BasicModelViewSet
+
+def test_direct_api_call():
+    """Test direct API call with invalid include parameter - should return 400"""
+    print("Testing direct API call with invalid include parameter...")
+    
+    client = APIClient()
+    
+    # Create a test model instance
+    model = BasicModel.objects.create(text="Test Model")
+    
+    # Make request with invalid include parameter
+    response = client.get('/basic_models/', {'include': 'invalid_field'})
+    
+    print(f"Direct API response status: {response.status_code}")
+    if response.status_code == 400:
+        print("✓ Direct API correctly returns 400")
+        print(f"Response: {response.json()}")
+    else:
+        print("✗ Direct API did not return 400")
+        
+    model.delete()
+
+def test_browsable_api_call():
+    """Test browsable API call with invalid include parameter - currently causes exception"""
+    print("\nTesting browsable API call with invalid include parameter...")
+    
+    client = APIClient()
+    
+    # Create a test model instance
+    model = BasicModel.objects.create(text="Test Model")
+    
+    # Make request to browsable API with invalid include parameter
+    try:
+        response = client.get('/basic_models/', 
+                            {'include': 'invalid_field'},
+                            HTTP_ACCEPT='text/html')  # Force browsable API
+        
+        print(f"Browsable API response status: {response.status_code}")
+        if response.status_code == 400:
+            print("✓ Browsable API correctly returns 400")
+        elif response.status_code == 500:
+            print("✗ Browsable API returns 500 (the bug!)")
+        else:
+            print(f"? Browsable API returns {response.status_code}")
+            
+    except Exception as e:
+        print(f"✗ Browsable API caused exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        
+    model.delete()
+
+def test_serializer_initialization_directly():
+    """Test serializer initialization directly with invalid include parameter"""
+    print("\nTesting serializer initialization directly...")
+    
+    from django.http import QueryDict
+    
+    # Create a mock request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/basic_models/', {'include': 'invalid_field'})
+    request = Request(django_request)
+    
+    # Create a mock view
+    view = BasicModelViewSet()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Try to get serializer - this should trigger the validation
+    try:
+        serializer = view.get_serializer()
+        print("✓ Serializer creation succeeded (unexpected)")
+    except Exception as e:
+        print(f"✗ Serializer creation failed with: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+
+if __name__ == '__main__':
+    print("Reproducing the include parameter validation issue...\n")
+    
+    # Setup test database
+    import django
+    from django.core.management import execute_from_command_line
+    from django.core.management import call_command
+    
+    # Create tables if they don't exist
+    try:
+        call_command('migrate', verbosity=0, interactive=False)
+    except Exception:
+        pass  # May already exist
+    
+    test_direct_api_call()
+    test_browsable_api_call()
+    test_serializer_initialization_directly()
+    
+    print("\nDone!")
++ #!/usr/bin/env python
+"""
+Script to reproduce the issue with include parameter validation 
+causing unhandled exception in browsable API.
+"""
+
+import os
+import sys
+import django
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+def test_serializer_initialization_directly():
+    """Test serializer initialization directly with invalid include parameter"""
+    print("Testing serializer initialization directly with invalid include parameter...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from tests.views import BasicModelViewSet
+    
+    # Create a mock request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'invalid_field'})
+    request = Request(django_request)
+    
+    # Create a mock view
+    view = BasicModelViewSet()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Try to get serializer - this should trigger the validation
+    try:
+        serializer = view.get_serializer()
+        print("✓ Serializer creation succeeded (unexpected)")
+        return False
+    except Exception as e:
+        print(f"✗ Serializer creation failed with: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True
+
+def test_renderer_get_serializer_call():
+    """Test what happens when renderer calls get_serializer"""
+    print("\nTesting renderer calling get_serializer...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from tests.views import BasicModelViewSet
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer
+    
+    # Create a mock request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'invalid_field'}, HTTP_ACCEPT='text/html')
+    request = Request(django_request)
+    
+    # Create a mock view
+    view = BasicModelViewSet()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Try to use the renderer which will call get_serializer internally
+    try:
+        renderer = BrowsableAPIRenderer()
+        # Mock renderer context
+        renderer_context = {
+            'view': view,
+            'request': request,
+            'response': None
+        }
+        # This should trigger the issue
+        context = renderer.get_context({}, 'application/json', renderer_context)
+        print("✓ Renderer context creation succeeded")
+        return False
+    except Exception as e:
+        print(f"✗ Renderer context creation failed with: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True
+
+if __name__ == '__main__':
+    print("Reproducing the include parameter validation issue...\n")
+    
+    issue1 = test_serializer_initialization_directly()
+    issue2 = test_renderer_get_serializer_call()
+    
+    if issue1 or issue2:
+        print("\n✓ Successfully reproduced the issue!")
+    else:
+        print("\n? Could not reproduce the issue")
+    
+    print("\nDone!")

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""
+Test that reproduces the exact scenario from the issue description:
+"aec ec2 terminate '$instanceId'" with an empty $instanceId
+"""
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import terminate, describe, launch
+
+@mock_ec2
+def test_original_issue_scenario():
+    print("=== Testing Original Issue Scenario ===")
+    print('Simulating: aec ec2 terminate "$instanceId" where $instanceId is empty')
+    
+    # Setup mock config
+    region = "ap-southeast-2"
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # Launch multiple instances (simulating a typical AWS environment)
+    print("Setting up test environment with multiple instances...")
+    instance1 = launch(mock_config, "web-server-1", ami=ami_id)
+    instance2 = launch(mock_config, "web-server-2", ami=ami_id)
+    instance3 = launch(mock_config, "database-server", ami=ami_id)
+    instance4 = launch(mock_config, "monitoring-server", ami=ami_id)
+    
+    instance_ids_before = [inst["InstanceId"] for inst in describe(mock_config)]
+    print(f"Created {len(instance_ids_before)} instances:")
+    for inst in describe(mock_config):
+        print(f"  - {inst['InstanceId']}: {inst['Name']}")
+    
+    # Simulate the problematic scenario: terminate with empty instanceId
+    empty_instance_id = ""  # This simulates an unset or empty $instanceId variable
+    
+    print(f"\n--- Executing: terminate(config, '{empty_instance_id}') ---")
+    print("(This used to terminate ALL instances - the catastrophic bug)")
+    
+    try:
+        result = terminate(mock_config, empty_instance_id)
+        print("❌ FAILURE: terminate() succeeded - this should never happen!")
+        print(f"Result: {result}")
+        
+        # Check if instances were terminated
+        instances_after = describe(mock_config)
+        terminated_count = len(instance_ids_before) - len(instances_after)
+        print(f"Terminated {terminated_count} instances (THIS IS THE BUG!)")
+        
+    except ValueError as e:
+        if "cannot be empty" in str(e):
+            print("✅ SUCCESS: Empty instance name correctly rejected!")
+            print(f"Error message: {e}")
+            
+            # Verify no instances were harmed
+            instances_after = describe(mock_config)
+            if len(instances_after) == len(instance_ids_before):
+                print("✅ CONFIRMED: No instances were terminated - bug is FIXED!")
+            else:
+                print("❌ Partial fix: Some instances were terminated")
+        else:
+            print(f"❌ Unexpected ValueError: {e}")
+            
+    except Exception as e:
+        print(f"❌ Unexpected exception: {e}")
+        print(f"Exception type: {type(e)}")
+    
+    print("\n--- Additional Safety Tests ---")
+    
+    # Test that normal termination still works
+    try:
+        result = terminate(mock_config, "web-server-1")
+        print(f"✅ Normal termination works: {result[0]['State']}")
+    except Exception as e:
+        print(f"❌ Normal termination broken: {e}")
+    
+    # Verify only the intended instance was terminated
+    instances_final = describe(mock_config)
+    remaining_names = [inst['Name'] for inst in instances_final if inst['Name']]
+    print(f"Remaining instances: {remaining_names}")
+    
+    if "web-server-1" not in remaining_names and len(remaining_names) == 3:
+        print("✅ Only the intended instance was terminated")
+    else:
+        print("❌ Unexpected termination behavior")
+
+if __name__ == "__main__":
+    test_original_issue_scenario()

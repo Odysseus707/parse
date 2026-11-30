@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+
+"""
+Specific test for the SecureField empty string fix.
+This test verifies the exact requirement from the issue.
+"""
+
+from unittest.mock import MagicMock
+import base64
+from cincoconfig.fields import SecureField
+from cincoconfig.encryption import SecureValue
+
+
+class StubKeyFile:
+    def __init__(self):
+        StubKeyFile.__enter__ = MagicMock(return_value=self)
+        StubKeyFile.__exit__ = MagicMock()
+        self.encrypt = MagicMock(return_value=SecureValue('test', b'ciphertext'))
+        self.decrypt = MagicMock(return_value=b'plaintext')
+
+
+class StubConfig:
+    def __init__(self):
+        self._keyfile = StubKeyFile()
+
+
+def test_empty_string_treated_as_none():
+    """Test that empty strings are treated the same as None in SecureField.to_basic()."""
+    
+    cfg = StubConfig()
+    field = SecureField()
+    
+    # Test None - should return None
+    result_none = field.to_basic(cfg, None)
+    assert result_none is None, f"None should return None, got {result_none}"
+    print("✓ None correctly returns None")
+    
+    # Test empty string - should also return None (this is the fix)
+    result_empty = field.to_basic(cfg, "")
+    assert result_empty is None, f"Empty string should return None, got {result_empty}"
+    print("✓ Empty string correctly returns None")
+    
+    # Verify that encryption was NOT called for empty string
+    cfg._keyfile.encrypt.assert_not_called()
+    print("✓ Encryption not called for empty string")
+    
+    # Test non-empty string - should encrypt normally
+    result_normal = field.to_basic(cfg, "password")
+    expected = {
+        'method': 'test',
+        'ciphertext': base64.b64encode(b'ciphertext').decode()
+    }
+    assert result_normal == expected, f"Normal string should be encrypted, got {result_normal}"
+    print("✓ Non-empty string correctly encrypted")
+    
+    # Verify encryption WAS called for non-empty string
+    cfg._keyfile.encrypt.assert_called_once_with("password", method='best')
+    print("✓ Encryption called for non-empty string")
+
+
+def test_whitespace_strings_still_encrypted():
+    """Test that whitespace-only strings are still encrypted (they're not truly empty)."""
+    
+    cfg = StubConfig()
+    field = SecureField()
+    
+    # Reset mock
+    cfg._keyfile.encrypt.reset_mock()
+    
+    # Test whitespace strings - should still be encrypted
+    test_values = [" ", "  ", "\t", "\n", " \t\n "]
+    
+    for value in test_values:
+        cfg._keyfile.encrypt.reset_mock()  # Reset for each test
+        result = field.to_basic(cfg, value)
+        expected = {
+            'method': 'test',
+            'ciphertext': base64.b64encode(b'ciphertext').decode()
+        }
+        assert result == expected, f"Whitespace string '{repr(value)}' should be encrypted"
+        cfg._keyfile.encrypt.assert_called_once_with(value, method='best')
+        print(f"✓ Whitespace string {repr(value)} correctly encrypted")
+
+
+if __name__ == "__main__":
+    test_empty_string_treated_as_none()
+    print()
+    test_whitespace_strings_still_encrypted()
+    print("\n✅ All tests passed! The fix correctly implements the requirement.")

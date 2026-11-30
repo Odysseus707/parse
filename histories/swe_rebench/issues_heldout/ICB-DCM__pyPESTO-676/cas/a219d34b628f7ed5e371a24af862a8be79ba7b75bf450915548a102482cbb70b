@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Debug script to test validation intervals behavior as described in the issue.
+
+Issue requirements:
+1. Prediction for x_opt leads to significance 1
+2. Significance approaches zero for larger and larger deviations
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def lsq_residual_objective(d: float):
+    """
+    Returns an objective for the function f(x) = (x-d)^2
+    """
+    def f(x):
+        return np.sum((x[0]-d)**2)
+
+    def grad(x):
+        return 2 * (x-d)
+
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_validation_requirements():
+    """Test the two requirements from the issue."""
+    
+    print("=== Testing Validation Interval Requirements ===")
+    
+    # Setup as in the existing test
+    lb = np.array([-1])
+    ub = np.array([5])
+
+    problem_training_data = pypesto.Problem(
+        lsq_residual_objective(0),
+        lb, ub)
+
+    problem_all_data = pypesto.Problem(
+        pypesto.objective.AggregatedObjective(
+            [lsq_residual_objective(0),
+             lsq_residual_objective(2)]),
+        lb, ub)
+
+    # optimum f(0)=0
+    result_training_data = optimize.minimize(problem_training_data,
+                                             n_starts=5)
+    # Optimum f(1)=2
+    result_all_data = optimize.minimize(problem_all_data,
+                                        n_starts=5)
+                                        
+    print(f"Training data optimum: {result_training_data.optimize_result.get_for_key('x')[0][0]}")
+    print(f"Full data optimum: {result_all_data.optimize_result.get_for_key('x')[0][0]}")
+
+    # Requirement 1: Check if prediction for x_opt leads to significance 1
+    print("\n--- Requirement 1: x_opt should lead to significance 1 ---")
+    
+    # Test with the actual optimal parameters from full data fit
+    significance_opt = profile.validation_profile_significance(
+        problem_all_data,
+        result_all_data,  # Using full data result as training (should be optimal)
+        result_all_data   # Same result - should give significance 1
+    )
+    print(f"Significance when validating optimal parameters: {significance_opt}")
+    print(f"Is this close to 1? {np.isclose(significance_opt, 1.0)}")
+
+    # Requirement 2: Check if significance approaches zero for larger deviations
+    print("\n--- Requirement 2: Significance approaches zero for larger deviations ---")
+    
+    # Test with various deviations from optimum
+    deviations = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+    optimal_x = result_all_data.optimize_result.get_for_key('x')[0][0]
+    
+    print(f"Optimal x: {optimal_x}")
+    
+    for dev in deviations:
+        # Create a result object with deviated parameters
+        deviated_x = np.array([optimal_x + dev])
+        
+        # Create a fake result object with deviated parameters
+        fake_result = pypesto.Result()
+        fake_result.optimize_result = pypesto.optimize.OptimizeResult()
+        fake_result.optimize_result.append({
+            'x': deviated_x,
+            'fval': problem_training_data.objective(deviated_x)
+        })
+        
+        try:
+            significance_dev = profile.validation_profile_significance(
+                problem_all_data,
+                fake_result,
+                result_all_data
+            )
+            print(f"Deviation {dev:4.1f}: significance = {significance_dev:.6f}")
+        except Exception as e:
+            print(f"Deviation {dev:4.1f}: Error - {e}")
+
+    # Also test the other direction (negative deviations)
+    print("\nTesting negative deviations:")
+    for dev in [-0.1, -0.5, -1.0, -2.0, -5.0]:
+        deviated_x = np.array([optimal_x + dev])
+        
+        fake_result = pypesto.Result()
+        fake_result.optimize_result = pypesto.optimize.OptimizeResult()
+        fake_result.optimize_result.append({
+            'x': deviated_x,
+            'fval': problem_training_data.objective(deviated_x)
+        })
+        
+        try:
+            significance_dev = profile.validation_profile_significance(
+                problem_all_data,
+                fake_result,
+                result_all_data
+            )
+            print(f"Deviation {dev:4.1f}: significance = {significance_dev:.6f}")
+        except Exception as e:
+            print(f"Deviation {dev:4.1f}: Error - {e}")
+
+
+if __name__ == "__main__":
+    test_validation_requirements()

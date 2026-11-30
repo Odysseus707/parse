@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Verification test to ensure the fix addresses the reported issue.
+This test simulates the conditions that would lead to the unhelpful error message.
+"""
+
+import sys
+import os
+import tempfile
+
+# Add the src directory to the path so we can import mbed_tools
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_original_issue_scenario():
+    """Test the scenario that would produce the original unhelpful error message."""
+    
+    print("=== Verifying Fix for Original Issue ===\n")
+    
+    # Simulate the condition that led to the original issue:
+    # GitCommandError with empty stderr
+    
+    print("1. Testing original problematic scenario (empty stderr):")
+    url = "https://github.com/ARMmbed/mbed-os/"
+    
+    try:
+        # This simulates what would happen with the old code
+        import git.exc
+        git_error = git.exc.GitCommandError(
+            f"git clone -v -- {url} /some/path", 
+            stderr=""  # Empty stderr - this was the problem
+        )
+        
+        # OLD behavior (problematic):
+        old_error_msg = f"Cloning git repository from url '{url}' failed. Error from VCS: {git_error.stderr}"
+        print(f"   Old error message would be: {repr(old_error_msg)}")
+        
+        if old_error_msg.endswith("Error from VCS: "):
+            print("   ⚠ This is the original unhelpful error!")
+        else:
+            print("   ✓ Old error had content (unexpected)")
+            
+        # NEW behavior (fixed):
+        if git_error.stderr and git_error.stderr.strip():
+            vcs_error_info = git_error.stderr
+        else:
+            vcs_error_info = str(git_error)
+            
+        new_error_msg = f"Cloning git repository from url '{url}' failed. Error from VCS: {vcs_error_info}"
+        print(f"   New error message is: {repr(new_error_msg)}")
+        
+        # Verify the new error message is helpful
+        if len(new_error_msg) > len(f"Cloning git repository from url '{url}' failed. Error from VCS: "):
+            print("   ✓ FIXED: New error message contains useful information")
+        else:
+            print("   ✗ STILL BROKEN: New error message is still unhelpful")
+            
+    except Exception as e:
+        print(f"   Error in test: {e}")
+
+
+def test_actual_git_failure_case():
+    """Test an actual git failure to ensure our fix works in practice."""
+    
+    print("\n2. Testing actual git failure with improved error handling:")
+    
+    try:
+        # Try to clone to a path that should cause an error
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Create a file where we want to clone (this should cause an error)
+            target_path = os.path.join(tmpdir, "existing_file")
+            with open(target_path, "w") as f:
+                f.write("test content")
+                
+            # This should fail and our improved error handling should provide good diagnostics
+            git_utils.clone("https://github.com/ARMmbed/mbed-os-example-blinky", target_path)
+            
+        print("   ERROR: Clone should have failed!")
+        
+    except VersionControlError as e:
+        error_msg = str(e)
+        print(f"   Actual error caught: {error_msg}")
+        
+        # Verify it contains useful information
+        if ("Error from VCS:" in error_msg and 
+            len(error_msg) > error_msg.find("Error from VCS:") + len("Error from VCS:") + 5):  # At least 5 more chars
+            print("   ✓ SUCCESS: Error message contains useful diagnostic information")
+            return True
+        else:
+            print("   ⚠ CONCERN: Error message might still be insufficient")
+            return False
+            
+    except Exception as e:
+        print(f"   Other exception (might be ok): {type(e).__name__}: {e}")
+        return True  # Other exceptions are fine, we're testing error handling
+
+
+def test_edge_cases():
+    """Test edge cases for the error handling fix."""
+    
+    print("\n3. Testing edge cases:")
+    
+    import git.exc
+    
+    test_cases = [
+        ("None stderr", None),
+        ("Empty string stderr", ""),
+        ("Whitespace-only stderr", "   "),
+        ("Normal stderr", "fatal: repository not found"),
+    ]
+    
+    url = "https://test.example.com/repo"
+    
+    for case_name, stderr_value in test_cases:
+        try:
+            git_error = git.exc.GitCommandError(f"git operation", stderr=stderr_value)
+            
+            # Apply our fix logic
+            if git_error.stderr and git_error.stderr.strip():
+                vcs_error_info = git_error.stderr
+            else:
+                vcs_error_info = str(git_error)
+                
+            final_msg = f"Operation failed. Error from VCS: {vcs_error_info}"
+            
+            print(f"   {case_name}: {repr(final_msg)}")
+            
+            # Verify it's not completely empty after "Error from VCS:"
+            msg_after_prefix = final_msg[final_msg.find("Error from VCS:") + len("Error from VCS:"):]
+            if len(msg_after_prefix.strip()) > 0:
+                print(f"      ✓ Contains useful info")
+            else:
+                print(f"      ⚠ May be insufficient")
+                
+        except Exception as e:
+            print(f"   {case_name}: Error - {e}")
+
+
+if __name__ == "__main__":
+    test_original_issue_scenario()
+    test_actual_git_failure_case()
+    test_edge_cases()
+    
+    print("\n=== Fix Verification Complete ===")

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""
+Test the fix approach for the stitching issue
+"""
+
+import numpy as np
+from astropy.table import Table, Column, vstack
+from astropy.time import Time
+import astropy.units as u
+from lightkurve.lightcurve import LightCurve, QColumn, QTimeSeries
+
+print("Testing the fix approach...")
+
+# Create the problematic scenario
+# Light curve 1: has Quantity columns
+lc1 = LightCurve(
+    time=Time([1, 2, 3, 4], format='jd'),
+    flux=[1.0, 1.1, 0.9, 1.0] * u.dimensionless_unscaled,
+    flux_err=[0.1, 0.1, 0.1, 0.1] * u.dimensionless_unscaled
+)
+
+# Light curve 2: has QColumn columns (simulating data from certain sources)
+data_dict = {
+    'time': Time([5, 6, 7, 8], format='jd'),
+    'flux': [1.0, 1.05, 0.95, 1.0],  # Will become QColumn
+    'flux_err': [0.1, 0.1, 0.1, 0.1]  # Will become QColumn
+}
+lc2 = QTimeSeries(data=data_dict)
+
+print("Before fix:")
+print(f"LC1 flux type: {type(lc1['flux'])}")
+print(f"LC2 flux type: {type(lc2['flux'])}")
+
+# Try to stitch - this should fail
+try:
+    result = vstack([lc1, lc2], join_type="inner", metadata_conflicts="silent")
+    print("Stitching succeeded unexpectedly!")
+except Exception as e:
+    print(f"Stitching failed as expected: {type(e).__name__}: {e}")
+
+# Apply the fix: convert QColumn to Quantity
+def ensure_quantity_columns(lc):
+    """Ensure all numeric columns are Quantity objects"""
+    # Create a new light curve with the same data but ensure Quantity columns
+    new_data = {}
+    for colname in lc.colnames:
+        col = lc[colname]
+        if colname in ['flux', 'flux_err']:
+            # Convert QColumn or Column to Quantity if needed
+            if hasattr(col, 'unit') and col.unit is not None:
+                # Already a Quantity or has units
+                new_data[colname] = col
+            elif hasattr(col, 'value'):
+                # QColumn or similar - convert to Quantity
+                new_data[colname] = col.value * u.dimensionless_unscaled
+            else:
+                # Regular data - convert to Quantity
+                new_data[colname] = np.asarray(col) * u.dimensionless_unscaled
+        else:
+            # Keep other columns as-is
+            new_data[colname] = col
+    
+    # Preserve the class type
+    return type(lc)(data=new_data, meta=lc.meta.copy() if hasattr(lc, 'meta') else {})
+
+print("\nApplying fix...")
+fixed_lc1 = ensure_quantity_columns(lc1)
+fixed_lc2 = ensure_quantity_columns(lc2)
+
+print("After fix:")
+print(f"Fixed LC1 flux type: {type(fixed_lc1['flux'])}")
+print(f"Fixed LC2 flux type: {type(fixed_lc2['flux'])}")
+
+# Try to stitch the fixed light curves
+try:
+    result = vstack([fixed_lc1, fixed_lc2], join_type="inner", metadata_conflicts="silent")
+    print("SUCCESS: Stitching worked after fix!")
+    print(f"Result type: {type(result)}")
+    print(f"Result length: {len(result)}")
+except Exception as e:
+    print(f"ERROR: Stitching still failed: {type(e).__name__}: {e}")
+
+# Test with more realistic data
+print("\n=== Testing with more realistic scenario ===")
+
+# Simulate real light curves that might come from different sources
+def create_test_light_curve(source_type, time_vals, flux_vals, flux_err_vals):
+    """Create a test light curve that mimics different data sources"""
+    if source_type == "standard":
+        # Standard light curve with units
+        return LightCurve(
+            time=Time(time_vals, format='jd'),
+            flux=np.array(flux_vals) * u.dimensionless_unscaled,
+            flux_err=np.array(flux_err_vals) * u.dimensionless_unscaled
+        )
+    else:
+        # Light curve from source that produces columns without units
+        data_dict = {
+            'time': Time(time_vals, format='jd'),
+            'flux': flux_vals,
+            'flux_err': flux_err_vals
+        }
+        return QTimeSeries(data=data_dict)
+
+# Create mixed light curves
+lc_a = create_test_light_curve("standard", [1, 2, 3], [1.0, 1.1, 0.9], [0.1, 0.1, 0.1])
+lc_b = create_test_light_curve("other", [4, 5, 6], [1.0, 1.05, 0.95], [0.1, 0.1, 0.1])
+
+print("Mixed light curves:")
+print(f"LC_A flux type: {type(lc_a['flux'])}")
+print(f"LC_B flux type: {type(lc_b['flux'])}")
+
+# Apply fix to both
+fixed_lc_a = ensure_quantity_columns(lc_a)
+fixed_lc_b = ensure_quantity_columns(lc_b)
+
+print("After applying fix:")
+print(f"Fixed LC_A flux type: {type(fixed_lc_a['flux'])}")
+print(f"Fixed LC_B flux type: {type(fixed_lc_b['flux'])}")
+
+# Try to stitch
+try:
+    result = vstack([fixed_lc_a, fixed_lc_b], join_type="inner", metadata_conflicts="silent")
+    print("SUCCESS: Mixed light curves stitched successfully!")
+    print(f"Result length: {len(result)}")
+except Exception as e:
+    print(f"ERROR: Still failing: {type(e).__name__}: {e}")

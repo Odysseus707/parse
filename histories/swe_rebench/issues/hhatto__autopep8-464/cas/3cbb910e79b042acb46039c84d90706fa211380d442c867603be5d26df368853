@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+
+"""Final debug to understand the exact issue."""
+
+def debug_exact_issue():
+    """Debug with the exact values from the tokenization."""
+    
+    # From our debug:
+    target = 'x = (1 |'  # This is source_lines[0]
+    operator_position = (7, 8)  # Position of '|' in target
+    comment_index = 15  # This is from the combined tokenization
+    
+    # But wait, comment_index=15 refers to the position in the COMBINED text
+    # 'x = (1 |     2) # test'
+    #           123456789012345
+    #           012345678901234 
+    # Comment '#' is at position 16, but comment_index is set to 15 (which is ')')
+    
+    combined_text = 'x = (1 |     2) # test'
+    print(f"Combined text: {repr(combined_text)}")
+    print(f"Length: {len(combined_text)}")
+    print("Positions:")
+    for i, c in enumerate(combined_text):
+        print(f"  {i:2}: {repr(c)}")
+    print()
+    
+    print(f"operator_position = {operator_position}")  # (7, 8) -> '|'
+    print(f"comment_index = {comment_index}")  # 15 -> ')'
+    print()
+    
+    print("=== What current code does ===")
+    print(f"target = {repr(target)}")
+    print(f"target[:operator_position[0]] = {repr(target[:operator_position[0]])}")  # 'x = (1 '
+    print(f"target[:operator_position[0]].rstrip() = {repr(target[:operator_position[0]].rstrip())}")  # 'x = (1'
+    print(f"target[comment_index:] = {repr(combined_text[comment_index:])}")  # ') # test'
+    print()
+    
+    # This is lines 1324-1326:
+    result_line1 = '{}{}'.format(
+        target[:operator_position[0]].rstrip(),
+        combined_text[comment_index:])
+    print(f"Result line1: {repr(result_line1)}")  # 'x = (1) # test'
+    print("^ This looks correct actually...")
+    print()
+    
+    # But the actual buggy output was 'x = (1|\n     | 2) # test\n'
+    # So the issue must be elsewhere. Let me check the else clause too.
+    
+    print("=== Checking the else clause (no comment) ===")
+    print(f"target[operator_position[1]:] = {repr(target[operator_position[1]:])}")  # '' (empty)
+    print(f"target[operator_position[1]:].lstrip() = {repr(target[operator_position[1]:].lstrip())}")  # ''
+    
+    # Lines 1328-1331:
+    result_line1_no_comment = '{}{}{}'.format(
+        target[:operator_position[0]].rstrip(),
+        target[operator_position[1]:].lstrip(),  # ''
+        target[operator_position[1]:])           # '' (DUPLICATED!)
+    print(f"Result line1 (no comment): {repr(result_line1_no_comment)}")  # 'x = (1'
+    print("^ This has the duplicate bug!")
+    print()
+    
+    print("=== But our case HAS a comment, so that's not it ===")
+    print("Let me check what happens to the second line...")
+    
+    next_line = "     2) # test"
+    target_operator = "|"  # extracted from operator_position
+    print(f"next_line = {repr(next_line)}")
+    
+    import re
+    m = re.match(r'\s*', next_line)
+    next_line_indent = m.span()[1] if m else 0
+    print(f"next_line_indent = {next_line_indent}")  # 5 spaces
+    
+    # Lines 1337-1339:
+    result_line2 = '{}{} {}'.format(
+        next_line[:next_line_indent],     # '     '
+        target_operator,                  # '|'
+        next_line[next_line_indent:])     # '2) # test'
+    print(f"Result line2: {repr(result_line2)}")  # '     | 2) # test'
+    
+    print()
+    print("=== Final result would be ===")
+    print(f"Line 1: {repr(result_line1)}")      # 'x = (1) # test'
+    print(f"Line 2: {repr(result_line2)}")      # '     | 2) # test'
+    print("But this isn't what we observed!")
+    print()
+    print("Wait, let me double-check the original issue...")
+    
+
+def debug_real_case():
+    """Debug the real case from reproduce_issue.py."""
+    
+    # From reproduce_issue.py output:
+    # Original: 'x = (1 |\n     2) # test\n'
+    # Buggy result: 'x = (1|\n     | 2) # test\n'
+    
+    original = 'x = (1 |\n     2) # test\n'
+    lines = original.splitlines()
+    print("Original lines:")
+    for i, line in enumerate(lines):
+        print(f"  {i}: {repr(line)}")
+    print()
+    
+    # The issue shows up when we have the NEWLINE in the first line
+    line1 = lines[0]  # 'x = (1 |'
+    line2 = lines[1]  # '     2) # test'
+    
+    print("Processing line1:", repr(line1))
+    operator_pos = (7, 8)  # '|'
+    print("Operator at position 7-8")
+    
+    # Combined for tokenization:
+    combined = line1 + '\n' + line2
+    print("Combined for tokenization:", repr(combined))
+    
+    # Tokenize:
+    import sys
+    sys.path.insert(0, '.')
+    import autopep8
+    
+    try:
+        ts = list(autopep8.generate_tokens(combined))
+        print("Tokens:")
+        comment_index = 0
+        old = []
+        for t in ts:
+            print(f"  {t[0]}: {repr(t[1])} at {t[2]}-{t[3]}")
+            if t[0] == 57:  # COMMENT
+                if old:
+                    comment_index = old[3][1]
+                    print(f"    -> COMMENT found, setting comment_index = {comment_index}")
+                break
+            old = t
+        print(f"Final comment_index = {comment_index}")
+        
+        # Now apply the logic:
+        print()
+        print("=== Applying buggy logic ===")
+        print(f"target (line1) = {repr(line1)}")
+        print(f"target[:7] = {repr(line1[:7])}")
+        print(f"target[:7].rstrip() = {repr(line1[:7].rstrip())}")
+        
+        # The issue! comment_index=8 refers to position in the FIRST LINE
+        # But line1 is only 8 characters long: 'x = (1 |'
+        # Position 8 is beyond the end!
+        if comment_index < len(combined):
+            print(f"combined[{comment_index}:] = {repr(combined[comment_index:])}")
+        else:
+            print(f"comment_index {comment_index} is beyond combined length {len(combined)}")
+            
+        # The actual bug must be that comment_index gets set incorrectly
+        
+    except Exception as e:
+        print(f"Error: {e}")
+
+if __name__ == "__main__":
+    debug_exact_issue()
+    print("\n" + "="*50 + "\n")
+    debug_real_case()

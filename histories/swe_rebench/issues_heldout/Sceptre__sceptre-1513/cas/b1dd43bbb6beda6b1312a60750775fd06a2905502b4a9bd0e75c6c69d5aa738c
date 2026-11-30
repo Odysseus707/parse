@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the CloudFormation hook status message issue.
+Based on the issue description, we need to simulate the scenario where
+HookStatusReason contains the confusing message format.
+"""
+
+import datetime
+from unittest.mock import Mock, patch
+from dateutil.tz import tzutc
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def test_hook_message_formatting():
+    """Test to reproduce the hook message formatting issue."""
+    
+    # Create a mock stack
+    stack = Stack(
+        name="test-stack",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+    )
+    
+    actions = StackActions(stack)
+    
+    # Mock the describe_events to return events similar to the issue description
+    with patch.object(actions, 'describe_events') as mock_describe_events:
+        mock_describe_events.return_value = {
+            "StackEvents": [
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "sbucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookblock",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Hook Successfully completed",
+                    "HookFailureMode": "FAIL",  # This should NOT be appended to the message
+                },
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "sbucket",
+                    "ResourceType": "AWS::S3::Bucket", 
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookwarn",
+                    "HookStatus": "HOOK_COMPLETE_FAILED",
+                    "HookStatusReason": "Rule [\n[CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured\n[FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to \"true\" under the bucket-level 'PublicAccessBlockConfiguration'.\n] failed.",
+                    "HookFailureMode": "FAIL",  # This should NOT be appended to the message
+                }
+            ]
+        }
+        
+        # Capture log output
+        import logging
+        import io
+        import sys
+        
+        # Set up logging to capture output
+        log_stream = io.StringIO()
+        handler = logging.StreamHandler(log_stream)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        # Call _log_new_events
+        actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+        
+        # Get the log output
+        log_contents = log_stream.getvalue()
+        print("Log output:")
+        print(log_contents)
+        
+        # Check if the issue exists
+        if "Hook Successfully completed FAIL" in log_contents:
+            print("\n❌ ISSUE REPRODUCED: HookFailureMode is being appended to HookStatusReason")
+            return True
+        elif "Hook Successfully completed" in log_contents and " FAIL" in log_contents:
+            print("\n❌ ISSUE REPRODUCED: HookFailureMode appears in the log separately but may be confusing")
+            return True
+        else:
+            print("\n✅ No issue detected with current implementation")
+            return False
+
+
+if __name__ == "__main__":
+    test_hook_message_formatting()

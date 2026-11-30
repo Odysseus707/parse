@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue where referenced files in the same folder 
+as the main TOSCA yaml are not accessible to the orchestrator.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+
+def create_test_case():
+    """Create a test case that should reproduce the issue."""
+    
+    # Create a temporary directory structure
+    test_dir = Path(tempfile.mkdtemp(prefix="opera_test_"))
+    print(f"Created test directory: {test_dir}")
+    
+    # Create subdirectory for our test files
+    subdir = test_dir / "subdir"
+    subdir.mkdir()
+    
+    # Create a main TOSCA file that references another file in the same directory
+    main_yaml_content = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  test_type:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create: referenced_script.yaml
+          delete: referenced_script.yaml
+
+topology_template:
+  node_templates:
+    my-workstation:
+      type: tosca.nodes.Compute
+      attributes:
+        private_address: localhost
+        public_address: localhost
+
+    test-node:
+      type: test_type
+      requirements:
+        - host: my-workstation
+"""
+    
+    # Create a referenced file in the same directory
+    referenced_file_content = """
+# This is a referenced file that should be accessible
+description: "Referenced file content"
+"""
+    
+    # Write files to subdirectory
+    main_file = subdir / "main_service.yaml"
+    referenced_file = subdir / "referenced_script.yaml"
+    
+    main_file.write_text(main_yaml_content.strip())
+    referenced_file.write_text(referenced_file_content.strip())
+    
+    print(f"Created main file: {main_file}")
+    print(f"Created referenced file: {referenced_file}")
+    print(f"Files in subdir: {list(subdir.iterdir())}")
+    
+    return test_dir, main_file, referenced_file
+
+def test_issue():
+    """Test the issue by trying to deploy the problematic setup."""
+    import sys
+    sys.path.insert(0, '/workspace/xlab-si__xopera-opera__0.5/src')
+    
+    from opera.parser import tosca
+    from opera.error import ParseError
+    
+    test_dir, main_file, referenced_file = create_test_case()
+    
+    try:
+        # Change to the test directory to simulate the issue
+        old_cwd = os.getcwd()
+        os.chdir(test_dir)
+        
+        print(f"\nCurrent working directory: {os.getcwd()}")
+        print(f"Main file path: {main_file}")
+        print(f"Main file relative path: {main_file.relative_to(test_dir)}")
+        
+        # Try to load the TOSCA file - this should fail with the path error
+        base_path = Path.cwd()
+        template_name = main_file.relative_to(test_dir)
+        
+        print(f"Loading with base_path: {base_path}")
+        print(f"Loading with template_name: {template_name}")
+        
+        ast = tosca.load(base_path, template_name)
+        print("SUCCESS: File loaded without error!")
+        
+    except ParseError as e:
+        print(f"ERROR (as expected): {e}")
+        return True  # This means we reproduced the issue
+    except Exception as e:
+        print(f"UNEXPECTED ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        os.chdir(old_cwd)
+        # Clean up
+        shutil.rmtree(test_dir)
+    
+    return False  # If we get here, the issue wasn't reproduced
+
+if __name__ == "__main__":
+    print("Testing the path resolution issue...")
+    reproduced = test_issue()
+    if reproduced:
+        print("\n✓ Successfully reproduced the issue!")
+    else:
+        print("\n✗ Could not reproduce the issue.")

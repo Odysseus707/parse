@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""
+Deep dive test to replicate the exact internal call that fails.
+"""
+
+import numpy as np
+import nibabel as nib
+from nilearn.image import concat_imgs, index_img
+from nilearn.maskers import NiftiMasker
+from fmralign.template_alignment import _map_template_to_image
+from fmralign.pairwise_alignment import PairwiseAlignment
+
+def test_internal_calls():
+    """Test the internal calls that might fail."""
+    print("Testing internal TemplateAlignment calls...")
+    
+    # Create test data
+    data_3d = np.random.rand(6, 6, 6)
+    affine = np.eye(4)
+    img_3d = nib.Nifti1Image(data_3d, affine)
+    
+    # Create mask
+    mask_data = np.ones((6, 6, 6))
+    mask_img = nib.Nifti1Image(mask_data, affine)
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Create training subjects (4D)
+    subject_4d = concat_imgs([img_3d, img_3d, img_3d, img_3d, img_3d])  # 5 timepoints
+    print(f"Training subject shape: {subject_4d.shape}")
+    
+    # Simulate template creation
+    template = subject_4d  # Simplified - normally this would be averaged
+    print(f"Template shape: {template.shape}")
+    
+    # In transform, we want to map template to new subject images
+    # The new subject has 3D images (single contrasts)
+    new_subject_contrast1 = img_3d  # 3D
+    new_subject_contrast2 = nib.Nifti1Image(data_3d * 1.1, affine)  # 3D
+    
+    # Combine into list for training
+    train_images_3d = [new_subject_contrast1, new_subject_contrast2]
+    train_index = [0, 1]  # Map to first 2 timepoints of template
+    
+    print(f"Train images shapes: {[img.shape for img in train_images_3d]}")
+    print(f"Train index: {train_index}")
+    
+    # This is what _map_template_to_image does internally:
+    print("\nSimulating _map_template_to_image internals...")
+    
+    # 1. Index the template to get mapping_image
+    mapping_image = index_img(template, train_index)
+    print(f"Mapping image shape: {mapping_image.shape}")  # Should be 4D with 2 timepoints
+    
+    # 2. The train_images_3d is a list of 3D images
+    print(f"Train images list length: {len(train_images_3d)}")
+    
+    # 3. Now PairwiseAlignment.fit() is called with mapping_image (4D) and train_images_3d (list)
+    # But wait - PairwiseAlignment.fit() expects two individual images, not a list
+    # Let me check what the actual call looks like...
+    
+    # Actually, looking at _map_template_to_image code:
+    # mapping.fit(mapping_image, imgs)
+    # where imgs is the train_images_3d list passed in
+    
+    # But PairwiseAlignment.fit() signature is fit(self, X, Y) where both X and Y are single images
+    # So this suggests imgs should be concatenated into a single 4D image!
+    
+    print("\nChecking what PairwiseAlignment actually receives...")
+    try:
+        # This is the problematic call
+        mapping = PairwiseAlignment(
+            alignment_method="identity",
+            mask=masker,
+        )
+        print("Calling mapping.fit with:")
+        print(f"  X (mapping_image): {mapping_image.shape} (4D)")
+        print(f"  Y (imgs): {type(train_images_3d)} with {len(train_images_3d)} elements")
+        print(f"  Element shapes: {[img.shape for img in train_images_3d]}")
+        
+        mapping.fit(mapping_image, train_images_3d)
+        print("SUCCESS!")
+        
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        # This is probably where the shape checking fails
+        import traceback
+        traceback.print_exc()
+
+def test_corrected_approach():
+    """Test what should actually happen."""
+    print("\n\nTesting corrected approach...")
+    
+    # Create test data
+    data_3d = np.random.rand(6, 6, 6)
+    affine = np.eye(4)
+    img_3d = nib.Nifti1Image(data_3d, affine)
+    
+    # Create mask
+    mask_data = np.ones((6, 6, 6))
+    mask_img = nib.Nifti1Image(mask_data, affine)
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Training subjects (4D)
+    subject_4d = concat_imgs([img_3d, img_3d, img_3d, img_3d, img_3d])
+    template = subject_4d
+    
+    # New subject data - but it needs to be properly formatted
+    new_subject_contrast1 = img_3d
+    new_subject_contrast2 = nib.Nifti1Image(data_3d * 1.1, affine)
+    
+    # CORRECT approach: concatenate 3D images into 4D for alignment
+    new_subject_4d = concat_imgs([new_subject_contrast1, new_subject_contrast2])
+    train_index = [0, 1]
+    
+    mapping_image = index_img(template, train_index)
+    
+    print(f"Mapping image shape: {mapping_image.shape}")
+    print(f"New subject 4D shape: {new_subject_4d.shape}")
+    
+    # Now both are 4D with same number of timepoints - this should work
+    try:
+        mapping = PairwiseAlignment(alignment_method="identity", mask=masker)
+        mapping.fit(mapping_image, new_subject_4d)
+        print("SUCCESS: 4D vs 4D alignment worked!")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+
+if __name__ == "__main__":
+    test_internal_calls()
+    test_corrected_approach()

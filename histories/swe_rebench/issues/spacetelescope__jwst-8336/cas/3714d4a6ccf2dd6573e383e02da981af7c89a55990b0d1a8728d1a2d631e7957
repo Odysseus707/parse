@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+Debug the neighbor test to see what changed.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_mod_arrays(ngroups, nints, nrows, ncols):
+    """
+    For an input datacube (NIRISS), create arrays having
+    the specified dimensions for the pixel DQ, the group DQ, and the
+    ERR extensions, and create datamodels for the ramp. All groups
+    in all arrays have initial values set to 0.
+    """
+    err = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    pixdq = np.zeros(shape=(nrows, ncols), dtype=np.uint32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+
+    # Create and populate ramp model
+    ramp_model = RampModel(data=data, err=err, pixeldq=pixdq, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+
+    return ramp_model, pixdq, gdq, err
+
+def debug_neighbor_test():
+    """Debug the neighbor test."""
+    print("Debugging neighbor test...")
+    
+    ngroups, nints, nrows, ncols = 6, 1, 4, 3
+    ramp_model, pixdq, groupdq, err = create_mod_arrays(
+        ngroups, nints, nrows, ncols)
+
+    signal_threshold = 4400.
+
+    # Populate pixel-specific SCI and GROUPDQ arrays
+    ramp_model.data[0, :, :, :] = \
+        np.array([[
+            [1900., 2666., 2100.],
+            [3865., 2300., 3177.],
+            [3832., 3044., 3588.],
+            [3799., 3233., 3000.]],
+
+           [[2100., 2866., 2300.],
+            [4065., 2500., 3377.],
+            [4032., 3244., 3788.],
+            [3999., 3433., 3200.]],
+
+           [[2300., 3066., 2500.],
+            [4265., 2700., 3577.],
+            [4232., 3444., 3988.],
+            [4199., 3633., 3400.]],
+
+           [[2500., 3266., 2700.],
+            [4465., 2900., 3777.],
+            [4432., 3644., 4188.],
+            [4399., 3833., 3600.]],
+
+           [[2700., 3466., 2900.],
+            [4665., 3100., 3977.],
+            [4632., 3844., 4388.],
+            [4599., 4033., 3800.]],
+
+           [[2900., 3666., 3100.],
+            [4865., 3300., 4177.],
+            [4832., 4044., 4588.],
+            [4799., 4233., 4000.]]], dtype=np.float32)
+
+    # These group DQ values should propagate unchanged to the output
+    ramp_model.groupdq[:, 4, 2, 0] = [1]  # DNU
+    ramp_model.groupdq[:, 1, 2, 2] = [1]  # DNU
+    ramp_model.groupdq[:, 2, 1, 1] = [12] # DROU + DNU
+
+    print("Original groupdq[0, :, 2, 0]:", ramp_model.groupdq[0, :, 2, 0])  # Pixel (2,0)
+    print("Original groupdq[0, :, 1, 1]:", ramp_model.groupdq[0, :, 1, 1])  # Pixel (1,1) 
+    print("Original groupdq[0, :, 2, 2]:", ramp_model.groupdq[0, :, 2, 2])  # Pixel (2,2)
+
+    out_model = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    DNU = dqflags.group["DO_NOT_USE"]
+    CHLO_DNU = CHLO + DNU
+    DROU = dqflags.group["DROPOUT"]
+
+    print("\nActual output:")
+    print("out_model.groupdq[0, :, 2, 0]:", out_model.groupdq[0, :, 2, 0])
+    print("out_model.groupdq[0, :, 1, 1]:", out_model.groupdq[0, :, 1, 1]) 
+    print("out_model.groupdq[0, :, 2, 2]:", out_model.groupdq[0, :, 2, 2])
+
+    print("\nExpected output from test:")
+    true_out_gdq = ramp_model.groupdq.copy()
+    true_out_gdq[0, :, :, :] = \
+        np.array([[
+            [0,   0,   0],
+            [0,   0,   0],
+            [0,   0,   0],
+            [0,   0,   0]],
+
+           [[0,   0,   0],
+            [0,   0,   0],
+            [0,   0,   1],
+            [0,   0,   0]],
+
+           [[0,   0,   0],
+            [0,   9,   0],
+            [0,   0,   0],
+            [0,   0,   0]],
+
+           [[CHLO_DNU,   0,      0],
+            [CHLO_DNU, CHLO_DNU, 0],
+            [CHLO_DNU, CHLO_DNU, 0],
+            [CHLO_DNU,   0,      0]],
+
+           [[CHLO_DNU,   0,      0],
+            [CHLO_DNU, CHLO_DNU, 0],
+            [1,        0,      0],
+            [CHLO_DNU, CHLO_DNU, 0]],
+
+           [[CHLO_DNU,   0,       0],
+            [CHLO_DNU, CHLO_DNU, CHLO_DNU],
+            [CHLO_DNU, CHLO_DNU, CHLO_DNU],
+            [CHLO_DNU, CHLO_DNU, CHLO_DNU]]], dtype=np.uint8)
+            
+    print("true_out_gdq[0, :, 2, 0]:", true_out_gdq[0, :, 2, 0])
+    print("true_out_gdq[0, :, 1, 1]:", true_out_gdq[0, :, 1, 1])
+    print("true_out_gdq[0, :, 2, 2]:", true_out_gdq[0, :, 2, 2])
+
+    print("\nDifferences:")
+    diff = out_model.groupdq[0] != true_out_gdq[0]
+    if np.any(diff):
+        print("Positions with differences:")
+        coords = np.where(diff)
+        for i in range(len(coords[0])):
+            actual = out_model.groupdq[0, coords[0][i], coords[1][i], coords[2][i]]
+            expected = true_out_gdq[0, coords[0][i], coords[1][i], coords[2][i]]
+            print(f"  Group {coords[0][i]}, Row {coords[1][i]}, Col {coords[2][i]}: actual={actual}, expected={expected}")
+
+if __name__ == "__main__":
+    debug_neighbor_test()

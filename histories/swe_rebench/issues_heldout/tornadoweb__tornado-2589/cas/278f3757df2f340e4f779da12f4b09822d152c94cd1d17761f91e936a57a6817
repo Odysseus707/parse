@@ -1,0 +1,95 @@
+#!/usr/bin/env python
+"""Verify that the fix resolves the 'Future exception was never retrieved' issue."""
+
+import tornado.websocket
+import tornado.web
+from tornado import gen
+from tornado.testing import AsyncHTTPTestCase, gen_test
+from tornado.websocket import websocket_connect
+from tornado.concurrent import Future
+import logging
+import io
+import sys
+
+
+# Capture logs
+log_stream = io.StringIO()
+log_handler = logging.StreamHandler(log_stream)
+log_handler.setLevel(logging.ERROR)
+
+# Add handler to catch "Future exception was never retrieved" errors
+asyncio_logger = logging.getLogger('asyncio')
+asyncio_logger.addHandler(log_handler)
+asyncio_logger.setLevel(logging.ERROR)
+
+
+class AsyncOpenExceptionWebSocketHandler(tornado.websocket.WebSocketHandler):
+    """WebSocket handler that raises exception in async open."""
+    
+    def initialize(self, close_callback=None):
+        self.close_callback = close_callback
+
+    @gen.coroutine
+    def open(self):
+        print('Async open called - about to raise exception')
+        raise Exception('Test exception in async open')
+
+    def on_message(self, message):
+        pass
+        
+    def on_close(self):
+        print('Async connection closed properly')
+        if self.close_callback:
+            self.close_callback()
+
+
+class TestFixVerification(AsyncHTTPTestCase):
+    
+    def get_app(self):
+        self.close_called = False
+        def close_callback():
+            self.close_called = True
+            
+        return tornado.web.Application([
+            ('/test', AsyncOpenExceptionWebSocketHandler, 
+             dict(close_callback=close_callback)),
+        ])
+
+    @gen_test
+    def test_no_future_exception_retrieved_error(self):
+        """Test that async open exception doesn't produce 'Future exception was never retrieved'."""
+        print("\n=== Testing async open exception handling ===")
+        
+        # Clear log stream
+        log_stream.seek(0)
+        log_stream.truncate(0)
+        
+        try:
+            # Connect to WebSocket - this should trigger the exception
+            ws = yield websocket_connect(
+                'ws://localhost:%d/test' % self.get_http_port()
+            )
+            print("Connected to WebSocket")
+            
+            # Small delay to let things settle
+            yield gen.sleep(0.1)
+            
+        except Exception as e:
+            print(f"Connection failed (expected): {e}")
+        
+        # Check the logs for the problematic message
+        log_content = log_stream.getvalue()
+        print(f"Captured log content:\n{log_content}")
+        
+        # The key test: should NOT contain "Future exception was never retrieved"
+        self.assertNotIn("Future exception was never retrieved", log_content)
+        print("✓ No 'Future exception was never retrieved' error found")
+        
+        # Verify that on_close was called (connection was closed properly)
+        self.assertTrue(self.close_called, "on_close should have been called")
+        print("✓ on_close was called - connection closed properly")
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

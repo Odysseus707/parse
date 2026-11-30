@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the issue:
+`deploy_file` fails with "Unsupported archive extension" when specifying parameters and `explode_archive=True`
+"""
+
+import os
+import subprocess
+import tempfile
+import unittest.mock as mock
+from artifactory import ArtifactoryPath
+
+
+def test_deploy_with_explode_and_parameters():
+    """Test the problematic case: deploy with both explode_archive and parameters"""
+    
+    # Create a tarball to explode
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        test_tar = os.path.join(tmpdir, "test.tar")
+        
+        # Create test file and tarball
+        with open(test_file, "w") as f:
+            f.write("test content")
+        
+        subprocess.check_call(["tar", "cf", test_tar, "-C", tmpdir, "test-file"])
+        
+        # Mock the accessor to capture the URL that would be generated
+        with mock.patch('artifactory.ArtifactoryAccessor.rest_put_stream') as mock_rest_put:
+            mock_rest_put.return_value = ("OK", 201)
+            
+            # Create ArtifactoryPath (using dummy URL since we're mocking the actual call)
+            artifactory_path = ArtifactoryPath(
+                "http://example.com/artifactory/repo/test.tar"
+            )
+            
+            # This should fail with the current implementation
+            try:
+                artifactory_path.deploy_file(
+                    test_tar, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                print("SUCCESS: Deploy succeeded")
+                
+                # Check what URL was called
+                called_url = mock_rest_put.call_args[0][0]
+                print(f"Called URL: {called_url}")
+                
+                # The URL should be something like:
+                # http://example.com/artifactory/repo/test.tar;deb.architecture=amd64
+                # But the server interprets the extension as '.tar;deb.architecture=amd64' which is invalid
+                
+            except RuntimeError as e:
+                print(f"ERROR: {e}")
+                # Check what URL was attempted
+                if mock_rest_put.called:
+                    called_url = mock_rest_put.call_args[0][0]
+                    print(f"Attempted URL: {called_url}")
+                return False
+    
+    return True
+
+
+def test_deploy_with_parameters_only():
+    """Test deploy with parameters but no explode_archive (should work)"""
+    
+    with mock.patch('artifactory.ArtifactoryAccessor.rest_put_stream') as mock_rest_put:
+        mock_rest_put.return_value = ("OK", 201)
+        
+        artifactory_path = ArtifactoryPath(
+            "http://example.com/artifactory/repo/test.tar"
+        )
+        
+        try:
+            artifactory_path.deploy_file(
+                "/tmp/test.tar", 
+                parameters={"deb.architecture": "amd64"}
+            )
+            print("SUCCESS: Deploy with parameters only succeeded")
+            
+            called_url = mock_rest_put.call_args[0][0]
+            print(f"Called URL: {called_url}")
+            return True
+            
+        except Exception as e:
+            print(f"ERROR in parameters-only test: {e}")
+            return False
+
+
+def test_deploy_with_explode_only():
+    """Test deploy with explode_archive but no parameters (should work)"""
+    
+    with mock.patch('artifactory.ArtifactoryAccessor.rest_put_stream') as mock_rest_put:
+        mock_rest_put.return_value = ("OK", 201)
+        
+        artifactory_path = ArtifactoryPath(
+            "http://example.com/artifactory/repo/test.tar"
+        )
+        
+        try:
+            artifactory_path.deploy_file(
+                "/tmp/test.tar", 
+                explode_archive=True
+            )
+            print("SUCCESS: Deploy with explode only succeeded")
+            
+            called_url = mock_rest_put.call_args[0][0]
+            print(f"Called URL: {called_url}")
+            return True
+            
+        except Exception as e:
+            print(f"ERROR in explode-only test: {e}")
+            return False
+
+
+if __name__ == "__main__":
+    print("Testing deploy scenarios...")
+    
+    print("\n1. Testing deploy with parameters only:")
+    test_deploy_with_parameters_only()
+    
+    print("\n2. Testing deploy with explode_archive only:")
+    test_deploy_with_explode_only()
+    
+    print("\n3. Testing deploy with both explode_archive and parameters (problematic case):")
+    success = test_deploy_with_explode_and_parameters()
+    
+    if not success:
+        print("\nISSUE REPRODUCED: deploy with both explode_archive and parameters fails")
+    else:
+        print("\nIssue appears to be fixed!")

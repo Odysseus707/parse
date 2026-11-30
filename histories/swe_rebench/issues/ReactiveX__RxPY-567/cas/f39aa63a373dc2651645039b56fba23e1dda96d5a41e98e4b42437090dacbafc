@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""
+Test to verify that the AsyncIOThreadSafeScheduler deadlock issue is fixed.
+This reproduces the exact scenario described in the issue.
+"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+
+def test_deadlock_fix():
+    """Test that the deadlock issue is resolved."""
+    print("Testing deadlock fix...")
+    
+    # Create event loop and scheduler  
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    # Create subject
+    src = Subject()
+
+    messages_received = []
+    
+    def log_and_push_another_one(msg):
+        messages_received.append(msg)
+        print(f"Received: {msg}")
+        # This recursive call previously caused deadlock
+        src.on_next(msg + "0")
+
+    # Two delays are needed to break the cycle of action self-rescheduling in delay.py.
+    # This creates the problematic disposal chain.
+    obs = src.pipe(ops.delay(0.05, scheduler=scheduler), ops.delay(0.05, scheduler=scheduler))
+    subscription = obs.subscribe(log_and_push_another_one)
+
+    # Flag to indicate completion
+    completed = threading.Event()
+    
+    def run_loop():
+        try:
+            # Run for a limited time
+            loop.run_until_complete(asyncio.sleep(1.0))
+        finally:
+            completed.set()
+
+    # Schedule the initial event
+    loop.call_soon(src.on_next, "Message0")
+    
+    # Start the loop in a separate thread
+    loop_thread = threading.Thread(target=run_loop)
+    loop_thread.daemon = True
+    loop_thread.start()
+    
+    # Wait for completion (should not deadlock)
+    success = completed.wait(timeout=2.0)
+    
+    if success:
+        print(f"SUCCESS: No deadlock detected. Processed {len(messages_received)} messages.")
+        print(f"Messages: {messages_received[:10]}{'...' if len(messages_received) > 10 else ''}")
+        return True
+    else:
+        print("FAILURE: Deadlock detected - loop did not complete in time.")
+        # Stop the loop
+        loop.call_soon_threadsafe(loop.stop)
+        return False
+
+
+if __name__ == "__main__":
+    success = test_deadlock_fix()
+    exit(0 if success else 1)

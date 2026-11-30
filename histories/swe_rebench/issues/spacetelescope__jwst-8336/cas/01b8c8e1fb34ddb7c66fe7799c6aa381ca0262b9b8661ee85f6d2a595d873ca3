@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""
+Debug pixel (0,0) specifically.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_ramp_model(ngroups, nints=1, nrows=1, ncols=1):
+    """Helper to create a basic ramp model."""
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    ramp_model = RampModel(data=data, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    return ramp_model
+
+def debug_pixel_00():
+    """Debug pixel (0,0) issue."""
+    print("Debugging pixel (0,0) specifically...")
+    
+    ngroups, nints, nrows, ncols = 5, 1, 2, 2
+    signal_threshold = 20000.0
+    
+    ramp_model = create_ramp_model(ngroups, nints, nrows, ncols)
+    
+    # Pixel (0,0): group 1 exceeds threshold
+    ramp_model.data[0, 1, 0, 0] = 25000.0
+    # Pixel (0,1): group 3 exceeds threshold
+    ramp_model.data[0, 3, 0, 1] = 25000.0
+    # Pixel (1,0): group 0 exceeds threshold
+    ramp_model.data[0, 0, 1, 0] = 25000.0
+    
+    print("Data setup:")
+    for row in range(nrows):
+        for col in range(ncols):
+            values = [ramp_model.data[0, i, row, col] for i in range(ngroups)]
+            print(f"  Pixel ({row},{col}): {values}")
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    DNU = dqflags.group["DO_NOT_USE"]
+    CHLO_DNU = CHLO + DNU
+    
+    print(f"\nDetailed results for pixel (0,0):")
+    for i in range(ngroups):
+        flags = result.groupdq[0, i, 0, 0]
+        has_chlo = bool(flags & CHLO)
+        has_dnu = bool(flags & DNU)
+        is_threshold_exceeded = result.data[0, i, 0, 0] > signal_threshold
+        print(f"  Group {i}: data={result.data[0, i, 0, 0]}, flags={flags}, CHARGELOSS={has_chlo}, DNU={has_dnu}, exceeded={is_threshold_exceeded}")
+        
+    # Let's also check who might have spatially propagated to this pixel
+    print(f"\nChecking spatial propagation sources for pixel (0,0):")
+    print("Neighbors of exceedances that could affect (0,0):")
+    print("- Exceedance at (0,1) group 3: neighbors include (0,0) group 3 -> could add CHARGELOSS to (0,0) group 3")
+    print("- Exceedance at (1,0) group 0: neighbors include (0,0) group 0 -> could add CHARGELOSS to (0,0) group 0")
+
+if __name__ == "__main__":
+    debug_pixel_00()

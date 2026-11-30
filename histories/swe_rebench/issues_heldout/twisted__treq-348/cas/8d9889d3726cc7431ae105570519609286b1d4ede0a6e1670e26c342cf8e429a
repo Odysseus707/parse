@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""
+Final verification test that closely mimics real usage and confirms transport closure.
+"""
+
+import sys
+from unittest.mock import Mock, MagicMock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+
+# Import treq 
+sys.path.insert(0, '/workspace/twisted__treq__22.2/src')
+from treq.content import collect
+
+
+def test_transport_closure_scenario():
+    """Test the exact scenario described in the issue."""
+    
+    print("Testing transport closure scenario (issue reproduction)...")
+    
+    # Setup: Create a mock HTTP response like a real server would provide
+    response = Mock()
+    response.length = 1000  # Large response that would keep sending data
+    
+    # Track the protocol that gets delivered
+    protocol_instance = [None]
+    
+    def mock_deliverBody(protocol):
+        protocol_instance[0] = protocol
+    
+    response.deliverBody = mock_deliverBody
+    
+    # Create a length-constrained collector (like mentioned in the issue)
+    max_length = 100
+    collected_bytes = [0]
+    collected_chunks = []
+    
+    def length_limited_collector(chunk):
+        collected_chunks.append(chunk)
+        collected_bytes[0] += len(chunk)
+        
+        # If we exceed the limit, this indicates a buggy/malicious server
+        if collected_bytes[0] > max_length:
+            raise ValueError(f"Response too large: {collected_bytes[0]} bytes > {max_length} limit")
+    
+    # Start collecting
+    d = collect(response, length_limited_collector)
+    
+    # Get the protocol instance
+    protocol = protocol_instance[0]
+    
+    # Create a mock transport (simulating the HTTP connection)
+    mock_transport = Mock()
+    mock_transport.loseConnection = Mock()
+    
+    # Connect protocol to transport
+    protocol.makeConnection(mock_transport)
+    
+    # Simulate receiving small chunks that stay under the limit
+    protocol.dataReceived(b'small_chunk_1_')  # 15 bytes
+    protocol.dataReceived(b'small_chunk_2_')  # 15 bytes 
+    protocol.dataReceived(b'small_chunk_3_')  # 15 bytes
+    protocol.dataReceived(b'small_chunk_4_')  # 15 bytes
+    protocol.dataReceived(b'small_chunk_5_')  # 15 bytes (total: 75 bytes)
+    
+    # Verify transport not closed yet during normal operation
+    assert not mock_transport.loseConnection.called, "Transport should not be closed yet"
+    assert collected_bytes[0] == 75, f"Expected 75 bytes, got {collected_bytes[0]}"
+    
+    # Now send a chunk that pushes us over the limit
+    try:
+        protocol.dataReceived(b'this_chunk_pushes_us_over_the_limit_which_should_trigger_closure')  # ~50+ bytes
+        assert False, "Should have thrown exception when limit exceeded"
+    except ValueError as e:
+        assert "too large" in str(e), f"Wrong exception: {e}"
+    
+    # CRITICAL CHECK: Transport should now be closed to prevent malicious server from sending more data
+    assert mock_transport.loseConnection.called, "❌ BUG: Transport was NOT closed after collector exception!"
+    print("✅ FIXED: Transport was properly closed after collector exception")
+    
+    # Verify we collected data up to the point of failure
+    total_collected = sum(len(chunk) for chunk in collected_chunks)
+    print(f"Collected {total_collected} bytes before failure")
+    
+    print("✓ Length-constrained collector scenario works correctly")
+    return True
+
+
+def test_zero_length_response():
+    """Test zero-length response still works."""
+    
+    print("Testing zero-length response...")
+    
+    response = Mock()
+    response.length = 0  # Zero length
+    
+    collector_called = [False]
+    def never_called_collector(data):
+        collector_called[0] = True
+    
+    d = collect(response, never_called_collector)
+    
+    # Should complete immediately without calling collector
+    result = []
+    d.addCallback(lambda r: result.append(r))
+    
+    assert not collector_called[0], "Collector should not be called for zero-length response"
+    assert result == [None], "Should return None for zero-length response"
+    
+    print("✓ Zero-length response handled correctly")
+    return True
+
+
+if __name__ == "__main__":
+    print("Final verification of treq.collect() transport closure fix")
+    print("=" * 60)
+    
+    try:
+        test_zero_length_response()
+        test_transport_closure_scenario()
+        print("=" * 60)
+        print("🎉 ALL TESTS PASSED! The fix correctly addresses the issue:")
+        print("   • Transport is closed when collector throws exception")
+        print("   • Normal operation continues to work")
+        print("   • Zero-length responses still work")
+        print("   • Exceptions are properly propagated")
+    except Exception as e:
+        print(f"❌ Test failed: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

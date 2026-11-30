@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to validate the fix for utility factory permissions
+"""
+
+import sys
+import os
+
+# Add the source directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.tests.test_zcml import _makeConfigContext
+from zope.component.security import protectedFactory
+
+
+class ITestUtility(Interface):
+    """Test utility interface"""
+    def method1():
+        """Method 1"""
+    def method2():
+        """Method 2"""
+
+
+@implementer(ITestUtility)
+class TestUtilityFactory:
+    """Factory that creates test utilities"""
+    
+    def __init__(self):
+        self.value = "test"
+        
+    def method1(self):
+        return "method1 result"
+        
+    def method2(self):
+        return "method2 result"
+
+
+def test_utility_factory_with_permission():
+    """Test that utility factory gets wrapped when permission is provided"""
+    print("1. Testing utility factory with permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility, permission='zope.TestPermission')
+    
+    # Get the registerUtility action
+    register_action = cfg_ctx._actions[0][1]
+    factory_kwarg = register_action.get('kw', {}).get('factory')
+    
+    # Should be wrapped with protectedFactory
+    assert factory_kwarg is not TestUtilityFactory, "Factory should be wrapped"
+    assert hasattr(factory_kwarg, 'factory'), "Wrapped factory should have factory attribute"
+    assert factory_kwarg.factory is TestUtilityFactory, "Should preserve original factory"
+    
+    print("   ✅ PASS: Factory properly wrapped with protectedFactory")
+    return True
+
+
+def test_utility_factory_without_permission():
+    """Test that utility factory is NOT wrapped when no permission is provided"""
+    print("2. Testing utility factory without permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility)
+    
+    # Get the registerUtility action
+    register_action = cfg_ctx._actions[0][1]
+    factory_kwarg = register_action.get('kw', {}).get('factory')
+    
+    # Should be the original factory
+    assert factory_kwarg is TestUtilityFactory, "Factory should remain unchanged"
+    
+    print("   ✅ PASS: Factory not wrapped when no permission")
+    return True
+
+
+def test_utility_component_with_permission():
+    """Test that utility component still works with permission (existing behavior)"""
+    print("3. Testing utility component with permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    component_instance = TestUtilityFactory()
+    utility(cfg_ctx, component=component_instance, provides=ITestUtility, permission='zope.TestPermission')
+    
+    # Get the registerUtility action
+    register_action = cfg_ctx._actions[0][1]
+    component_arg = register_action['args'][1]
+    
+    # Component should be proxied
+    from zope.component.security import PermissionProxy
+    assert isinstance(component_arg, PermissionProxy), "Component should be proxied"
+    
+    print("   ✅ PASS: Component still properly proxied with permission")
+    return True
+
+
+def test_utility_component_without_permission():
+    """Test that utility component works without permission (existing behavior)"""
+    print("4. Testing utility component without permission...")
+    
+    cfg_ctx = _makeConfigContext()
+    component_instance = TestUtilityFactory()
+    utility(cfg_ctx, component=component_instance, provides=ITestUtility)
+    
+    # Get the registerUtility action
+    register_action = cfg_ctx._actions[0][1]
+    component_arg = register_action['args'][1]
+    
+    # Component should be the original
+    assert component_arg is component_instance, "Component should remain unchanged"
+    
+    print("   ✅ PASS: Component not modified when no permission")
+    return True
+
+
+def test_security_enforcement():
+    """Test that the wrapped factory actually enforces security"""
+    print("5. Testing security enforcement...")
+    
+    cfg_ctx = _makeConfigContext()
+    utility(cfg_ctx, factory=TestUtilityFactory, provides=ITestUtility, permission='zope.TestPermission')
+    
+    # Get the wrapped factory
+    register_action = cfg_ctx._actions[0][1]
+    wrapped_factory = register_action.get('kw', {}).get('factory')
+    
+    # Create an instance using the wrapped factory
+    instance = wrapped_factory()
+    
+    # Check that security is enforced
+    assert hasattr(instance, '__Security_checker__'), "Instance should have security checker"
+    
+    print("   ✅ PASS: Security enforcement works on created instances")
+    return True
+
+
+def test_consistency_with_manual_wrapping():
+    """Test that our automatic wrapping produces same result as manual wrapping"""
+    print("6. Testing consistency with manual protectedFactory...")
+    
+    # Automatic wrapping via our fix
+    cfg_ctx1 = _makeConfigContext()
+    utility(cfg_ctx1, factory=TestUtilityFactory, provides=ITestUtility, permission='zope.TestPermission')
+    auto_wrapped = cfg_ctx1._actions[0][1].get('kw', {}).get('factory')
+    
+    # Manual wrapping
+    manual_wrapped = protectedFactory(TestUtilityFactory, ITestUtility, 'zope.TestPermission')
+    
+    # Both should have the factory attribute pointing to the same original
+    assert auto_wrapped.factory is TestUtilityFactory, "Auto-wrapped should preserve original"
+    assert manual_wrapped.factory is TestUtilityFactory, "Manual-wrapped should preserve original"
+    assert auto_wrapped.factory is manual_wrapped.factory, "Both should reference same original"
+    
+    print("   ✅ PASS: Automatic wrapping consistent with manual wrapping")
+    return True
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("COMPREHENSIVE TEST OF UTILITY FACTORY PERMISSION FIX")
+    print("=" * 70)
+    
+    tests = [
+        test_utility_factory_with_permission,
+        test_utility_factory_without_permission,
+        test_utility_component_with_permission,
+        test_utility_component_without_permission,
+        test_security_enforcement,
+        test_consistency_with_manual_wrapping,
+    ]
+    
+    passed = 0
+    failed = 0
+    
+    for test_func in tests:
+        try:
+            if test_func():
+                passed += 1
+        except Exception as e:
+            print(f"   ❌ FAIL: {e}")
+            failed += 1
+    
+    print("\n" + "=" * 70)
+    print(f"RESULTS: {passed} passed, {failed} failed")
+    
+    if failed == 0:
+        print("🎉 ALL TESTS PASSED - Fix is working correctly!")
+        sys.exit(0)
+    else:
+        print("💥 SOME TESTS FAILED")
+        sys.exit(1)

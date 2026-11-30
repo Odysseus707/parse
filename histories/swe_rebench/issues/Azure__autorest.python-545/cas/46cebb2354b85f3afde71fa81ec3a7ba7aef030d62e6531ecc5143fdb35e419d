@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+
+"""
+Demonstrate what the OLD (buggy) parameter ordering logic would produce.
+"""
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+def get_parameter(name, required, default_value=None):
+    """Create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+def simulate_old_logic():
+    """Simulate what the OLD buggy logic would produce."""
+    
+    print("=== Simulating OLD (Buggy) Parameter Ordering Logic ===")
+    print("OLD logic: Required parameters first, then optional parameters")
+    print("(Regardless of whether they have defaults in signature)")
+    
+    # Create test parameters
+    parameters = [
+        # Required parameter WITH client default (will have default in signature)
+        get_parameter("required_with_default", True, "default_value"),
+        
+        # Required parameter WITHOUT client default (will NOT have default in signature)  
+        get_parameter("required_no_default", True, None),
+        
+        # Optional parameter WITH client default (will have default in signature)
+        get_parameter("optional_with_default", False, "opt_default"),
+        
+        # Optional parameter WITHOUT client default (will get =None default in signature)
+        get_parameter("optional_no_default", False, None),
+    ]
+    
+    print("\nParameters and their signature behavior:")
+    for param in parameters:
+        dv, dd, _ = param._default_value()
+        has_default = (dv is not None or not param.required)
+        sig_part = param.sync_method_signature.split(',')[0]
+        print(f"  {param.serialized_name}:")
+        print(f"    required={param.required}, client_default={param.client_default_value}")
+        print(f"    has_default_in_signature={has_default}")
+        print(f"    would_generate='{sig_part}'")
+    
+    # OLD LOGIC: Required first, then optional
+    print("\n=== OLD Logic Results ===")
+    required_params = [p for p in parameters if p.required]
+    optional_params = [p for p in parameters if not p.required]
+    
+    old_order = required_params + optional_params
+    print(f"OLD order: {[p.serialized_name for p in old_order]}")
+    
+    # Generate signatures in OLD order
+    old_signatures = [p.sync_method_signature.split(',')[0] for p in old_order]
+    old_func_sig = f"def test_func({', '.join(old_signatures)}):"
+    print(f"OLD function signature:")
+    print(f"  {old_func_sig}")
+    
+    # Check if OLD logic produces valid syntax
+    try:
+        compile(old_func_sig + "\n    pass", '<string>', 'exec')
+        print("  ✓ OLD logic produces valid syntax")
+    except SyntaxError as e:
+        print(f"  ✗ OLD logic produces INVALID syntax: {e}")
+    
+    # NEW LOGIC: No defaults first, then defaults
+    print("\n=== NEW Logic Results ===")
+    no_default_params = [p for p in parameters if not p.client_default_value and p.required]
+    default_params = [p for p in parameters if not (not p.client_default_value and p.required)]
+    
+    new_order = no_default_params + default_params
+    print(f"NEW order: {[p.serialized_name for p in new_order]}")
+    
+    # Generate signatures in NEW order
+    new_signatures = [p.sync_method_signature.split(',')[0] for p in new_order]
+    new_func_sig = f"def test_func({', '.join(new_signatures)}):"
+    print(f"NEW function signature:")
+    print(f"  {new_func_sig}")
+    
+    # Check if NEW logic produces valid syntax
+    try:
+        compile(new_func_sig + "\n    pass", '<string>', 'exec')
+        print("  ✓ NEW logic produces valid syntax")
+    except SyntaxError as e:
+        print(f"  ✗ NEW logic produces INVALID syntax: {e}")
+    
+    print("\n=== Key Insight ===")
+    print("The issue was NOT about invalid Python syntax, but about DESIGN:")
+    print("- OLD: Required parameters came before optional parameters")
+    print("- NEW: Parameters without defaults come before parameters with defaults")
+    print("")
+    print("Both approaches can produce valid syntax, but the NEW approach")
+    print("is more aligned with Python's actual parameter ordering rules.")
+
+def find_specific_bug_case():
+    """Find a specific case where OLD logic would produce invalid syntax."""
+    
+    print("\n=== Searching for Case Where OLD Logic Breaks ===")
+    
+    # The key insight: we need a case where in the OLD ordering,
+    # a parameter WITH a default comes BEFORE a parameter WITHOUT a default
+    
+    # This would happen if:
+    # 1. We have a required parameter WITH a default (gets put in first group)
+    # 2. We have a required parameter WITHOUT a default (gets put in first group)  
+    # 3. Due to input order, the one WITH default comes first
+    
+    required_with_default = get_parameter("required_with_default", True, "value")
+    required_no_default = get_parameter("required_no_default", True, None)
+    
+    # OLD logic puts both in "required" group, preserving input order
+    input_order = [required_with_default, required_no_default]
+    required_group = [p for p in input_order if p.required]
+    optional_group = [p for p in input_order if not p.required]
+    old_result = required_group + optional_group
+    
+    print(f"Input: {[p.serialized_name for p in input_order]}")
+    print(f"OLD result: {[p.serialized_name for p in old_result]}")
+    
+    signatures = [p.sync_method_signature.split(',')[0] for p in old_result]
+    func_sig = f"def test_func({', '.join(signatures)}):"
+    print(f"Function: {func_sig}")
+    
+    # Check signatures:
+    # required_with_default=value (HAS default)
+    # required_no_default (NO default)
+    # This would be: def func(param_with_default="value", param_without_default):
+    # Which is INVALID syntax!
+    
+    try:
+        compile(func_sig + "\n    pass", '<string>', 'exec')
+        print("✓ Valid syntax")
+        return False
+    except SyntaxError as e:
+        print(f"✗ INVALID syntax: {e}")
+        print("🐛 This is the bug that was fixed!")
+        return True
+
+if __name__ == "__main__":
+    simulate_old_logic()
+    bug_found = find_specific_bug_case()
+    
+    if bug_found:
+        print("\n🎯 BUG REPRODUCED: Found the exact issue that was fixed!")
+    else:
+        print("\n🤔 Could not reproduce the exact syntax error, but the design was improved.")

@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the Unisphere 8.4 support issue.
+This script simulates what happens when connecting to a VMAX with Unisphere 8.4.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from unittest import mock
+from delfin import context
+from delfin.drivers.dell_emc.vmax.vmax import VMAXStorageDriver
+from delfin import exception
+
+
+# Configuration for VMAX with Unisphere 8.4
+VMAX_STORAGE_CONF_84 = {
+    "storage_id": "12345",
+    "vendor": "dell_emc",
+    "model": "vmax",
+    "rest": {
+        "host": "10.0.0.1",
+        "port": 8443,
+        "username": "user",
+        "password": "cGFzc3dvcmQ="
+    },
+    "extra_attributes": {
+        "array_id": "00112233"
+    }
+}
+
+def test_unisphere_84_capacity_fields():
+    """Test that demonstrates the issue with Unisphere 8.4 capacity fields"""
+    
+    print("Testing Unisphere 8.4 support...")
+    
+    # Mock data that Unisphere 8.4 would return
+    system_capacity_84 = {
+        'total_usable_cap_gb': 102400,  # 100 TB in GB
+        'total_allocated_cap_gb': 76800,  # 75 TB in GB  
+        'total_subscribed_cap_gb': 204800,  # 200 TB in GB
+        'physicalCapacity': {
+            'total_capacity_gb': 1500
+        }
+    }
+    
+    with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+        
+        # Simulate Unisphere 8.4 version
+        mock_version.return_value = ['V8.4.0.16', '84']
+        mock_unisphere_version.return_value = {'version': 'V8.4.0.16'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+        mock_array_details.return_value = {
+            'model': 'VMAX250F',
+            'ucode': '5978.221.221',
+            'display_name': 'VMAX250F-00112233'
+        }
+        mock_capacity.return_value = system_capacity_84
+        
+        try:
+            driver = VMAXStorageDriver(**VMAX_STORAGE_CONF_84)
+            print(f"Driver initialized with uni_version: {driver.client.uni_version}")
+            
+            # This should fail with current implementation because it expects 'system_capacity' field
+            storage_info = driver.get_storage(context)
+            print("SUCCESS: Got storage info with Unisphere 8.4")
+            print(f"Total capacity: {storage_info['total_capacity']}")
+            return True
+            
+        except KeyError as e:
+            print(f"EXPECTED FAILURE: Missing key {e} - This shows the issue with Unisphere 8.4 support")
+            print("The current code expects fields like 'system_capacity' but Unisphere 8.4 provides 'total_usable_cap_gb'")
+            return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {e}")
+            return False
+
+def test_current_implementation_with_v9():
+    """Test that current implementation works with v9.x (to ensure we don't break existing functionality)"""
+    
+    print("\nTesting current implementation with v9.x (should work)...")
+    
+    # Mock data that Unisphere 9.x would return
+    system_capacity_90 = {
+        'system_capacity': {
+            'usable_total_tb': 100,
+            'usable_used_tb': 75,
+            'subscribed_total_tb': 200
+        },
+        'physicalCapacity': {
+            'total_capacity_gb': 1500
+        }
+    }
+    
+    with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+         mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+        
+        # Simulate Unisphere 9.x version
+        mock_version.return_value = ['V9.0.2.7', '90']
+        mock_unisphere_version.return_value = {'version': 'V9.0.2.7'}
+        mock_array.return_value = {'symmetrixId': ['00112233']}
+        mock_array_details.return_value = {
+            'model': 'VMAX250F',
+            'ucode': '5978.221.221',
+            'display_name': 'VMAX250F-00112233'
+        }
+        mock_capacity.return_value = system_capacity_90
+        
+        try:
+            driver = VMAXStorageDriver(**VMAX_STORAGE_CONF_84)
+            print(f"Driver initialized with uni_version: {driver.client.uni_version}")
+            
+            storage_info = driver.get_storage(context)
+            print("SUCCESS: Got storage info with Unisphere 9.x")
+            print(f"Total capacity: {storage_info['total_capacity']}")
+            return True
+            
+        except Exception as e:
+            print(f"FAILURE: {e}")
+            return False
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("REPRODUCTION SCRIPT FOR UNISPHERE 8.4 SUPPORT ISSUE")
+    print("=" * 60)
+    
+    # Test current working functionality
+    v9_works = test_current_implementation_with_v9()
+    
+    # Test the problematic functionality
+    v84_works = test_unisphere_84_capacity_fields()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Unisphere 9.x support: {'WORKING' if v9_works else 'BROKEN'}")
+    print(f"Unisphere 8.4 support: {'WORKING' if v84_works else 'BROKEN'}")
+    print("=" * 60)
+    
+    if not v84_works:
+        print("\nThe issue is confirmed: Unisphere 8.4 is not supported!")
+        print("Need to implement version-specific handling in client.py")
+    else:
+        print("\nUnexpected: Unisphere 8.4 support seems to be working")

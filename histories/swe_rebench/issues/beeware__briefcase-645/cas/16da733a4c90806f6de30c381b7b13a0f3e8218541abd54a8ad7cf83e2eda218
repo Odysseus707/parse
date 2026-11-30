@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the artifact accumulation issue in briefcase update -d.
+
+This script simulates the scenario where old dist-info folders and .so files
+accumulate when updating dependencies.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, 'src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockSubprocess:
+    """Mock subprocess to simulate pip installations."""
+    
+    def __init__(self):
+        self.calls = []
+        
+    def run(self, cmd, check=True):
+        self.calls.append(cmd)
+        print(f"Mock subprocess.run called with: {' '.join(cmd)}")
+        
+        # Extract target directory from command
+        target_dir = None
+        for arg in cmd:
+            if arg.startswith('--target='):
+                target_dir = Path(arg.split('=', 1)[1])
+                break
+        
+        if target_dir and 'install' in cmd:
+            # Simulate installation of packages with dist-info folders
+            target_dir.mkdir(parents=True, exist_ok=True)
+            
+            # Create some fake dist-info folders and .so files to simulate old artifacts
+            if 'first==1.0' in cmd or 'second==1.0' in cmd:
+                # Initial installation - create version 1.0 artifacts
+                (target_dir / 'first-1.0.dist-info').mkdir(exist_ok=True)
+                (target_dir / 'first.so').write_text('fake first.so content')
+                (target_dir / 'second-1.0.dist-info').mkdir(exist_ok=True)
+                (target_dir / 'second.so').write_text('fake second.so content')
+                
+            if 'first==2.0' in cmd or 'second==2.0' in cmd:
+                # Updated installation - create version 2.0 artifacts alongside old ones
+                (target_dir / 'first-2.0.dist-info').mkdir(exist_ok=True)
+                (target_dir / 'first.so').write_text('fake first.so content v2')
+                (target_dir / 'second-2.0.dist-info').mkdir(exist_ok=True)
+                (target_dir / 'second.so').write_text('fake second.so content v2')
+                # NOTE: Old artifacts from version 1.0 remain!
+
+
+class TestCreateCommand(CreateCommand):
+    """Test command that uses our mock subprocess."""
+    
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        self.subprocess = MockSubprocess()
+        
+
+def main():
+    print("=== Reproducing artifact accumulation issue ===")
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        # Create test app config
+        app_config = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app for artifact accumulation',
+            sources=['src/testapp'],
+            requires=['first==1.0', 'second==1.0']  # Initial dependencies
+        )
+        
+        # Initialize our test command
+        test_command = TestCreateCommand(base_path=temp_path, apps={'testapp': app_config})
+        
+        # Set up a mock bundle path structure
+        bundle_path = temp_path / 'tester' / 'testapp.dummy'
+        bundle_path.mkdir(parents=True, exist_ok=True)
+        
+        # Create a mock path index file
+        path_index_content = '''{
+    "app_packages_path": "app_packages",
+    "support_path": "support",
+    "app_path": "app"
+}'''
+        (bundle_path / 'briefcase.toml').write_text(path_index_content)
+        
+        # Override bundle_path method to return our test path
+        original_bundle_path = test_command.bundle_path
+        def mock_bundle_path(app):
+            return bundle_path
+        test_command.bundle_path = mock_bundle_path
+        
+        print(f"Bundle path: {bundle_path}")
+        app_packages_path = test_command.app_packages_path(app_config)
+        print(f"App packages path: {app_packages_path}")
+        
+        # First installation - simulating initial state
+        print("\n--- First installation (version 1.0) ---")
+        test_command.install_app_dependencies(app_config)
+        
+        # Show what's in app_packages after first installation
+        print(f"\nContents of {app_packages_path} after first installation:")
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                print(f"  {item.name}")
+        
+        # Now simulate updating dependencies to newer versions
+        print("\n--- Updating dependencies to version 2.0 ---")
+        app_config.requires = ['first==2.0', 'second==2.0']
+        test_command.install_app_dependencies(app_config)
+        
+        # Show what's in app_packages after update
+        print(f"\nContents of {app_packages_path} after update:")
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                print(f"  {item.name}")
+        
+        # Count dist-info folders and .so files
+        dist_info_count = len(list(app_packages_path.glob('*.dist-info')))
+        so_file_count = len(list(app_packages_path.glob('*.so')))
+        
+        print(f"\n=== Results ===")
+        print(f"Number of dist-info folders: {dist_info_count}")
+        print(f"Number of .so files: {so_file_count}")
+        
+        if dist_info_count > 2 or so_file_count > 2:
+            print("❌ ISSUE REPRODUCED: Artifact accumulation detected!")
+            print("   Old dist-info folders and .so files were not cleaned up.")
+            return True
+        else:
+            print("✅ No artifact accumulation detected.")
+            return False
+
+
+if __name__ == '__main__':
+    issue_reproduced = main()
+    sys.exit(1 if issue_reproduced else 0)

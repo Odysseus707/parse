@@ -1,0 +1,90 @@
+#!/usr/bin/env python
+
+"""
+Debug the state database logic to understand why caching fails.
+"""
+
+import os
+import tempfile
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.utils.fs import get_mtime_and_size, get_inode
+
+def debug_state_logic():
+    """Debug the state database logic."""
+    # Create temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_state_debug_")
+    print(f"Creating test project in: {test_dir}")
+    
+    # Initialize git repo first
+    os.chdir(test_dir)
+    os.system("git init >/dev/null 2>&1")
+    os.system("git config user.name 'Test User'")
+    os.system("git config user.email 'test@example.com'")
+    
+    # Initialize DVC repo
+    main(["init"])
+    
+    # Create a large directory with > 100 files
+    large_dir = os.path.join(test_dir, "large_data")
+    os.makedirs(large_dir)
+    
+    # Create 120 files to trigger large directory logic
+    for i in range(120):
+        file_path = os.path.join(large_dir, f"file_{i:03d}.txt")
+        with open(file_path, "w") as f:
+            f.write(f"This is file number {i}\n" * 10)  # Some content
+    
+    print(f"Created directory with {len(os.listdir(large_dir))} files")
+    
+    # Add the directory to DVC
+    print("\n=== Adding directory to DVC (first computation) ===")
+    main(["add", "large_data"])
+    
+    # Commit changes
+    os.system("git add . >/dev/null 2>&1")
+    os.system("git commit -m 'Initial commit' >/dev/null 2>&1")
+    
+    # Check what's in the filesystem
+    print(f"\n=== Filesystem metadata after add ===")
+    actual_mtime, actual_size = get_mtime_and_size(large_dir)
+    actual_inode = get_inode(large_dir)
+    print(f"Path: {large_dir}")
+    print(f"Actual mtime: {actual_mtime}")
+    print(f"Actual size: {actual_size}")
+    print(f"Actual inode: {actual_inode}")
+    
+    # Create NEW repo instance to simulate fresh start
+    print("\n=== Creating fresh repo instance ===")
+    repo = Repo()
+    
+    with repo.state:
+        # Check what the state database thinks
+        print(f"\n=== State database lookup ===")
+        existing_record = repo.state.get_state_record_for_inode(actual_inode)
+        if existing_record:
+            mtime, size, md5, timestamp = existing_record
+            print(f"Database mtime: {mtime}")
+            print(f"Database size: {size}")
+            print(f"Database md5: {md5}")
+            print(f"Database timestamp: {timestamp}")
+            
+            # Check if metadata changed
+            from dvc.state import _file_metadata_changed
+            changed = _file_metadata_changed(actual_mtime, mtime, actual_size, size)
+            print(f"Metadata changed: {changed}")
+            
+            if changed:
+                print("!!! METADATA CHANGED - This explains the recomputation !!!")
+            else:
+                print("Metadata unchanged - should use cached value")
+        else:
+            print("No existing record found!")
+        
+        # Now try to get the checksum
+        print(f"\n=== Getting checksum ===")
+        md5 = repo.state.update(large_dir)
+        print(f"Returned MD5: {md5}")
+
+if __name__ == "__main__":
+    debug_state_logic()

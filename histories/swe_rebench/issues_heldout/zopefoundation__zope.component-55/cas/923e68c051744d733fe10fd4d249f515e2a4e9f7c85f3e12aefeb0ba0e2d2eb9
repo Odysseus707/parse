@@ -1,0 +1,124 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility factory permission issue.
+
+This script demonstrates that utilities registered with a factory and permission
+do not get their factory wrapped with protectedFactory, unlike other ZCML 
+registrations like adapters and subscribers.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.security import protectedFactory
+
+
+# Mock configuration context to capture actions
+class MockConfigContext:
+    def __init__(self):
+        self._actions = []
+        
+    def action(self, discriminator, callable, args, kw=None):
+        self._actions.append((discriminator, {
+            'callable': callable,
+            'args': args,
+            'kw': kw or {}
+        }))
+
+
+def test_utility_with_factory_no_permission():
+    """Test utility registration with factory but no permission - should work normally"""
+    print("Testing utility with factory, no permission...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    utility(context, factory=TestFactory, provides=ITestUtility)
+    
+    # Should register with factory but no component
+    action = context._actions[0][1]
+    assert action['args'][0] == 'registerUtility'
+    assert action['args'][1] is None  # component should be None
+    assert action['kw']['factory'] is TestFactory  # factory should be set
+    print("✓ Utility with factory (no permission) works correctly")
+
+
+def test_utility_with_factory_and_permission_current_behavior():
+    """Test utility registration with factory and permission - currently broken"""
+    print("\nTesting utility with factory and permission (current behavior)...")
+    
+    class ITestUtility(Interface):
+        def do_something():
+            pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        def do_something(self):
+            return "did something"
+    
+    context = MockConfigContext()
+    
+    # This should wrap the factory with protectedFactory, but currently doesn't
+    utility(context, factory=TestFactory, provides=ITestUtility, permission='test.permission')
+    
+    action = context._actions[0][1]
+    assert action['args'][0] == 'registerUtility'
+    assert action['args'][1] is None  # component should still be None
+    assert action['kw']['factory'] is TestFactory  # factory should NOT be wrapped!
+    
+    # The factory is NOT wrapped with protectedFactory - this is the bug!
+    print("✓ Utility with factory and permission - FACTORY NOT WRAPPED (this is the bug)")
+
+
+def test_adapter_with_factory_and_permission_for_comparison():
+    """Test adapter registration with factory and permission - works correctly"""
+    print("\nTesting adapter with factory and permission (for comparison)...")
+    
+    class ITestInterface(Interface):
+        pass
+        
+    class ITestAdapter(Interface):
+        def do_something():
+            pass
+    
+    @implementer(ITestAdapter)
+    class TestAdapterFactory:
+        def __init__(self, context):
+            self.context = context
+            
+        def do_something(self):
+            return "did something"
+    
+    # Mock the adapter function signature
+    from zope.component.zcml import adapter
+    
+    context = MockConfigContext()
+    adapter(context, factory=[TestAdapterFactory], provides=ITestAdapter, 
+            for_=[ITestInterface], permission='test.permission')
+    
+    action = context._actions[0][1]
+    registered_factory = action['args'][1]
+    
+    # The factory SHOULD be wrapped with protectedFactory
+    # Check if it's the wrapped factory by looking at attributes
+    if hasattr(registered_factory, 'factory'):
+        print("✓ Adapter with factory and permission - FACTORY IS WRAPPED CORRECTLY")
+    else:
+        print("✗ Adapter with factory and permission - FACTORY NOT WRAPPED!")
+
+
+if __name__ == '__main__':
+    print("Reproducing the utility factory permission issue...\n")
+    
+    test_utility_with_factory_no_permission()
+    test_utility_with_factory_and_permission_current_behavior()
+    test_adapter_with_factory_and_permission_for_comparison()
+    
+    print("\nSUMMARY:")
+    print("- Adapters correctly wrap factories with protectedFactory when permission is set")
+    print("- Utilities DO NOT wrap factories with protectedFactory when permission is set") 
+    print("- This inconsistency is the bug we need to fix!")

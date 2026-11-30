@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for CloudFormation hook status message issue.
+"""
+
+import datetime
+from unittest.mock import Mock, patch
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def create_mock_stack():
+    """Create a mock stack for testing."""
+    stack = Stack(
+        name="test-stack",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="test-stack-external",
+        notifications=[],
+        on_failure="ROLLBACK",
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+    return stack
+
+
+def test_hook_message_format():
+    """Test the current hook message formatting to reproduce the issue."""
+    
+    # Create stack and actions
+    stack = create_mock_stack()
+    actions = StackActions(stack)
+    
+    # Mock the logger to capture output
+    with patch.object(actions, 'logger') as mock_logger:
+        # Mock describe_events to return hook events similar to the issue
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            
+            # Simulate the problematic hook events from the issue description
+            mock_describe_events.return_value = {
+                "StackEvents": [
+                    # Success case - hook succeeded but mode is FAIL
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "Bucket",
+                        "ResourceType": "AWS::S3::Bucket",
+                        "ResourceStatus": "CREATE_IN_PROGRESS",
+                        "HookType": "sample::Generic::Megahookblock",
+                        "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                        "HookStatusReason": "Hook succeeded with message: Hook Successfully completed",  # This already contains the success message
+                        "HookFailureMode": "FAIL",  # But the mode is FAIL
+                    },
+                    # Failure case - hook failed with detailed message
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "Bucket", 
+                        "ResourceType": "AWS::S3::Bucket",
+                        "ResourceStatus": "CREATE_IN_PROGRESS",
+                        "HookType": "sample::Generic::Megahookwarn",
+                        "HookStatus": "HOOK_COMPLETE_FAILED",
+                        "HookStatusReason": "Hook failed with message: Rule [\n        [CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured\n        [FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to \"true\" under the bucket-level 'PublicAccessBlockConfiguration'.\n        ] failed.",  # This already contains "failed."
+                        "HookFailureMode": "FAIL",  # And the mode is also FAIL
+                    }
+                ]
+            }
+            
+            # Call the method that logs events
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            # Check what was logged
+            print("Logged messages:")
+            for call in mock_logger.info.call_args_list:
+                print(f"  {call[0][0]}")  # Print the first argument of each log call
+
+
+if __name__ == "__main__":
+    test_hook_message_format()

@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+
+"""Test edge cases for the parameter ordering fix"""
+
+import numpy as np
+import tempfile
+import os
+import shutil
+from smac.facade.func_facade import ConfigurationSpace, Scenario, SMAC, ExecuteTAFuncArray
+from ConfigSpace.hyperparameters import UniformFloatHyperparameter
+import logging
+
+
+def dummy_function(x):
+    return sum(xi**2 for xi in x)
+
+
+def test_parameter_count(count, description):
+    print(f"\n=== Testing {count} parameters ({description}) ===")
+    
+    # Create test data
+    x0 = [float(i+1) for i in range(count)]
+    bounds = [(0, 10) for _ in range(count)]
+    
+    # Create temporary directory
+    temp_dir = tempfile.mkdtemp()
+    
+    try:
+        # Create ConfigurationSpace like fmin_smac does
+        cs = ConfigurationSpace()
+        for idx, (lower_bound, upper_bound) in enumerate(bounds):
+            parameter = UniformFloatHyperparameter(name="x%d" % (idx + 1),
+                                                   lower=lower_bound,
+                                                   upper=upper_bound,
+                                                   default_value=x0[idx])
+            cs.add_hyperparameter(parameter)
+
+        # Create scenario with explicit output directory
+        scenario_dict = {"run_obj": "quality",
+                         "cs": cs,
+                         "deterministic": "true",
+                         "initial_incumbent": "DEFAULT",
+                         "output_dir": temp_dir,
+                         "runcount_limit": 5
+                         }
+        scenario = Scenario(scenario_dict)
+
+        smac = SMAC(scenario=scenario, tae_runner=ExecuteTAFuncArray(ta=dummy_function), rng=42)
+        smac.logger = logging.getLogger(smac.__module__ + "." + smac.__class__.__name__)
+        incumbent = smac.optimize()
+
+        # Check PCS file
+        run_dirs = [d for d in os.listdir(temp_dir) if os.path.isdir(os.path.join(temp_dir, d))]
+        if run_dirs:
+            run_dir = os.path.join(temp_dir, run_dirs[0])
+            pcs_file = os.path.join(run_dir, 'configspace.pcs')
+            if os.path.exists(pcs_file):
+                with open(pcs_file, 'r') as f:
+                    content = f.read()
+                    lines = [line for line in content.strip().split('\n') if line.strip()]
+                    param_names = [line.split()[0] for line in lines if line.split() and line.split()[0].startswith('x')]
+                    
+                    # Check if parameters are in correct order
+                    expected_names = [f"x{i+1}" for i in range(count)]
+                    if param_names == expected_names:
+                        print(f"✅ {count} parameters ordered correctly: {param_names}")
+                        return True
+                    else:
+                        print(f"❌ {count} parameters ordered incorrectly!")
+                        print(f"  Expected: {expected_names}")
+                        print(f"  Actual:   {param_names}")
+                        return False
+            else:
+                print(f"⚠️  PCS file not found")
+                return False
+        else:
+            print(f"⚠️  No run directories found")
+            return False
+            
+    finally:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+
+
+def main():
+    print("Testing edge cases for parameter ordering fix...")
+    
+    results = []
+    
+    # Test cases with different parameter counts
+    test_cases = [
+        (1, "single parameter"),
+        (5, "few parameters (< 10)"),
+        (9, "boundary case (== 9)"),
+        (10, "boundary case (== 10)"), 
+        (11, "more than 10 parameters"),
+        (25, "many parameters (> 20)")
+    ]
+    
+    for count, description in test_cases:
+        result = test_parameter_count(count, description)
+        results.append(result)
+    
+    # Summary
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {passed}/{total} tests")
+    
+    if passed == total:
+        print("🎉 All edge case tests passed!")
+        return True
+    else:
+        print("❌ Some tests failed!")
+        return False
+
+
+if __name__ == "__main__":
+    success = main()
+    exit(0 if success else 1)

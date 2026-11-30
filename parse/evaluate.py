@@ -17,6 +17,8 @@ import numpy as np
 from parse.load_history import History, load
 from parse.retrievers import (BM25, INTENTS, WEIGHTS, Dense, DenseNewest, DenseRecency,
                               DenseRerank, DenseRunLog, Embedder, IntentClassifier, Parse)
+from parse.sota import (GenerativeAgents, HippoRAG2, LocalLLM, Mem0Store, MetadataPrefix,
+                        MetadataUnified, ProvenancePageRank)
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY = ROOT / "histories" / "scripted"
@@ -83,6 +85,11 @@ def main() -> None:
     classifier = IntentClassifier()
     lam = tune(lambda v: Parse(history, dense, classifier, lam=v), dev)
     beta = tune(lambda v: DenseRecency(history, dense, beta=v), dev)
+    mu = tune(lambda v: ProvenancePageRank(history, dense, mu=v), dev)
+    alpha = max([0.25, 0.5, 0.75, 1.0], key=lambda v: (metrics(
+        [first_hit(MetadataUnified(history, embed, alpha=v).rank(q["question"]), q["answers"])
+         for q in dev])["mrr"], -v))
+    llm = LocalLLM(cache_path=RESULTS / "importance_cache_scripted.json")
     retrievers = {
         "keyword (BM25)": BM25(history),
         "dense, all versions": dense,
@@ -90,6 +97,13 @@ def main() -> None:
         "dense + recency preference": DenseRecency(history, dense, beta=beta),
         "dense + cross-encoder re-rank": DenseRerank(history, dense),
         "dense + run logs as text": DenseRunLog(history, embed),
+        "metadata as text, prefix (ECIR 2026)": MetadataPrefix(history, embed),
+        "metadata, unified embedding (ECIR 2026)": MetadataUnified(history, embed, alpha=alpha),
+        "recency + importance + relevance (Generative Agents)":
+            GenerativeAgents(history, dense, llm),
+        "dense-seeded PageRank (HippoRAG 2)": HippoRAG2(history, dense),
+        "dense + provenance PageRank (Ives et al.)": ProvenancePageRank(history, dense, mu=mu),
+        "update-and-delete memory (Mem0)": Mem0Store(history, embed),
         "Parse (similarity + lineage)": Parse(history, dense, classifier, lam=lam),
         "Parse, question kind given": Parse(history, dense, oracle.__getitem__, lam=lam),
     }
@@ -108,7 +122,8 @@ def main() -> None:
         "test": test, "all": questions,
         "newest is right": [q for q in test if newest_is_right(history, q)],
         "older is right": [q for q in test if not newest_is_right(history, q)],
-        **{f"type: {t}": [q for q in test if q["type"] == t] for t in INTENTS},
+        **{f"type: {t}": [q for q in test if q["type"] == t] for t in INTENTS
+           if any(q["type"] == t for q in test)},
     }
     scores = {name: {g: score(name, qs) for g, qs in groups.items()} for name in retrievers}
 
@@ -124,7 +139,8 @@ def main() -> None:
                                  for q in test])["hit@1"]
 
     intent_acc = float(np.mean([classifier(q["question"]) == q["type"] for q in questions]))
-    summary = {"tuned": {"parse_lambda": lam, "recency_beta": beta},
+    summary = {"tuned": {"parse_lambda": lam, "recency_beta": beta, "ives_mu": mu,
+                         "unified_alpha": alpha},
                "questions": {"dev": len(dev), "test": len(test)},
                "intent_accuracy": intent_acc, "best_baseline": best_base,
                "p_parse_not_better_than_best_baseline": p_value,
@@ -192,7 +208,7 @@ def plot(scores: dict) -> None:
     import matplotlib.pyplot as plt
 
     names = [n for n in scores if n != "Parse, question kind given"]
-    groups = [f"type: {t}" for t in INTENTS]
+    groups = [f"type: {t}" for t in INTENTS if f"type: {t}" in scores[names[0]]]
     x = np.arange(len(groups))
     w = 0.8 / len(names)
     fig, ax = plt.subplots(figsize=(12, 4.5))

@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Script to reproduce the issue with --no-pip, --no-wheel, --no-setuptools flags"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, and return code"""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    return result.stdout, result.stderr, result.returncode
+
+
+def test_no_flags_issue():
+    """Test that reproduces the issue described in the bug report"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        print(f"Working in temporary directory: {temp_dir}")
+        
+        # Step 1: Create first virtual environment
+        one_dir = os.path.join(temp_dir, "one")
+        print("\n=== Step 1: Creating first virtual environment ===")
+        stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", "one"], cwd=temp_dir)
+        if rc != 0:
+            print("Failed to create first virtual environment")
+            return False
+            
+        # Step 2: Install virtualenv in the first environment
+        print("\n=== Step 2: Installing virtualenv in first environment ===")
+        pip_cmd = [os.path.join(one_dir, "bin", "python"), "-m", "pip", "install", "."]
+        stdout, stderr, rc = run_cmd(pip_cmd, cwd=os.getcwd())  # Install from current directory
+        if rc != 0:
+            print("Failed to install virtualenv in first environment")
+            return False
+            
+        # Step 3: Create second environment with --no-pip from within first environment
+        print("\n=== Step 3: Creating second environment with --no-pip ===")
+        two_dir = os.path.join(temp_dir, "two")
+        virtualenv_cmd = [
+            os.path.join(one_dir, "bin", "python"), 
+            "-m", "virtualenv", "two", "--no-pip", "-v"
+        ]
+        stdout, stderr, rc = run_cmd(virtualenv_cmd, cwd=temp_dir)
+        if rc != 0:
+            print("Failed to create second virtual environment")
+            return False
+            
+        # Step 4: Check if pip was incorrectly installed
+        print("\n=== Step 4: Checking if pip was installed despite --no-pip ===")
+        pip_check_cmd = [os.path.join(two_dir, "bin", "python"), "-m", "pip", "--version"]
+        stdout, stderr, rc = run_cmd(pip_check_cmd, cwd=temp_dir)
+        
+        if rc == 0:
+            print("❌ BUG CONFIRMED: pip was installed despite --no-pip flag!")
+            print(f"pip version: {stdout.strip()}")
+            return True  # Bug reproduced
+        else:
+            print("✅ No bug: pip was correctly not installed")
+            return False  # Bug not reproduced
+
+
+def test_all_no_flags():
+    """Test all --no-* flags to ensure comprehensive coverage"""
+    flags_to_test = ["--no-pip", "--no-setuptools", "--no-wheel"]
+    
+    for flag in flags_to_test:
+        print(f"\n{'='*60}")
+        print(f"Testing {flag}")
+        print(f"{'='*60}")
+        
+        with tempfile.TemporaryDirectory() as temp_dir:
+            print(f"Working in temporary directory: {temp_dir}")
+            
+            # Create first virtual environment
+            one_dir = os.path.join(temp_dir, "one")
+            stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", "one"], cwd=temp_dir)
+            if rc != 0:
+                print(f"Failed to create first virtual environment for {flag}")
+                continue
+                
+            # Install virtualenv in the first environment
+            pip_cmd = [os.path.join(one_dir, "bin", "python"), "-m", "pip", "install", "."]
+            stdout, stderr, rc = run_cmd(pip_cmd, cwd=os.getcwd())
+            if rc != 0:
+                print(f"Failed to install virtualenv for {flag}")
+                continue
+                
+            # Create second environment with the no flag
+            two_dir = os.path.join(temp_dir, f"two_{flag.replace('--', '').replace('-', '_')}")
+            virtualenv_cmd = [
+                os.path.join(one_dir, "bin", "python"), 
+                "-m", "virtualenv", 
+                os.path.basename(two_dir), 
+                flag, 
+                "-v"
+            ]
+            stdout, stderr, rc = run_cmd(virtualenv_cmd, cwd=temp_dir)
+            if rc != 0:
+                print(f"Failed to create second virtual environment for {flag}")
+                continue
+                
+            # Check if the package was incorrectly installed
+            module_name = flag.replace("--no-", "")
+            check_cmd = [os.path.join(two_dir, "bin", "python"), "-c", f"import {module_name}; print('Import successful')"]
+            stdout, stderr, rc = run_cmd(check_cmd, cwd=temp_dir)
+            
+            if rc == 0:
+                print(f"❌ BUG: {module_name} was installed despite {flag}!")
+                print(f"Output: {stdout.strip()}")
+            else:
+                print(f"✅ CORRECT: {module_name} was not installed with {flag}")
+
+
+if __name__ == "__main__":
+    print("Reproducing virtualenv --no-pip/--no-wheel/--no-setuptools issue...")
+    print(f"Using Python: {sys.executable}")
+    
+    # Change to the repository directory
+    repo_dir = "/workspace/pypa__virtualenv__20.0"
+    os.chdir(repo_dir)
+    
+    # Test the main issue
+    bug_reproduced = test_no_flags_issue()
+    
+    if bug_reproduced:
+        print("\n" + "="*60)
+        print("BUG SUCCESSFULLY REPRODUCED!")
+        print("="*60)
+        
+        # Test all flags
+        test_all_no_flags()
+    else:
+        print("\n" + "="*60)
+        print("BUG NOT REPRODUCED - may already be fixed")
+        print("="*60)

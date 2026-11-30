@@ -1,0 +1,128 @@
+#!/usr/bin/env python
+
+"""
+Final verification test for the timeout=0 feature.
+This focuses on the main requirement: allowing deployments without timeout.
+"""
+
+import sys
+from click.testing import CliRunner
+from mock.mock import patch
+
+from ecs_deploy import cli
+from tests.test_ecs import EcsTestClient, CLUSTER_NAME, SERVICE_NAME
+
+
+def test_main_requirement_timeout_zero_infinite_wait():
+    """Main test: timeout=0 should allow waiting indefinitely for slow deployments"""
+    print("🧪 Testing main requirement: timeout=0 allows infinite wait for slow deployments")
+    
+    runner = CliRunner()
+    
+    # Simulate a slow Fargate deployment that takes 5 seconds to complete
+    # With the old behavior, this would timeout immediately
+    # With our fix, timeout=0 should wait until completion
+    with patch('ecs_deploy.cli.get_client') as get_client:
+        get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=5)
+        
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '0'))
+        
+        # Should succeed because we wait indefinitely for the 5-second deployment
+        if result.exit_code == 0 and "Deployment successful" in result.output:
+            print("✅ SUCCESS: timeout=0 waited indefinitely and succeeded")
+            return True
+        else:
+            print(f"❌ FAILED: exit_code={result.exit_code}")
+            print(f"Output: {result.output}")
+            return False
+
+
+def test_backward_compatibility_timeout_positive():
+    """Ensure timeout > 0 still works as before"""
+    print("\n🧪 Testing backward compatibility: timeout > 0 still works")
+    
+    runner = CliRunner()
+    
+    # Simulate deployment that takes 3 seconds, but timeout after 1 second
+    with patch('ecs_deploy.cli.get_client') as get_client:
+        get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=3)
+        
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '1'))
+        
+        # Should timeout as expected
+        if result.exit_code == 1 and "timeout" in result.output.lower():
+            print("✅ SUCCESS: timeout=1 still causes timeout as expected")
+            return True
+        else:
+            print(f"❌ FAILED: Expected timeout but got exit_code={result.exit_code}")
+            return False
+
+
+def test_both_deploy_and_scale_support_timeout_zero():
+    """Both deploy and scale commands should support timeout=0"""
+    print("\n🧪 Testing both commands support timeout=0")
+    
+    runner = CliRunner()
+    
+    success_count = 0
+    
+    # Test deploy command
+    with patch('ecs_deploy.cli.get_client') as get_client:
+        get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=2)
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '0'))
+        if result.exit_code == 0:
+            success_count += 1
+            
+    # Test scale command  
+    with patch('ecs_deploy.cli.get_client') as get_client:
+        get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=2)
+        result = runner.invoke(cli.scale, (CLUSTER_NAME, SERVICE_NAME, '3', '--timeout', '0'))
+        if result.exit_code == 0:
+            success_count += 1
+    
+    if success_count == 2:
+        print("✅ SUCCESS: Both deploy and scale support timeout=0")
+        return True
+    else:
+        print(f"❌ FAILED: Only {success_count}/2 commands worked with timeout=0")
+        return False
+
+
+def test_original_issue_scenario():
+    """Test scenario described in the original issue: Fargate deployments needing more time"""
+    print("\n🧪 Testing Fargate scenario: Long deployments that exceed default 300s")
+    
+    runner = CliRunner()
+    
+    # Simulate Fargate deployment that takes 400 seconds (exceeds default 300s timeout)
+    with patch('ecs_deploy.cli.get_client') as get_client:
+        get_client.return_value = EcsTestClient('access_key', 'secret_key', wait=400)
+        
+        # Using timeout=0 should work, whereas default timeout=300 would fail
+        result = runner.invoke(cli.deploy, (CLUSTER_NAME, SERVICE_NAME, '--timeout', '0'))
+        
+        if result.exit_code == 0 and "Deployment successful" in result.output:
+            print("✅ SUCCESS: Fargate scenario works with timeout=0")
+            return True
+        else:
+            print(f"❌ FAILED: Fargate scenario failed with exit_code={result.exit_code}")
+            return False
+
+
+if __name__ == "__main__":
+    print("🚀 Final Verification of timeout=0 Feature")
+    print("=" * 50)
+    
+    test1 = test_main_requirement_timeout_zero_infinite_wait()
+    test2 = test_backward_compatibility_timeout_positive() 
+    test3 = test_both_deploy_and_scale_support_timeout_zero()
+    test4 = test_original_issue_scenario()
+    
+    print("\n" + "=" * 50)
+    if all([test1, test2, test3, test4]):
+        print("🎉 ALL TESTS PASSED! The timeout=0 feature is working correctly.")
+        print("✅ Users can now deploy without timeout constraints for slow Fargate deployments!")
+        sys.exit(0)
+    else:
+        print("❌ SOME TESTS FAILED! Need to investigate.")
+        sys.exit(1)

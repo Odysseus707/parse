@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the hook logging fix.
+"""
+
+import datetime
+from unittest.mock import Mock, patch
+from dateutil.tz import tzutc
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def create_mock_stack():
+    """Create a mock stack for testing."""
+    return Stack(
+        name="test-stack",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="test-stack-external",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+
+
+def test_empty_hook_status_reason():
+    """Test hook event with empty HookStatusReason."""
+    stack = create_mock_stack()
+    actions = StackActions(stack)
+    
+    mock_events = {
+        "StackEvents": [
+            {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Bucket",
+                "ResourceType": "AWS::S3::Bucket", 
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "sample::Generic::TestHook",
+                "HookStatus": "HOOK_IN_PROGRESS",
+                "HookStatusReason": "",  # Empty reason
+                "HookFailureMode": "WARN",
+            }
+        ]
+    }
+    
+    with patch.object(actions, 'describe_events', return_value=mock_events):
+        import logging
+        import io
+        
+        log_capture = io.StringIO()
+        handler = logging.StreamHandler(log_capture)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+        
+        log_output = log_capture.getvalue()
+        logger.removeHandler(handler)
+        
+        print("Empty HookStatusReason test:")
+        print(log_output)
+        
+        # Should not crash and should not include WARN
+        assert "WARN" not in log_output.split("HOOK_IN_PROGRESS")[-1]
+        print("✅ Empty HookStatusReason handled correctly")
+
+
+def test_missing_hook_status_reason():
+    """Test hook event with missing HookStatusReason."""
+    stack = create_mock_stack()
+    actions = StackActions(stack)
+    
+    mock_events = {
+        "StackEvents": [
+            {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Bucket",
+                "ResourceType": "AWS::S3::Bucket", 
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "sample::Generic::TestHook",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                # No HookStatusReason field
+                "HookFailureMode": "FAIL",
+            }
+        ]
+    }
+    
+    with patch.object(actions, 'describe_events', return_value=mock_events):
+        import logging
+        import io
+        
+        log_capture = io.StringIO()
+        handler = logging.StreamHandler(log_capture)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+        
+        log_output = log_capture.getvalue()
+        logger.removeHandler(handler)
+        
+        print("Missing HookStatusReason test:")
+        print(log_output)
+        
+        # Should not crash and should not include FAIL
+        assert "FAIL" not in log_output.split("HOOK_COMPLETE_SUCCEEDED")[-1]
+        print("✅ Missing HookStatusReason handled correctly")
+
+
+def test_regular_events_still_work():
+    """Test that regular (non-hook) events still work correctly."""
+    stack = create_mock_stack()
+    actions = StackActions(stack)
+    
+    mock_events = {
+        "StackEvents": [
+            {
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "Bucket",
+                "ResourceType": "AWS::S3::Bucket", 
+                "ResourceStatus": "CREATE_COMPLETE",
+                "ResourceStatusReason": "User Initiated",
+                # No hook fields
+            }
+        ]
+    }
+    
+    with patch.object(actions, 'describe_events', return_value=mock_events):
+        import logging
+        import io
+        
+        log_capture = io.StringIO()
+        handler = logging.StreamHandler(log_capture)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+        
+        log_output = log_capture.getvalue()
+        logger.removeHandler(handler)
+        
+        print("Regular event test:")
+        print(log_output)
+        
+        # Should work normally
+        assert "CREATE_COMPLETE" in log_output
+        assert "User Initiated" in log_output
+        print("✅ Regular events still work correctly")
+
+
+if __name__ == "__main__":
+    test_empty_hook_status_reason()
+    test_missing_hook_status_reason()
+    test_regular_events_still_work()
+    print("\n🎉 All edge case tests passed!")

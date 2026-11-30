@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+Final verification test demonstrating that the fix solves the reported issue.
+"""
+
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+import git
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project._internal.libraries import LibraryReferences, MbedLibReference
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_original_issue_scenario():
+    """Test that simulates the original issue scenario with improved error messages."""
+    print("=== Final Verification Test ===")
+    print("Simulating the original issue scenario with improved error handling...\n")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        project_path = temp_path / "test_project"
+        project_path.mkdir()
+        
+        # Create a mock library reference like mbed-os.lib with trailing slash URL
+        lib_file = project_path / "mbed-os.lib"
+        lib_file.write_text("https://github.com/ARMmbed/mbed-os/#some-hash\n")
+        
+        # Create LibraryReferences object
+        lib_refs = LibraryReferences(project_path, [])
+        
+        # Mock the git clone to fail with None stderr (simulating the original issue)
+        with patch('mbed_tools.project._internal.git_utils.clone') as mock_clone:
+            # Create GitCommandError with None stderr like in the original issue
+            git_error = git.exc.GitCommandError("git clone", 128)
+            git_error.stderr = None  # This was the root cause of the uninformative error
+            git_error.stdout = ""
+            
+            mock_clone.side_effect = git_error
+            
+            try:
+                # This simulates what happens during library resolution
+                lib_refs.resolve()
+                print("❌ Unexpected success - expected VersionControlError")
+                return False
+            except VersionControlError as e:
+                error_msg = str(e)
+                print(f"Caught VersionControlError: {error_msg}")
+                
+                # Verify the fix: error message should be informative even with None stderr
+                if "Cloning git repository from url" in error_msg and "Error from VCS:" in error_msg:
+                    # Check that we get useful information instead of just "Error from VCS:"
+                    if "Cmd('git')" in error_msg or len(error_msg) > 100:  # str(err) provides detail
+                        print("✅ SUCCESS: Error message is now informative!")
+                        print("✅ The fix correctly handles None stderr cases.")
+                        return True
+                    else:
+                        print("❌ Error message still not informative enough")
+                        return False
+                else:
+                    print("❌ Error message format is incorrect")
+                    return False
+            except Exception as e:
+                print(f"❌ Unexpected exception type: {type(e).__name__}: {e}")
+                return False
+
+
+def demonstrate_before_and_after():
+    """Demonstrate what the error message would look like before and after the fix."""
+    print("\n=== Before vs After Comparison ===")
+    
+    # Simulate the original problematic error message (before fix)
+    url = "https://github.com/ARMmbed/mbed-os/"
+    stderr_none_msg = f"Cloning git repository from url '{url}' failed. Error from VCS: None"
+    stderr_empty_msg = f"Cloning git repository from url '{url}' failed. Error from VCS: "
+    
+    print("Before fix (problematic):")
+    print(f"  With stderr=None: {stderr_none_msg}")
+    print(f"  With stderr='':   {stderr_empty_msg}")
+    print("  ^ These are uninformative and confusing!")
+    
+    # Show what it looks like after the fix
+    git_error = git.exc.GitCommandError("git clone https://github.com/ARMmbed/mbed-os/", 128)
+    git_error.stderr = None
+    improved_msg = f"Cloning git repository from url '{url}' failed. Error from VCS: {str(git_error)}"
+    
+    print("\nAfter fix (improved):")
+    print(f"  Improved message: {improved_msg}")
+    print("  ^ This provides actual diagnostic information!")
+
+
+if __name__ == "__main__":
+    demonstrate_before_and_after()
+    print()
+    success = test_original_issue_scenario()
+    
+    if success:
+        print("\n🎉 VERIFICATION PASSED: The fix successfully resolves the reported issue!")
+        print("Users will now get informative error messages instead of confusing ones.")
+    else:
+        print("\n❌ VERIFICATION FAILED: The fix may not be working correctly.")
+        exit(1)

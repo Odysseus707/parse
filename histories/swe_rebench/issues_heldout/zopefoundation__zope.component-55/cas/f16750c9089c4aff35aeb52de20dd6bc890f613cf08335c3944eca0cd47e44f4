@@ -1,0 +1,155 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility permission issue.
+
+This script demonstrates that utilities registered with a factory and permission
+do not respect the permission attribute, while adapters and subscribers do.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility, adapter, subscriber
+from zope.component.security import protectedFactory
+
+
+def _makeConfigContext():
+    """Create a test configuration context like in the test suite."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_utility_with_factory_and_permission():
+    """Test utility registration with factory and permission."""
+    print("Testing utility with factory and permission...")
+    
+    class IFoo(Interface):
+        def bar(self):
+            "bar method"
+            
+    @implementer(IFoo)
+    class Foo(object):
+        def bar(self):
+            return "called bar"
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register utility with factory and permission
+    utility(cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+    
+    # Check the registered action
+    action = cfg_ctx._actions[0][1]
+    print(f"Action args: {action['args']}")
+    print(f"Action kwargs: {action['kw']}")
+    
+    # The factory should be wrapped with protectedFactory, but it isn't
+    factory_kwarg = action['kw'].get('factory')
+    print(f"Factory from kwargs: {factory_kwarg}")
+    print(f"Is factory wrapped with protectedFactory? {factory_kwarg is Foo}")
+    
+    # This should show that the factory is NOT wrapped
+    return factory_kwarg is Foo  # True means issue exists
+
+
+def test_adapter_with_factory_and_permission():
+    """Test adapter registration with factory and permission for comparison."""
+    print("\nTesting adapter with factory and permission...")
+    
+    class IFoo(Interface):
+        def bar(self):
+            "bar method"
+            
+    class IBar(Interface):
+        pass
+            
+    @implementer(IFoo)
+    class Foo(object):
+        def __init__(self, context):
+            self.context = context
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register adapter with factory and permission
+    adapter(cfg_ctx, factory=[Foo], provides=IFoo, for_=[IBar], permission='testing')
+    
+    # Check the registered action
+    action = cfg_ctx._actions[0][1]
+    print(f"Action args: {action['args']}")
+    
+    # The factory should be wrapped with protectedFactory
+    factory_arg = action['args'][1]
+    print(f"Factory from args: {factory_arg}")
+    print(f"Original factory accessible via .factory: {getattr(factory_arg, 'factory', 'N/A')}")
+    
+    # This should show that the factory IS wrapped
+    return hasattr(factory_arg, 'factory')  # True means it's wrapped
+
+
+def test_subscriber_with_factory_and_permission():
+    """Test subscriber registration with factory and permission for comparison."""
+    print("\nTesting subscriber with factory and permission...")
+    
+    class IFoo(Interface):
+        def bar(self):
+            "bar method"
+            
+    class IBar(Interface):
+        pass
+            
+    @implementer(IFoo)
+    class Foo(object):
+        def __init__(self, context):
+            self.context = context
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register subscriber with factory and permission
+    subscriber(cfg_ctx, factory=Foo, provides=IFoo, for_=(IBar,), permission='testing')
+    
+    # Check the registered action
+    action = None
+    for args, kw in cfg_ctx._actions:
+        if kw.get('callable') and 'registerSubscriptionAdapter' in str(kw.get('callable')):
+            action = kw
+            break
+    
+    if action:
+        print(f"Action args: {action['args']}")
+        
+        # The factory should be wrapped with protectedFactory
+        factory_arg = action['args'][1]
+        print(f"Factory from args: {factory_arg}")
+        print(f"Original factory accessible via .factory: {getattr(factory_arg, 'factory', 'N/A')}")
+        
+        # This should show that the factory IS wrapped
+        return hasattr(factory_arg, 'factory')  # True means it's wrapped
+    else:
+        print("Could not find subscriber registration action")
+        return False
+
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("REPRODUCTION SCRIPT FOR UTILITY PERMISSION ISSUE")
+    print("=" * 60)
+    
+    # Test the issue
+    utility_issue_exists = test_utility_with_factory_and_permission()
+    adapter_wrapped = test_adapter_with_factory_and_permission()
+    subscriber_wrapped = test_subscriber_with_factory_and_permission()
+    
+    print("\n" + "=" * 60)
+    print("RESULTS:")
+    print("=" * 60)
+    print(f"Utility with factory and permission - Issue exists: {utility_issue_exists}")
+    print(f"Adapter with factory and permission - Properly wrapped: {adapter_wrapped}")
+    print(f"Subscriber with factory and permission - Properly wrapped: {subscriber_wrapped}")
+    
+    if utility_issue_exists and adapter_wrapped and subscriber_wrapped:
+        print("\n✓ ISSUE CONFIRMED: Utility registration ignores permission with factory")
+        print("  while adapter and subscriber registrations properly apply it.")
+    else:
+        print("\n? Unexpected results - issue may already be fixed or script needs adjustment")

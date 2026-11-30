@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""
+Simple test to verify deadlock fix.
+"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_deadlock_fix():
+    """Test that should complete quickly if deadlock is fixed."""
+    print("Testing deadlock fix...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    src = Subject()
+
+    def log_and_push_another_one(msg):
+        print(f"Processing: {msg}")
+        if len(msg) < 10:  # Prevent infinite loop
+            src.on_next(msg + "0")
+        else:
+            print("Stopping to prevent infinite loop")
+            loop.stop()
+
+    # Two delays to trigger the problematic disposal chain
+    obs = src.pipe(ops.delay(0.01, scheduler=scheduler), ops.delay(0.01, scheduler=scheduler))
+    obs.subscribe(log_and_push_another_one)
+
+    # Schedule the initial item
+    loop.call_soon(src.on_next, "M")
+
+    # Run for a short time - if it deadlocks, it won't complete
+    try:
+        loop.run_until_complete(asyncio.wait_for(asyncio.sleep(2), timeout=3.0))
+        print("SUCCESS: No deadlock detected!")
+        return True
+    except asyncio.TimeoutError:
+        print("FAILURE: Deadlock detected!")
+        return False
+    except Exception as e:
+        print(f"Other error: {e}")
+        return False
+    finally:
+        loop.close()
+
+if __name__ == "__main__":
+    success = test_deadlock_fix()
+    exit(0 if success else 1)

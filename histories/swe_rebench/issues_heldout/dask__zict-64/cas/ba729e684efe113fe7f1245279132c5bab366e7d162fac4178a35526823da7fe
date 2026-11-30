@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the memory flare issue with Func.update() and File backend.
+"""
+
+import os
+import pickle
+import tempfile
+import psutil
+import gc
+from zict import Func, File
+
+
+def get_memory_usage():
+    """Get current memory usage in MB"""
+    process = psutil.Process(os.getpid())
+    return process.memory_info().rss / 1024 / 1024
+
+
+def create_large_data(size=1000):
+    """Create test data that will consume significant memory when pickled"""
+    return {f"key_{i}": f"value_{i}" * 1000 for i in range(size)}
+
+
+def test_memory_flare():
+    """Test to demonstrate the memory flare issue"""
+    
+    print("Creating large test data...")
+    mydata = create_large_data(5000)  # 5000 items
+    
+    initial_memory = get_memory_usage()
+    print(f"Initial memory usage: {initial_memory:.2f} MB")
+    
+    # Create temp directory for File backend
+    with tempfile.TemporaryDirectory() as tmpdir:
+        print(f"Creating File backend in {tmpdir}")
+        
+        # Create the Func with File backend as described in the issue
+        d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+        
+        # Measure memory before update
+        gc.collect()  # Force garbage collection
+        memory_before_update = get_memory_usage()
+        print(f"Memory before update: {memory_before_update:.2f} MB")
+        
+        # This should cause memory flare - all items pickled into memory at once
+        print("Calling d.update(mydata) - this should cause memory flare...")
+        d.update(mydata)
+        
+        # Measure peak memory usage
+        gc.collect()
+        memory_after_update = get_memory_usage()
+        peak_memory_used = memory_after_update - memory_before_update
+        print(f"Memory after update: {memory_after_update:.2f} MB")
+        print(f"Peak memory increase: {peak_memory_used:.2f} MB")
+        
+        # Verify data was written correctly
+        print(f"Number of items written: {len(d)}")
+        assert len(d) == len(mydata)
+        
+        # Check a few random items to ensure correctness
+        test_key = "key_100"
+        if test_key in mydata:
+            assert d[test_key] == mydata[test_key]
+            
+        print("Data integrity verified.")
+        
+        return peak_memory_used
+
+
+def test_individual_writes():
+    """Test writing items individually to show expected behavior"""
+    
+    print("\n=== Testing individual writes (expected behavior) ===")
+    
+    mydata = create_large_data(5000)
+    
+    initial_memory = get_memory_usage()
+    print(f"Initial memory usage: {initial_memory:.2f} MB")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        print(f"Creating File backend in {tmpdir}")
+        d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+        
+        gc.collect()
+        memory_before_writes = get_memory_usage()
+        print(f"Memory before individual writes: {memory_before_writes:.2f} MB")
+        
+        # Write items individually - this should NOT cause memory flare
+        print("Writing items individually...")
+        count = 0
+        for key, value in mydata.items():
+            d[key] = value
+            count += 1
+            if count % 1000 == 0:
+                current_memory = get_memory_usage()
+                print(f"  Written {count}/{len(mydata)} items, "
+                      f"current memory: {current_memory:.2f} MB")
+        
+        gc.collect()
+        memory_after_writes = get_memory_usage()
+        memory_increase = memory_after_writes - memory_before_writes
+        print(f"Memory after individual writes: {memory_after_writes:.2f} MB")
+        print(f"Memory increase with individual writes: {memory_increase:.2f} MB")
+        
+        print(f"Number of items written: {len(d)}")
+        assert len(d) == len(mydata)
+        
+        return memory_increase
+
+
+if __name__ == "__main__":
+    print("Reproducing memory flare issue with Func.update() + File backend")
+    print("=" * 70)
+    
+    try:
+        # Test the problematic case
+        flare_memory = test_memory_flare()
+        
+        # Test the expected behavior
+        individual_memory = test_individual_writes()
+        
+        print("\n" + "=" * 70)
+        print("RESULTS:")
+        print(f"Memory increase with update():     {flare_memory:.2f} MB")
+        print(f"Memory increase with individual:    {individual_memory:.2f} MB")
+        print(f"Memory flare ratio:                 {flare_memory/individual_memory:.1f}x")
+        
+        if flare_memory > individual_memory * 2:
+            print("✓ Memory flare issue reproduced!")
+            print("  The update() method uses significantly more memory than individual writes.")
+        else:
+            print("⚠ Memory difference is not significant enough to demonstrate the issue.")
+            
+    except ImportError:
+        print("psutil not available, running simplified test...")
+        # Simplified test without memory measurement
+        mydata = create_large_data(1000)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            d = Func(pickle.dumps, pickle.loads, File(tmpdir))
+            print("Testing update() method...")
+            d.update(mydata)
+            print(f"Updated {len(d)} items successfully")
+            print("Issue likely still exists - memory measurement requires 'psutil'")

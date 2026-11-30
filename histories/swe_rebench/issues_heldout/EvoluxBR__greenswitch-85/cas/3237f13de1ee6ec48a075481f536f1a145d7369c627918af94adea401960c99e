@@ -1,0 +1,84 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Simple reproduction script for ESLProtocol.connect socket cleanup issue.
+"""
+
+import socket as pysocket
+import mock
+import gevent
+from greenswitch import esl
+
+
+class TestOutboundSession(esl.OutboundSession):
+    """Override to prevent background greenlets from interfering."""
+    def start_event_handlers(self):
+        # Don't start the background greenlets for this test
+        pass
+
+
+def test_socket_cleanup_on_send_failure():
+    """Test that socket is properly cleaned up when send fails in connect()."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = pysocket.error("Socket closed")
+    
+    # Create an OutboundSession with the mock socket
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    
+    print("Testing socket cleanup on send failure in connect():")
+    print(f"  Initial connected state: {outbound_session.connected}")
+    print(f"  Initial outbound_connected state: {outbound_session._outbound_connected}")
+    
+    # Try to connect - this should fail with a socket error
+    try:
+        outbound_session.connect()
+        print("ERROR: Connect should have failed!")
+    except pysocket.error as e:
+        print(f"Socket error occurred as expected: {e}")
+    except Exception as e:
+        print(f"Other exception occurred: {type(e).__name__}: {e}")
+    
+    print(f"  Final connected state: {outbound_session.connected}")
+    print(f"  Final outbound_connected state: {outbound_session._outbound_connected}")
+    
+    # Check if socket was closed - this is the key issue
+    print(f"  Socket close called: {mock_sock.close.called}")
+    print(f"  Socket file close called: {outbound_session.sock_file.close.called if hasattr(outbound_session.sock_file, 'close') else 'N/A'}")
+    
+    return outbound_session, mock_sock
+
+
+def test_successful_connect_cleanup():
+    """Test that successful connect doesn't interfere with cleanup."""
+    
+    # Create a mock socket that works normally
+    mock_sock = mock.MagicMock()
+    mock_sock_file = mock.MagicMock()
+    
+    # Create an OutboundSession
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    outbound_session.sock_file = mock_sock_file
+    
+    print("\nTesting cleanup after successful connect:")
+    print(f"  Initial socket close called: {mock_sock.close.called}")
+    
+    # Manually call stop to see proper cleanup
+    outbound_session.stop()
+    
+    print(f"  After stop - socket close called: {mock_sock.close.called}")
+    print(f"  After stop - socket file close called: {mock_sock_file.close.called}")
+
+
+if __name__ == "__main__":
+    print("=== Testing Socket Cleanup Issue (Simple) ===")
+    
+    print("\n1. Testing socket cleanup on send failure:")
+    session, sock = test_socket_cleanup_on_send_failure()
+    
+    print("\n2. Testing successful connect cleanup:")
+    test_successful_connect_cleanup()
+    
+    print("\n=== Test completed ===")

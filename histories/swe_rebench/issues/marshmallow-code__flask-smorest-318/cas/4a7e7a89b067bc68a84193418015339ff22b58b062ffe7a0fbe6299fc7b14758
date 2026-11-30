@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the 304 documentation issue.
+
+This script demonstrates that HTTP 304 responses are currently documented
+as having JSON payloads when they should have empty bodies.
+"""
+
+import json
+from flask import Flask
+from flask.views import MethodView
+import marshmallow as ma
+from flask_smorest import Api, Blueprint
+from flask_smorest.exceptions import NotModified
+
+
+def test_current_behavior():
+    """Test current behavior showing the issue"""
+    print("=== Testing Current Behavior ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a test blueprint
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    # Add a route that can return 304
+    @blp.route('/resource')
+    class TestResource(MethodView):
+        
+        @blp.etag
+        @blp.response(200, ma.Schema.from_dict({'message': ma.fields.Str()})())
+        def get(self):
+            """Get resource"""
+            return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check if 304 response is documented with a schema
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        print(f"Available responses in spec: {list(responses.keys())}")
+        
+        # Check the NOT_MODIFIED response
+        if 'NOT_MODIFIED' in responses:
+            not_modified_response = responses['NOT_MODIFIED']
+            print(f"\n304 (NOT_MODIFIED) response documentation:")
+            print(json.dumps(not_modified_response, indent=2))
+            
+            # Check if it has content/schema (which it shouldn't)
+            has_content = 'content' in not_modified_response
+            has_schema = 'schema' in not_modified_response
+            
+            if has_content or has_schema:
+                print(f"\n❌ ISSUE FOUND: 304 response documented with content/schema!")
+                print(f"   Has content: {has_content}")
+                print(f"   Has schema: {has_schema}")
+                return True
+            else:
+                print(f"\n✅ OK: 304 response properly documented without content/schema")
+                return False
+        else:
+            print("NOT_MODIFIED response not found in components")
+            return False
+
+
+def test_all_no_body_codes():
+    """Test all status codes that should not have response bodies"""
+    print("\n=== Testing All No-Body Status Codes ===")
+    
+    import http
+    
+    # Status codes that should NOT have response bodies
+    no_body_codes = [
+        http.HTTPStatus.CONTINUE,
+        http.HTTPStatus.SWITCHING_PROTOCOLS,
+        http.HTTPStatus.PROCESSING,
+        http.HTTPStatus.EARLY_HINTS,
+        http.HTTPStatus.NO_CONTENT,
+        http.HTTPStatus.NOT_MODIFIED,
+    ]
+    
+    print("Status codes that should NOT have response bodies:")
+    for code in no_body_codes:
+        print(f"  {code.value}: {code.name} ({code.phrase})")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Force registration of all responses by creating a dummy blueprint
+    blp = Blueprint('dummy', 'dummy', url_prefix='/dummy')
+    
+    @blp.route('/')
+    def dummy():
+        return {'message': 'dummy'}
+    
+    # Add alt_response for each no-body code to force registration
+    for code in no_body_codes:
+        @blp.alt_response(code.value, code.name)
+        def dummy_alt():
+            pass
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        responses = spec_dict.get('components', {}).get('responses', {})
+        
+        print(f"\nFound {len(responses)} registered responses")
+        
+        problematic_codes = []
+        
+        for code in no_body_codes:
+            response_key = code.name
+            if response_key in responses:
+                response = responses[response_key]
+                has_content_or_schema = (
+                    'content' in response or 
+                    'schema' in response or
+                    'example' in response
+                )
+                
+                if has_content_or_schema:
+                    problematic_codes.append(code)
+                    print(f"❌ {code.value} {code.name}: INCORRECTLY documented with payload")
+                    if 'content' in response:
+                        print(f"    Content: {list(response['content'].keys())}")
+                else:
+                    print(f"✅ {code.value} {code.name}: Correctly documented (no payload)")
+            else:
+                print(f"?  {code.value} {code.name}: Not found in responses")
+        
+        return len(problematic_codes) > 0
+
+
+if __name__ == '__main__':
+    print("Testing flask-smorest 304/No-Body Response Documentation Issue")
+    print("=" * 70)
+    
+    # Test the main issue
+    issue_found_1 = test_current_behavior()
+    
+    # Test all no-body codes
+    issue_found_2 = test_all_no_body_codes()
+    
+    print("\n" + "=" * 70)
+    if issue_found_1 or issue_found_2:
+        print("❌ ISSUE CONFIRMED: Some HTTP status codes are incorrectly documented with payloads")
+        exit(1)
+    else:
+        print("✅ NO ISSUES FOUND: All HTTP status codes are properly documented")
+        exit(0)

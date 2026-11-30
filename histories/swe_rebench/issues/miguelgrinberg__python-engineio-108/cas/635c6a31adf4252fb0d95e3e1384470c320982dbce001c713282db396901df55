@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test of ASGI3 implementation with realistic usage patterns.
+"""
+
+import asyncio
+import tempfile
+import os
+from unittest import mock
+
+
+class MockAsyncServer:
+    """Mock AsyncServer for testing"""
+    def __init__(self):
+        self.requests_handled = []
+    
+    async def handle_request(self, scope, receive, send):
+        """Mock implementation of handle_request"""
+        self.requests_handled.append({
+            'scope': scope,
+            'method': scope.get('method'),
+            'path': scope.get('path')
+        })
+        
+        # Send a simple response
+        await send({
+            'type': 'http.response.start',
+            'status': 200,
+            'headers': [(b'content-type', b'application/json')]
+        })
+        await send({
+            'type': 'http.response.body',
+            'body': b'{"message": "handled by engineio"}'
+        })
+
+
+class MockOtherASGIApp:
+    """Mock other ASGI app for testing"""
+    def __init__(self):
+        self.calls = []
+    
+    async def __call__(self, scope, receive, send):
+        self.calls.append(scope)
+        await send({
+            'type': 'http.response.start',
+            'status': 200,
+            'headers': [(b'content-type', b'text/plain')]
+        })
+        await send({
+            'type': 'http.response.body',
+            'body': b'handled by other app'
+        })
+
+
+async def create_mock_receive(message):
+    """Create a mock receive function that returns the given message"""
+    async def receive():
+        return message
+    return receive
+
+
+async def test_engineio_routing():
+    """Test Engine.IO routing works correctly"""
+    print("=== Testing Engine.IO Routing ===")
+    
+    from engineio.async_drivers import asgi
+    
+    server = MockAsyncServer()
+    app = asgi.ASGIApp(server)
+    
+    scope = {
+        'type': 'http',
+        'path': '/engine.io/',
+        'method': 'GET'
+    }
+    
+    receive = await create_mock_receive({'type': 'http.request'})
+    messages_sent = []
+    
+    async def send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, receive, send)
+        print(f"✓ Engine.IO request handled")
+        print(f"  Requests handled: {len(server.requests_handled)}")
+        print(f"  Messages sent: {len(messages_sent)}")
+        assert len(server.requests_handled) == 1
+        assert server.requests_handled[0]['path'] == '/engine.io/'
+        assert len(messages_sent) == 2
+        assert messages_sent[0]['type'] == 'http.response.start'
+        assert messages_sent[1]['type'] == 'http.response.body'
+        return True
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        return False
+
+
+async def test_static_file_serving():
+    """Test static file serving works correctly"""
+    print("\n=== Testing Static File Serving ===")
+    
+    from engineio.async_drivers import asgi
+    
+    # Create a temporary file for testing
+    with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix='.html') as f:
+        f.write('<html><body>Test</body></html>')
+        temp_filename = f.name
+    
+    try:
+        app = asgi.ASGIApp(None, static_files={
+            '/test.html': {
+                'content_type': 'text/html',
+                'filename': temp_filename
+            }
+        })
+        
+        scope = {
+            'type': 'http',
+            'path': '/test.html',
+            'method': 'GET'
+        }
+        
+        receive = await create_mock_receive({'type': 'http.request'})
+        messages_sent = []
+        
+        async def send(message):
+            messages_sent.append(message)
+        
+        try:
+            await app(scope, receive, send)
+            print(f"✓ Static file served")
+            print(f"  Messages sent: {len(messages_sent)}")
+            assert len(messages_sent) == 2
+            assert messages_sent[0]['status'] == 200
+            assert messages_sent[0]['headers'][0][1] == b'text/html'
+            assert b'Test' in messages_sent[1]['body']
+            return True
+        except Exception as e:
+            print(f"✗ Error serving static file: {e}")
+            return False
+    finally:
+        # Clean up temp file
+        if os.path.exists(temp_filename):
+            os.unlink(temp_filename)
+
+
+async def test_other_app_routing():
+    """Test routing to other ASGI app works correctly"""
+    print("\n=== Testing Other App Routing ===")
+    
+    from engineio.async_drivers import asgi
+    
+    other_app = MockOtherASGIApp()
+    app = asgi.ASGIApp(None, other_asgi_app=other_app)
+    
+    scope = {
+        'type': 'http',
+        'path': '/other/path',
+        'method': 'GET'
+    }
+    
+    receive = await create_mock_receive({'type': 'http.request'})
+    messages_sent = []
+    
+    async def send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, receive, send)
+        print(f"✓ Other app called")
+        print(f"  Other app calls: {len(other_app.calls)}")
+        print(f"  Messages sent: {len(messages_sent)}")
+        assert len(other_app.calls) == 1
+        assert other_app.calls[0]['path'] == '/other/path'
+        assert len(messages_sent) == 2
+        return True
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        return False
+
+
+async def test_lifespan_events():
+    """Test lifespan events work correctly"""
+    print("\n=== Testing Lifespan Events ===")
+    
+    from engineio.async_drivers import asgi
+    
+    app = asgi.ASGIApp(None)
+    
+    # Test startup
+    scope = {'type': 'lifespan'}
+    startup_receive = await create_mock_receive({'type': 'lifespan.startup'})
+    messages_sent = []
+    
+    async def send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, startup_receive, send)
+        print(f"✓ Lifespan startup handled")
+        assert len(messages_sent) == 1
+        assert messages_sent[0]['type'] == 'lifespan.startup.complete'
+        
+        # Test shutdown
+        messages_sent.clear()
+        shutdown_receive = await create_mock_receive({'type': 'lifespan.shutdown'})
+        await app(scope, shutdown_receive, send)
+        print(f"✓ Lifespan shutdown handled")
+        assert len(messages_sent) == 1
+        assert messages_sent[0]['type'] == 'lifespan.shutdown.complete'
+        
+        return True
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        return False
+
+
+async def test_not_found():
+    """Test 404 handling works correctly"""
+    print("\n=== Testing 404 Handling ===")
+    
+    from engineio.async_drivers import asgi
+    
+    app = asgi.ASGIApp(None)
+    
+    scope = {
+        'type': 'http',
+        'path': '/nonexistent',
+        'method': 'GET'
+    }
+    
+    receive = await create_mock_receive({'type': 'http.request'})
+    messages_sent = []
+    
+    async def send(message):
+        messages_sent.append(message)
+    
+    try:
+        await app(scope, receive, send)
+        print(f"✓ 404 handled correctly")
+        print(f"  Messages sent: {len(messages_sent)}")
+        assert len(messages_sent) == 2
+        assert messages_sent[0]['status'] == 404
+        assert messages_sent[0]['headers'][0][1] == b'text/plain'
+        assert messages_sent[1]['body'] == b'not found'
+        return True
+    except Exception as e:
+        print(f"✗ Error: {e}")
+        return False
+
+
+async def main():
+    """Run all tests"""
+    print("Testing ASGI3 Implementation")
+    print("=" * 50)
+    
+    tests = [
+        test_engineio_routing,
+        test_static_file_serving,
+        test_other_app_routing,
+        test_lifespan_events,
+        test_not_found
+    ]
+    
+    results = []
+    for test in tests:
+        try:
+            result = await test()
+            results.append(result)
+        except Exception as e:
+            print(f"Test {test.__name__} failed with exception: {e}")
+            results.append(False)
+    
+    print("\n" + "=" * 50)
+    print("SUMMARY")
+    print("=" * 50)
+    passed = sum(results)
+    total = len(results)
+    print(f"Tests passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All ASGI3 functionality working correctly!")
+        return True
+    else:
+        print("❌ Some tests failed")
+        return False
+
+
+if __name__ == '__main__':
+    success = asyncio.run(main())
+    exit(0 if success else 1)

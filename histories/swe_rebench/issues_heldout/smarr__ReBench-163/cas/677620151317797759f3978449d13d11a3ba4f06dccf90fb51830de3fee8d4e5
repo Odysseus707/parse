@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Comprehensive test demonstrating both requirements from the issue are met."""
+
+import tempfile
+import os
+from unittest.mock import patch
+from rebench.environment import determine_source_details
+from rebench.persistence import DataStore
+from rebench.ui import TestDummyUI, UIError
+
+def test_requirement_1_fail_when_source_info_missing():
+    """
+    Requirement 1: fail ReBench when it is reporting to ReBenchDB but doesn't have source details
+    """
+    print("=== Requirement 1: Fail when source info missing for ReBenchDB reporting ===")
+    
+    # Clear cached source details
+    from rebench.environment import _source
+    _source = None
+    
+    # Mock all git commands to fail (simulate tmpfs scenario)
+    def mock_exec_always_fail(cmd):
+        return None
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_always_fail):
+        source_details = determine_source_details()
+        print(f"Source details when git fails: {source_details}")
+        
+        # Try to use ReBenchDB without source info - should fail
+        try:
+            ui = TestDummyUI()
+            data_store = DataStore(ui)
+            
+            class MockOptions:
+                def __init__(self):
+                    self.use_data_reporting = True
+                    self.db_server = "http://localhost:33333"
+                    self.send_to_rebench_db = True
+                    self.experiment_name = "test-exp"
+                    self.branch = None
+                    self.verbose = False
+                    self.debug = False
+            
+            class MockConfigurator:
+                def __init__(self):
+                    self.use_rebench_db = True  # Enable ReBenchDB reporting
+                    self.rebench_db = {
+                        'db_url': 'http://localhost:33333',
+                        'send_to_rebench_db': True,
+                        'project_name': 'test-project'
+                    }
+                    self.options = MockOptions()
+                    self.discard_old_data = False
+                    self.artifact_review = False
+                
+                def get_rebench_db_connector(self):
+                    from rebench.rebenchdb import ReBenchDB
+                    return ReBenchDB(
+                        self.rebench_db['db_url'], 
+                        self.rebench_db['project_name'],
+                        self.options.experiment_name, 
+                        ui)
+            
+            configurator = MockConfigurator()
+            
+            # This should FAIL because we're reporting to ReBenchDB but have no source details
+            persistence = data_store.get("/tmp/test.data", configurator)
+            print("✗ FAILED: Should have failed but didn't!")
+            return False
+            
+        except UIError as e:
+            if "ReBench is configured to report to ReBenchDB but cannot obtain source details" in e.message:
+                print("✓ SUCCESS: Correctly failed with appropriate error message")
+                print(f"  Error message: {e.message}")
+                return True
+            else:
+                print(f"✗ FAILED: Wrong error message: {e.message}")
+                return False
+        except Exception as e:
+            print(f"✗ FAILED: Unexpected error: {e}")
+            return False
+
+def test_requirement_2_source_location_argument():
+    """
+    Requirement 2: add a commandline argument to configure the location where to find sources
+    """
+    print("\n=== Requirement 2: Command-line argument for source location ===")
+    
+    from rebench.rebench import ReBench
+    
+    # Test that the argument exists and works
+    rebench = ReBench()
+    parser = rebench.shell_options()
+    
+    try:
+        # Parse arguments including --source-location
+        args = parser.parse_args([
+            '--source-location', '/custom/source/path',
+            '--experiment', 'test-exp',
+            'test.conf'
+        ])
+        
+        if hasattr(args, 'source_location') and args.source_location == '/custom/source/path':
+            print("✓ SUCCESS: --source-location argument is properly parsed")
+            print(f"  Parsed value: {args.source_location}")
+            return True
+        else:
+            print("✗ FAILED: --source-location argument not parsed correctly")
+            return False
+            
+    except Exception as e:
+        print(f"✗ FAILED: Error parsing arguments: {e}")
+        return False
+
+def test_requirement_2_with_functionality():
+    """
+    Test that the source location argument actually helps when source info is missing
+    """
+    print("\n=== Requirement 2: Source location functionality ===")
+    
+    # Clear cached source details
+    from rebench.environment import _source
+    _source = None
+    
+    # Mock git commands to fail in current directory but succeed conceptually with override
+    def mock_exec_always_fail(cmd):
+        return None
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_always_fail):
+        # Test that determine_source_details handles source_location parameter gracefully
+        try:
+            # This should not crash even with nonexistent path
+            result = determine_source_details("/nonexistent/path")
+            print("✓ SUCCESS: determine_source_details handles source_location gracefully")
+            print(f"  Result commitId: {result.get('commitId')}")
+            return True
+        except Exception as e:
+            print(f"✗ FAILED: determine_source_details crashed: {e}")
+            return False
+
+def test_backwards_compatibility():
+    """
+    Test that existing functionality still works (backward compatibility)
+    """
+    print("\n=== Backward Compatibility Test ===")
+    
+    # Clear cached source details
+    from rebench.environment import _source
+    _source = None
+    
+    # Test normal operation (when git works)
+    def mock_exec_normal(cmd):
+        # Simulate normal git operation in a git repo
+        if cmd == ['git', 'rev-parse']:
+            return ""
+        elif cmd == ['git', 'rev-parse', 'HEAD']:
+            return "abc123def456"
+        elif cmd == ['git', 'show', '-s', '--format=%D', 'HEAD']:
+            return "master"
+        else:
+            return "test"
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_normal):
+        try:
+            result = determine_source_details()
+            if result.get('commitId') == 'abc123def456':
+                print("✓ SUCCESS: Normal operation still works")
+                return True
+            else:
+                print(f"✗ FAILED: Unexpected result: {result}")
+                return False
+        except Exception as e:
+            print(f"✗ FAILED: Normal operation crashed: {e}")
+            return False
+
+if __name__ == "__main__":
+    print("Comprehensive test of both requirements from the issue...")
+    print("=" * 70)
+    
+    # Test Requirement 1
+    req1_pass = test_requirement_1_fail_when_source_info_missing()
+    
+    # Test Requirement 2 (argument existence)
+    req2_pass = test_requirement_2_source_location_argument()
+    
+    # Test Requirement 2 (functionality)
+    req2_func_pass = test_requirement_2_with_functionality()
+    
+    # Test backward compatibility
+    compat_pass = test_backwards_compatibility()
+    
+    print("\n" + "=" * 70)
+    print("FINAL RESULTS:")
+    print(f"Requirement 1 (Fail when source missing): {'✓ PASS' if req1_pass else '✗ FAIL'}")
+    print(f"Requirement 2 (CLI argument exists): {'✓ PASS' if req2_pass else '✗ FAIL'}")
+    print(f"Requirement 2 (Functionality works): {'✓ PASS' if req2_func_pass else '✗ FAIL'}")
+    print(f"Backward Compatibility: {'✓ PASS' if compat_pass else '✗ FAIL'}")
+    
+    all_pass = req1_pass and req2_pass and req2_func_pass and compat_pass
+    print(f"\nOVERALL: {'✓ ALL REQUIREMENTS MET' if all_pass else '✗ SOME REQUIREMENTS NOT MET'}")

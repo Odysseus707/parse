@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+Edge case tests for Matrix v3 transaction ID fix.
+"""
+
+import sys
+from unittest.mock import patch, MagicMock
+from apprise.plugins.matrix import NotifyMatrix
+
+def test_multiple_instances_isolation():
+    """Test that different Matrix instances have independent transaction ID counters."""
+    
+    print("Testing multiple Matrix instance isolation...")
+    
+    # Mock responses
+    mock_login_response = {
+        'access_token': 'mock_access_token',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    mock_join_response = {
+        'room_id': '!testroom:localhost'
+    } 
+    
+    instance1_calls = []
+    instance2_calls = []
+    
+    def mock_post(url, *args, **kwargs):
+        response = MagicMock()
+        response.status_code = 200
+        
+        if 'login' in url:
+            response.content = str(mock_login_response).replace("'", '"')
+        elif 'join' in url:
+            response.content = str(mock_join_response).replace("'", '"')
+            
+        return response
+    
+    def mock_put_instance1(url, *args, **kwargs):
+        instance1_calls.append(url)
+        response = MagicMock()
+        response.status_code = 200
+        response.content = '{"event_id": "$instance1_event_' + str(len(instance1_calls)) + ':localhost"}'
+        return response
+    
+    def mock_put_instance2(url, *args, **kwargs):
+        instance2_calls.append(url)
+        response = MagicMock()
+        response.status_code = 200
+        response.content = '{"event_id": "$instance2_event_' + str(len(instance2_calls)) + ':localhost"}'
+        return response
+    
+    # Test independent counters
+    with patch('requests.post', side_effect=mock_post):
+        # Create two separate Matrix instances
+        with patch('requests.put', side_effect=mock_put_instance1):
+            matrix_obj1 = NotifyMatrix(
+                user='user1',
+                password='pass1', 
+                targets=['#room1'],
+                host='localhost',
+                port=8008,
+                version='3'
+            )
+            
+            # Send message from first instance
+            result1 = matrix_obj1.notify(body="Instance 1 message", title="Test")
+            print(f"Instance 1 result: {result1}")
+        
+        with patch('requests.put', side_effect=mock_put_instance2):
+            matrix_obj2 = NotifyMatrix(
+                user='user2',
+                password='pass2', 
+                targets=['#room2'],
+                host='localhost',
+                port=8009,
+                version='3'
+            )
+            
+            # Send message from second instance
+            result2 = matrix_obj2.notify(body="Instance 2 message", title="Test")
+            print(f"Instance 2 result: {result2}")
+    
+    # Extract transaction IDs
+    inst1_txn_ids = []
+    for url in instance1_calls:
+        if 'send/m.room.message/' in url:
+            txn_id = url.split('send/m.room.message/')[-1]
+            inst1_txn_ids.append(txn_id)
+    
+    inst2_txn_ids = []
+    for url in instance2_calls:
+        if 'send/m.room.message/' in url:
+            txn_id = url.split('send/m.room.message/')[-1]
+            inst2_txn_ids.append(txn_id)
+    
+    print(f"Instance 1 transaction IDs: {inst1_txn_ids}")
+    print(f"Instance 2 transaction IDs: {inst2_txn_ids}")
+    
+    # Both should start at 1 since they're independent instances
+    if inst1_txn_ids == ['1'] and inst2_txn_ids == ['1']:
+        print("✅ PASS: Independent instances have isolated counters")
+        return True
+    else:
+        print("❌ FAIL: Instance counters are not properly isolated")
+        return False
+
+def test_counter_increment_behavior():
+    """Test that counter properly increments across multiple calls."""
+    
+    print("\nTesting counter increment behavior...")
+    
+    mock_login_response = {
+        'access_token': 'mock_access_token',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    mock_join_response = {
+        'room_id': '!testroom:localhost'
+    } 
+    
+    txn_ids = []
+    
+    def mock_post(url, *args, **kwargs):
+        response = MagicMock()
+        response.status_code = 200
+        
+        if 'login' in url:
+            response.content = str(mock_login_response).replace("'", '"')
+        elif 'join' in url:
+            response.content = str(mock_join_response).replace("'", '"')
+            
+        return response
+    
+    def mock_put(url, *args, **kwargs):
+        if 'send/m.room.message/' in url:
+            txn_id = url.split('send/m.room.message/')[-1]
+            txn_ids.append(txn_id)
+            print(f"Transaction ID generated: {txn_id}")
+        response = MagicMock()
+        response.status_code = 200
+        response.content = '{"event_id": "$event_' + txn_ids[-1] + ':localhost"}'
+        return response
+    
+    with patch('requests.post', side_effect=mock_post), \
+         patch('requests.put', side_effect=mock_put):
+        
+        matrix_obj = NotifyMatrix(
+            user='user',
+            password='pass', 
+            targets=['#testroom'],
+            host='localhost',
+            port=8008,
+            version='3'
+        )
+        
+        # Send 5 messages in sequence
+        for i in range(5):
+            result = matrix_obj.notify(body=f"Message {i+1}", title="Test")
+            print(f"Message {i+1} result: {result}")
+    
+    # Should be sequential: 1, 2, 3, 4, 5
+    expected = ['1', '2', '3', '4', '5']
+    if txn_ids == expected:
+        print(f"✅ PASS: Counter increments correctly: {txn_ids}")
+        return True
+    else:
+        print(f"❌ FAIL: Expected {expected}, got {txn_ids}")
+        return False
+
+if __name__ == '__main__':
+    test1_result = test_multiple_instances_isolation()
+    test2_result = test_counter_increment_behavior()
+    
+    success = test1_result and test2_result
+    sys.exit(0 if success else 1)

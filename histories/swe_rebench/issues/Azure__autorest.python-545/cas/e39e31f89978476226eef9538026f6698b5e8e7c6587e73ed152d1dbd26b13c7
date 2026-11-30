@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+
+"""
+Reproduction script for the issue where default value parameters followed by non-default value parameters
+are generated in operation signatures, violating Python syntax rules.
+"""
+
+import sys
+import os
+sys.path.insert(0, '.')
+
+from test.unittests.test_parameter_ordering import get_parameter
+from autorest.codegen.models.parameter_list import ParameterList
+
+def test_problematic_case():
+    """Test case that reproduces the problematic scenario from the issue."""
+    print("=== Testing problematic parameter ordering ===")
+    
+    # Simulate the scenario from the issue:
+    # A parameter with default value followed by a parameter without default value
+    
+    # This represents a parameter that HAS a default value but is still required
+    required_param_with_default = get_parameter(
+        name='required_param_with_default',
+        required=True,
+        default_value='default_value_here'
+    )
+    
+    # This represents a parameter that is required but has NO default value
+    required_param_no_default = get_parameter(
+        name='required_param_no_default',
+        required=True
+    )
+    
+    # This represents an optional parameter (not required)
+    optional_param = get_parameter(
+        name='optional_param',
+        required=False
+    )
+    
+    print("Parameters:")
+    print(f"1. {required_param_with_default.serialized_name}: required={required_param_with_default.required}, default={required_param_with_default.client_default_value}")
+    print(f"2. {required_param_no_default.serialized_name}: required={required_param_no_default.required}, default={required_param_no_default.client_default_value}")
+    print(f"3. {optional_param.serialized_name}: required={optional_param.required}, default={optional_param.client_default_value}")
+    
+    # Create parameter list in order that would cause the issue
+    # (parameter with default comes before parameter without default)
+    parameter_list = [required_param_with_default, required_param_no_default, optional_param]
+    
+    result = ParameterList(parameter_list).method
+    print("\nCurrent ordering from ParameterList.method:")
+    for i, p in enumerate(result):
+        print(f"{i}: {p.serialized_name} (required={p.required}, default={p.client_default_value})")
+    
+    # Check if this would generate invalid Python syntax
+    print("\nGenerated method signature would be:")
+    signature_parts = []
+    for param in result:
+        if param.client_default_value is not None or not param.required:
+            # Has default value or is optional
+            signature_parts.append(f"{param.serialized_name}={param.client_default_value or 'None'}")
+        else:
+            # No default value, required
+            signature_parts.append(param.serialized_name)
+    
+    signature = f"def method({', '.join(signature_parts)}):"
+    print(signature)
+    
+    # This is the core issue - we have a parameter with default followed by one without default
+    # Let's check if the ordering violates Python rules
+    has_seen_default = False
+    violation_found = False
+    
+    for param in result:
+        has_default = (param.client_default_value is not None or not param.required)
+        
+        if has_default:
+            has_seen_default = True
+        elif has_seen_default:  # No default but we've seen defaults before
+            violation_found = True
+            break
+    
+    if violation_found:
+        print("\n❌ ISSUE FOUND: Parameters with defaults appear before parameters without defaults!")
+        print("This violates Python syntax rules.")
+        return False
+    else:
+        print("\n✅ No syntax violation found.")
+        return True
+
+def test_edge_cases():
+    """Test various edge cases to understand the full scope."""
+    print("\n\n=== Testing edge cases ===")
+    
+    # Case 1: Mixed required/optional with defaults
+    param1 = get_parameter(name='req_no_def', required=True)  # required, no default
+    param2 = get_parameter(name='req_with_def', required=True, default_value='val')  # required, with default
+    param3 = get_parameter(name='opt_no_def', required=False)  # optional, no explicit default (but implicitly None)
+    
+    parameter_list = [param2, param1, param3]  # Intentionally mixed order
+    result = ParameterList(parameter_list).method
+    
+    print("Case 1 - Mixed order input:")
+    print("Input order:", [p.serialized_name for p in parameter_list])
+    print("Output order:", [p.serialized_name for p in result])
+    
+    # Case 2: All required, some with defaults
+    param_a = get_parameter(name='a', required=True, default_value='def_a')
+    param_b = get_parameter(name='b', required=True)
+    param_c = get_parameter(name='c', required=True, default_value='def_c')
+    
+    parameter_list2 = [param_a, param_b, param_c]
+    result2 = ParameterList(parameter_list2).method
+    
+    print("\nCase 2 - All required, mixed defaults:")
+    print("Input order:", [p.serialized_name for p in parameter_list2])
+    print("Output order:", [p.serialized_name for p in result2])
+
+if __name__ == "__main__":
+    success = test_problematic_case()
+    test_edge_cases()
+    
+    if not success:
+        print("\n🔍 Issue reproduced successfully!")
+        sys.exit(1)
+    else:
+        print("\n✅ No issue found.")
+        sys.exit(0)

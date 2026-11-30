@@ -1,0 +1,140 @@
+#!/usr/bin/env python
+"""
+Test script to verify that the --no-timeout functionality works correctly.
+This creates a simple mock to test the wait_for_finish logic.
+"""
+
+import sys
+import os
+from datetime import datetime, timedelta
+from time import sleep
+
+# Add the project root to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+from ecs_deploy.cli import wait_for_finish
+
+
+class MockService:
+    """Mock service that simulates deployment taking time"""
+    def __init__(self):
+        self.warnings_checked = []
+        
+    def get_warnings(self, since=None):
+        """Mock warnings - track when this is called"""
+        self.warnings_checked.append(datetime.now())
+        return {}
+
+
+class MockAction:
+    """Mock action to simulate deployment behavior"""
+    def __init__(self, deploy_duration_seconds=5):
+        self.deploy_duration_seconds = deploy_duration_seconds
+        self.start_time = datetime.now()
+        self.get_service_calls = 0
+        
+    def get_service(self):
+        """Mock service response"""
+        self.get_service_calls += 1
+        service = MockService()
+        return service
+        
+    def is_deployed(self, service):
+        """Simulate deployment taking time"""
+        elapsed = (datetime.now() - self.start_time).total_seconds()
+        # Deployment is complete after deploy_duration_seconds
+        return elapsed >= self.deploy_duration_seconds
+
+
+def test_normal_timeout_behavior():
+    """Test that normal timeout behavior still works"""
+    print("=== Testing Normal Timeout Behavior ===")
+    action = MockAction(deploy_duration_seconds=10)  # Takes 10 seconds
+    
+    start_time = datetime.now()
+    try:
+        wait_for_finish(
+            action=action,
+            timeout=2,  # 2 second timeout
+            no_timeout=False,  # Normal timeout behavior
+            title='Testing normal timeout',
+            success_message='Success',
+            failure_message='Failed',
+            ignore_warnings=False
+        )
+        print("ERROR: Should have timed out!")
+        return False
+    except Exception as e:
+        elapsed = (datetime.now() - start_time).total_seconds()
+        print(f"✓ Correctly timed out after ~{elapsed:.1f} seconds")
+        print(f"  Action.get_service() was called {action.get_service_calls} times")
+        return True
+
+
+def test_no_timeout_behavior():
+    """Test that no-timeout behavior works (would take too long, so we'll simulate)"""
+    print("\n=== Testing No-Timeout Behavior ===")
+    action = MockAction(deploy_duration_seconds=3)  # Takes 3 seconds
+    
+    start_time = datetime.now()
+    try:
+        # In a real scenario, this would wait indefinitely, but for testing
+        # we'll verify it at least tries to wait for the full duration
+        wait_for_finish(
+            action=action,
+            timeout=1,  # This should be ignored due to no_timeout=True
+            no_timeout=True,  # No timeout - should wait until deployment completes
+            title='Testing no-timeout',
+            success_message='Success - No timeout honored',
+            failure_message='Failed',
+            ignore_warnings=False
+        )
+        elapsed = (datetime.now() - start_time).total_seconds()
+        print(f"✓ No-timeout worked - waited for full deployment (~{elapsed:.1f} seconds)")
+        print(f"  Action.get_service() was called {action.get_service_calls} times")
+        return True
+    except Exception as e:
+        print(f"✗ No-timeout failed unexpectedly: {e}")
+        return False
+
+
+def test_edge_case_both_params():
+    """Test edge case where both timeout and no_timeout are specified"""
+    print("\n=== Testing Edge Case: Both timeout and no_timeout ===")
+    action = MockAction(deploy_duration_seconds=2)
+    
+    start_time = datetime.now()
+    try:
+        wait_for_finish(
+            action=action,
+            timeout=1,  # Short timeout
+            no_timeout=True,  # But no timeout enabled
+            title='Testing edge case',
+            success_message='Success - no_timeout takes precedence',
+            failure_message='Failed',
+            ignore_warnings=False
+        )
+        elapsed = (datetime.now() - start_time).total_seconds()
+        print(f"✓ no_timeout took precedence - waited full duration (~{elapsed:.1f} seconds)")
+        return True
+    except Exception as e:
+        print(f"✗ Edge case failed: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing --no-timeout functionality...")
+    print("=" * 50)
+    
+    results = []
+    results.append(test_normal_timeout_behavior())
+    results.append(test_no_timeout_behavior()) 
+    results.append(test_edge_case_both_params())
+    
+    print("\n" + "=" * 50)
+    if all(results):
+        print("✓ ALL TESTS PASSED - --no-timeout functionality working correctly!")
+        sys.exit(0)
+    else:
+        print("✗ SOME TESTS FAILED")
+        sys.exit(1)

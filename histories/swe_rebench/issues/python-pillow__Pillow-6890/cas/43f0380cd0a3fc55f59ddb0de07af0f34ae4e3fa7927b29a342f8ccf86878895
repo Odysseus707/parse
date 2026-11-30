@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Debug script to trace the exact moment when tag 5 gets wrong type.
+"""
+
+from PIL import Image, TiffTags
+from PIL.TiffImagePlugin import IFDRational, ImageFileDirectory_v2
+
+# Monkey patch _setitem to trace type determination
+original_setitem_internal = ImageFileDirectory_v2._setitem
+
+def debug_setitem_internal(self, tag, value, legacy_api):
+    print(f"\n_setitem called: tag={tag}, value={value} (type: {type(value)})")
+    
+    # Call the original but trace what happens
+    basetypes = (Number, bytes, str) if 'Number' in globals() else (int, float, complex, bytes, str)
+
+    from PIL.TiffTags import lookup, TiffTags
+    info = lookup(tag, self.group)
+    values = [value] if isinstance(value, basetypes) else value
+    print(f"  Info: {info}")
+    print(f"  Values: {values}")
+    print(f"  Tag in tagtype: {tag in self.tagtype}")
+
+    if tag not in self.tagtype:
+        print(f"  Tag {tag} not in tagtype, determining type...")
+        if info.type:
+            self.tagtype[tag] = info.type
+            print(f"    Using info.type: {info.type}")
+        else:
+            self.tagtype[tag] = TiffTags.UNDEFINED
+            print(f"    Starting with UNDEFINED")
+            
+            # Check IFDRational
+            ifdrat_check = all(isinstance(v, IFDRational) for v in values)
+            print(f"    All IFDRational check: {ifdrat_check}")
+            if ifdrat_check:
+                rational_type = (
+                    TiffTags.RATIONAL
+                    if all(v >= 0 for v in values)
+                    else TiffTags.SIGNED_RATIONAL
+                )
+                self.tagtype[tag] = rational_type
+                print(f"    Set type to RATIONAL: {rational_type}")
+            
+            # Check int
+            int_check = all(isinstance(v, int) for v in values)
+            print(f"    All int check: {int_check}")
+            
+            # Check float
+            float_check = all(isinstance(v, float) for v in values)
+            print(f"    All float check: {float_check}")
+
+    print(f"  Final tag type: {self.tagtype.get(tag, 'Not set')}")
+    return original_setitem_internal(self, tag, value, legacy_api)
+
+# Apply monkey patch
+ImageFileDirectory_v2._setitem = debug_setitem_internal
+
+# Import Number after the patch is set up
+from numbers import Number
+
+def debug_problem_case():
+    """Debug the exact problem case."""
+    
+    print("=== Recreating the problem case ===")
+    
+    # Create main IFD  
+    ifh = b"II\x2A\x00\x08\x00\x00\x00"
+    main_ifd = ImageFileDirectory_v2(ifh)
+    
+    # Create GPS IFD
+    gps_ifh = b"II\x2A\x00\x08\x00\x00\x00"
+    gps_ifd = ImageFileDirectory_v2(gps_ifh)
+    
+    # Add values
+    gps_altitude = IFDRational(2.2)
+    gps_speed = IFDRational(0.0)
+    
+    print("\n--- Setting in GPS IFD ---")
+    gps_ifd[5] = gps_altitude
+    gps_ifd[6] = gps_speed
+    
+    # Set in main IFD
+    print("\n--- Setting GPSInfo in main IFD ---")
+    main_ifd[34853] = gps_ifd._tags_v2
+    
+    # Now recreate the sub-IFD creation that happens in tobytes
+    print("\n--- Recreating sub-IFD creation ---")
+    ifd = ImageFileDirectory_v2(gps_ifh, group=34853)
+    values = main_ifd._tags_v2[34853]
+    
+    print(f"Values from dict: {values}")
+    for ifd_tag, ifd_value in values.items():
+        print(f"\nSetting sub-IFD tag {ifd_tag} = {ifd_value} (type: {type(ifd_value)})")
+        ifd[ifd_tag] = ifd_value
+
+if __name__ == "__main__":
+    debug_problem_case()

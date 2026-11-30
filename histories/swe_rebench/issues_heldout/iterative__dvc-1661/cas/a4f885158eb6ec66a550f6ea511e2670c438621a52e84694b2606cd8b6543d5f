@@ -1,0 +1,93 @@
+#!/usr/bin/env python
+
+"""
+Verify that the _cache_metadata_changed fix logic works correctly.
+"""
+
+import os
+import tempfile
+import shutil
+import sqlite3
+import nanotime
+from unittest.mock import Mock
+
+# Create test scenario
+test_dir = tempfile.mkdtemp()
+print(f"Test directory: {test_dir}")
+
+try:
+    # Create cache directory structure like DVC would
+    cache_dir = os.path.join(test_dir, '.dvc', 'cache')
+    os.makedirs(cache_dir)
+    
+    # Create some cache files
+    for i in range(3):
+        subdir = os.path.join(cache_dir, f'{i:02x}')
+        os.makedirs(subdir)
+        with open(os.path.join(subdir, f'file{i}'), 'w') as f:
+            f.write(f'Cache data {i}')
+    
+    print(f"Cache directory: {cache_dir}")
+    print(f"Initial cache dir mtime: {os.path.getmtime(cache_dir)}")
+    print(f"Initial cache dir size: {os.path.getsize(cache_dir)}")
+    
+    # Simulate what the OLD approach would compute
+    def get_mtime_and_size_old(path):
+        import nanotime
+        size = os.path.getsize(path)
+        mtime = os.path.getmtime(path)
+
+        if os.path.isdir(path):
+            for root, dirs, files in os.walk(str(path)):
+                for name in dirs + files:
+                    entry = os.path.join(root, name)
+                    stat = os.stat(entry)
+                    size += stat.st_size
+                    entry_mtime = stat.st_mtime
+                    if entry_mtime > mtime:
+                        mtime = entry_mtime
+
+        return str(int(nanotime.timestamp(mtime))), str(size)
+    
+    # Simulate what the NEW approach computes
+    def get_cache_metadata_new(cache_dir):
+        mtime = str(int(nanotime.timestamp(os.path.getmtime(cache_dir))))
+        size = str(os.path.getsize(cache_dir))
+        return mtime, size
+    
+    # Test both approaches
+    old_mtime, old_size = get_mtime_and_size_old(cache_dir)
+    new_mtime, new_size = get_cache_metadata_new(cache_dir)
+    
+    print(f"\nInitial metadata:")
+    print(f"  Old approach: mtime={old_mtime}, size={old_size}")
+    print(f"  New approach: mtime={new_mtime}, size={new_size}")
+    
+    # Simulate cache access (modify a file)
+    import time
+    time.sleep(1)
+    cache_file = os.path.join(cache_dir, '00', 'file0')
+    with open(cache_file, 'w') as f:
+        f.write('Modified cache data')
+    
+    print(f"\nAfter modifying cache file:")
+    print(f"Cache dir mtime: {os.path.getmtime(cache_dir)}")
+    print(f"Cache dir size: {os.path.getsize(cache_dir)}")
+    
+    old_mtime2, old_size2 = get_mtime_and_size_old(cache_dir)
+    new_mtime2, new_size2 = get_cache_metadata_new(cache_dir)
+    
+    print(f"  Old approach: mtime={old_mtime2}, size={old_size2}")
+    print(f"  New approach: mtime={new_mtime2}, size={new_size2}")
+    
+    print(f"\nComparison results:")
+    print(f"  Old approach changed: {old_mtime != old_mtime2}")
+    print(f"  New approach changed: {new_mtime != new_mtime2}")
+    
+    # Simulate what _cache_metadata_changed would do
+    print(f"\n_cache_metadata_changed simulation:")
+    print(f"  Would old approach trigger reload: {old_mtime != old_mtime2}")
+    print(f"  Would new approach trigger reload: {new_mtime != new_mtime2}")
+    
+finally:
+    shutil.rmtree(test_dir)

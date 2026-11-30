@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test to check ASGI3 compliance against typical ASGI server behavior
+"""
+
+import asyncio
+import engineio
+
+
+async def simulate_asgi_server_behavior():
+    """Simulate how a real ASGI server would interact with our app"""
+    
+    print("=== Simulating Real ASGI Server Behavior ===")
+    
+    # Create server and app
+    eio = engineio.AsyncServer(async_mode='asgi')
+    app = engineio.ASGIApp(eio)
+    
+    # Test different scenarios
+    
+    # 1. HTTP request to Engine.IO endpoint
+    print("\n1. Testing HTTP request to Engine.IO endpoint")
+    http_scope = {
+        'type': 'http',
+        'method': 'GET',
+        'path': '/engine.io/',
+        'headers': [
+            (b'host', b'localhost:5000'),
+            (b'user-agent', b'test-client'),
+            (b'connection', b'keep-alive'),
+        ],
+        'query_string': b'EIO=3&transport=polling&t=123456',
+        'scheme': 'http',
+        'server': ('127.0.0.1', 5000),
+        'client': ('127.0.0.1', 12345),
+    }
+    
+    # Simulate ASGI server calling app(scope)
+    http_handler = app(http_scope)
+    print(f"HTTP handler type: {type(http_handler)}")
+    
+    # Mock receive that would come from ASGI server
+    receive_calls = []
+    async def mock_http_receive():
+        receive_calls.append('called')
+        if len(receive_calls) == 1:
+            return {'type': 'http.request', 'body': b'', 'more_body': False}
+        else:
+            # No more events
+            await asyncio.sleep(0.1)  # Simulate waiting
+            return {'type': 'http.disconnect'}
+    
+    # Mock send that would send responses back to ASGI server
+    sent_messages = []
+    async def mock_http_send(message):
+        sent_messages.append(message)
+        print(f"HTTP Send: {message}")
+    
+    try:
+        await http_handler(mock_http_receive, mock_http_send)
+        print(f"HTTP request handled successfully. Sent {len(sent_messages)} messages.")
+    except Exception as e:
+        print(f"Error handling HTTP request: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    # 2. WebSocket connection
+    print("\n2. Testing WebSocket connection")
+    ws_scope = {
+        'type': 'websocket',
+        'path': '/engine.io/',
+        'headers': [
+            (b'host', b'localhost:5000'),
+            (b'upgrade', b'websocket'),
+            (b'connection', b'upgrade'),
+        ],
+        'query_string': b'EIO=3&transport=websocket&t=123456',
+        'scheme': 'ws',
+        'server': ('127.0.0.1', 5000),
+        'client': ('127.0.0.1', 12346),
+    }
+    
+    ws_handler = app(ws_scope)
+    print(f"WebSocket handler type: {type(ws_handler)}")
+    
+    # Mock WebSocket receive
+    ws_receive_calls = []
+    async def mock_ws_receive():
+        ws_receive_calls.append('called')
+        if len(ws_receive_calls) == 1:
+            return {'type': 'websocket.connect'}
+        elif len(ws_receive_calls) == 2:
+            return {'type': 'websocket.receive', 'text': '2probe'}
+        else:
+            await asyncio.sleep(0.1)
+            return {'type': 'websocket.disconnect'}
+    
+    # Mock WebSocket send
+    ws_sent_messages = []
+    async def mock_ws_send(message):
+        ws_sent_messages.append(message)
+        print(f"WebSocket Send: {message}")
+    
+    try:
+        await ws_handler(mock_ws_receive, mock_ws_send)
+        print(f"WebSocket handled successfully. Sent {len(ws_sent_messages)} messages.")
+    except Exception as e:
+        print(f"Error handling WebSocket: {e}")
+        # WebSockets might disconnect, which could cause exceptions - that's OK
+        pass
+    
+    # 3. Lifespan events
+    print("\n3. Testing Lifespan events")
+    lifespan_scope = {'type': 'lifespan'}
+    lifespan_handler = app(lifespan_scope)
+    print(f"Lifespan handler type: {type(lifespan_handler)}")
+    
+    # Test startup event
+    async def mock_lifespan_receive():
+        return {'type': 'lifespan.startup'}
+    
+    lifespan_startup_responses = []
+    async def mock_lifespan_send(message):
+        lifespan_startup_responses.append(message)
+        print(f"Lifespan Send: {message}")
+    
+    try:
+        await lifespan_handler(mock_lifespan_receive, mock_lifespan_send)
+        print(f"Lifespan startup handled. Responses: {len(lifespan_startup_responses)}")
+    except Exception as e:
+        print(f"Error handling lifespan: {e}")
+
+
+async def test_asgi_spec_compliance():
+    """Test specific ASGI specification compliance"""
+    
+    print("\n=== Testing ASGI Specification Compliance ===")
+    
+    eio = engineio.AsyncServer(async_mode='asgi')
+    app = engineio.ASGIApp(eio)
+    
+    # ASGI3 requires that:
+    # 1. Application is a callable that takes scope and returns a coroutine function
+    # 2. The returned coroutine function takes receive and send
+    
+    # Test 1: Correct signature
+    import inspect
+    app_call_sig = inspect.signature(app.__call__)
+    print(f"App.__call__ signature: {app_call_sig}")
+    assert str(app_call_sig) == "(scope)", "App.__call__ should only take scope parameter"
+    
+    # Test 2: Return value should be callable
+    test_scope = {'type': 'http', 'path': '/'}
+    handler = app(test_scope)
+    assert callable(handler), "app(scope) should return a callable"
+    
+    # Test 3: Handler should be a coroutine function
+    assert asyncio.iscoroutinefunction(handler), "Handler should be a coroutine function"
+    
+    handler_sig = inspect.signature(handler)
+    print(f"Handler signature: {handler_sig}")
+    assert str(handler_sig) == "(receive, send)", "Handler should take receive and send parameters"
+    
+    print("✓ ASGI3 signature compliance verified")
+
+
+if __name__ == "__main__":
+    asyncio.run(simulate_asgi_server_behavior())
+    asyncio.run(test_asgi_spec_compliance())

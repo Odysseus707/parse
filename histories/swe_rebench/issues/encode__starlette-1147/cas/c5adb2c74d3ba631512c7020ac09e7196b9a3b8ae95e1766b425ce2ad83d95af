@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""
+Final verification test that demonstrates the fix for the issue:
+"Session cookie should use root path. The session cookie currently uses '/'.
+It should really use the ASGI root path instead, in case the application is submounted."
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.testclient import TestClient
+
+
+def session_endpoint(request):
+    """Endpoint to view/update session"""
+    return JSONResponse({
+        "session": dict(request.session),
+        "url": str(request.url),
+        "root_path": request.scope.get("root_path", "")
+    })
+
+
+def create_submounted_app():
+    """Create an application that will be submounted"""
+    app = Starlette()
+    app.add_route("/session", session_endpoint, methods=["GET", "POST"])
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    return app
+
+
+def test_issue_fixed():
+    """Test that demonstrates the issue is fixed"""
+    print("=== Verifying Issue Fix ===")
+    print("Issue: Session cookie should use root path instead of hardcoded '/'")
+    print()
+    
+    # Create a main application with submounted apps
+    api_v1_app = create_submounted_app()
+    api_v2_app = create_submounted_app()
+    
+    main_app = Starlette(routes=[
+        Mount("/api/v1", app=api_v1_app),
+        Mount("/api/v2", app=api_v2_app),
+    ])
+    
+    client = TestClient(main_app)
+    
+    # Test API v1 mount
+    print("1. Testing /api/v1 mount:")
+    response = client.post("/api/v1/session", json={"version": "v1", "user": "alice"})
+    assert response.status_code == 200
+    
+    # Check that cookie path is /api/v1, not /
+    set_cookie = response.headers.get('set-cookie', '')
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"   Set-Cookie header: {set_cookie}")
+        print(f"   Cookie path: {cookie_path}")
+        if cookie_path == "/api/v1":
+            print("   ✓ FIXED: Cookie path correctly uses root_path '/api/v1'")
+        else:
+            print(f"   ✗ ISSUE: Expected '/api/v1', got '{cookie_path}'")
+    else:
+        print("   ✗ Could not find path in Set-Cookie header")
+    
+    # Test API v2 mount
+    print("\n2. Testing /api/v2 mount:")
+    response = client.post("/api/v2/session", json={"version": "v2", "user": "bob"})
+    assert response.status_code == 200
+    
+    # Check that cookie path is /api/v2
+    set_cookie = response.headers.get('set-cookie', '')
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"   Set-Cookie header: {set_cookie}")
+        print(f"   Cookie path: {cookie_path}")
+        if cookie_path == "/api/v2":
+            print("   ✓ FIXED: Cookie path correctly uses root_path '/api/v2'")
+        else:
+            print(f"   ✗ ISSUE: Expected '/api/v2', got '{cookie_path}'")
+    else:
+        print("   ✗ Could not find path in Set-Cookie header")
+    
+    # Test that sessions are properly isolated
+    print("\n3. Testing session isolation between mounts:")
+    
+    # Get session from v1
+    response_v1 = client.get("/api/v1/session")
+    session_v1 = response_v1.json()["session"]
+    
+    # Get session from v2
+    response_v2 = client.get("/api/v2/session")
+    session_v2 = response_v2.json()["session"]
+    
+    print(f"   /api/v1 session: {session_v1}")
+    print(f"   /api/v2 session: {session_v2}")
+    
+    # They should be different
+    if session_v1 != session_v2:
+        print("   ✓ Sessions are properly isolated between mounts")
+    else:
+        print("   ✗ Sessions are not properly isolated")
+    
+    # Test root application (no mount)
+    print("\n4. Testing root application (no mount):")
+    root_app = create_submounted_app()
+    root_client = TestClient(root_app)  # No root_path specified
+    
+    response = root_client.post("/session", json={"root": "app"})
+    set_cookie = response.headers.get('set-cookie', '')
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"   Set-Cookie header: {set_cookie}")
+        print(f"   Cookie path: {cookie_path}")
+        if cookie_path == "/":
+            print("   ✓ Root application correctly uses '/' as cookie path")
+        else:
+            print(f"   ✗ Expected '/', got '{cookie_path}'")
+    
+    print("\n=== Issue Verification Complete ===")
+
+
+if __name__ == "__main__":
+    test_issue_fixed()

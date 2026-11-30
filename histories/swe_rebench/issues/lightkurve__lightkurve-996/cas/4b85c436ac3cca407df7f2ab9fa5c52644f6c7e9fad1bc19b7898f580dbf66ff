@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+Test the conversion logic directly
+"""
+
+import traceback
+import warnings
+import numpy as np
+from astropy import units as u
+from astropy.table import vstack
+from astropy.units import Quantity
+
+try:
+    import lightkurve as lk
+    from lightkurve.lightcurve import QColumn, QTimeSeries
+    from lightkurve.collections import LightCurveCollection
+    
+    print("Testing conversion logic directly")
+    
+    # Create the exact problematic scenario
+    # LC1: normal light curve with Quantity columns
+    lc1 = QTimeSeries()
+    lc1['time'] = np.linspace(0, 10, 5)
+    lc1['flux'] = u.Quantity([1.0, 1.1, 0.9, 1.05, 0.95], 'electron/s')
+    lc1['flux_err'] = u.Quantity([0.01, 0.01, 0.01, 0.01, 0.01], 'electron/s')
+    
+    # LC2: light curve with QColumn columns
+    lc2 = QTimeSeries()
+    lc2['time'] = np.linspace(10.1, 20, 5)
+    lc2['flux'] = QColumn([2.0, 2.1, 1.9, 2.05, 1.95], name='flux', unit=u.Unit('electron/s'))
+    lc2['flux_err'] = QColumn([0.02, 0.02, 0.02, 0.02, 0.02], name='flux_err', unit=u.Unit('electron/s'))
+    
+    print("Before conversion:")
+    print("LC1 flux type:", type(lc1['flux']))
+    print("LC2 flux type:", type(lc2['flux']))
+    
+    # Test direct vstack (should fail)
+    print("\nTesting direct vstack (should fail)...")
+    try:
+        result_fail = vstack([lc1, lc2], join_type='inner', metadata_conflicts='silent')
+        print("UNEXPECTED: Direct vstack succeeded")
+    except Exception as e:
+        print(f"Expected failure: {e}")
+    
+    # Now test with our conversion logic
+    print("\nTesting with conversion logic...")
+    
+    # Apply the same conversion logic as in our fix
+    normalized_lcs = []
+    for lc in [lc1, lc2]:
+        normalized_lc = lc.copy()
+        for colname in normalized_lc.colnames:
+            col = normalized_lc[colname]
+            # Convert QColumn to Quantity if the column has units
+            if isinstance(col, QColumn) and col.unit is not None:
+                quantity = Quantity(col.data, unit=col.unit, copy=False)
+                # Preserve metadata
+                quantity.info.name = col.name
+                quantity.info.description = col.description
+                quantity.info.format = col.format
+                quantity.info.meta = col.meta
+                normalized_lc[colname] = quantity
+                print(f"Converted {colname} from {type(col).__name__} to {type(quantity).__name__}")
+        normalized_lcs.append(normalized_lc)
+    
+    print("\nAfter conversion:")
+    print("Normalized LC1 flux type:", type(normalized_lcs[0]['flux']))
+    print("Normalized LC2 flux type:", type(normalized_lcs[1]['flux']))
+    
+    # Test vstack with converted data (should succeed)
+    print("\nTesting vstack with converted data...")
+    try:
+        result_success = vstack(normalized_lcs, join_type='inner', metadata_conflicts='silent')
+        print("SUCCESS: Converted vstack worked!")
+        print("Result flux type:", type(result_success['flux']))
+        print("Result length:", len(result_success))
+    except Exception as e:
+        print(f"FAILED: Converted vstack failed: {e}")
+        traceback.print_exc()
+        
+    # Test the full stitch method
+    print("\nTesting full stitch method...")
+    try:
+        # We need proper LightCurve objects for the stitch method
+        lc1_proper = lk.LightCurve(time=np.linspace(0, 10, 5), 
+                                  flux=[1.0, 1.1, 0.9, 1.05, 0.95],
+                                  flux_err=[0.01, 0.01, 0.01, 0.01, 0.01])
+        
+        lc2_proper = lk.LightCurve(time=np.linspace(10.1, 20, 5),
+                                  flux=[2.0, 2.1, 1.9, 2.05, 1.95],
+                                  flux_err=[0.02, 0.02, 0.02, 0.02, 0.02])
+        
+        # Manually create the problematic scenario in lc2_proper
+        lc2_problem = lc2_proper.copy()
+        # We need to force QColumn somehow - let's directly manipulate the table internals
+        flux_qcol = QColumn(data=lc2_proper['flux'].value, name='flux', unit=lc2_proper['flux'].unit)
+        flux_err_qcol = QColumn(data=lc2_proper['flux_err'].value, name='flux_err', unit=lc2_proper['flux_err'].unit)
+        
+        # Bypass the automatic conversion by directly manipulating the underlying table
+        lc2_problem.columns['flux'] = flux_qcol
+        lc2_problem.columns['flux_err'] = flux_err_qcol
+        
+        print("Forced LC2 flux type:", type(lc2_problem['flux']))
+        
+        lcc = LightCurveCollection([lc1_proper, lc2_problem])
+        stitched = lcc.stitch(corrector_func=lambda x: x)  # No normalization
+        print("SUCCESS: Full stitch method worked!")
+        print("Stitched flux type:", type(stitched['flux']))
+        
+    except Exception as e:
+        print(f"Full stitch test failed: {e}")
+        traceback.print_exc()
+
+except Exception as e:
+    print(f"Error occurred: {e}")
+    traceback.print_exc()

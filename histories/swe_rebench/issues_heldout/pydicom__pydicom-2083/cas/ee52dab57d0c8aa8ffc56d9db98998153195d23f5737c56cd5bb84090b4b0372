@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Comprehensive test for the LUT Descriptor validation fix."""
+
+import pydicom
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian
+import tempfile
+import os
+
+def test_lut_descriptor_cases():
+    """Test various LUT Descriptor cases to ensure the fix works correctly."""
+    
+    test_cases = [
+        # (PixelRepresentation, LUT_Descriptor_values, description)
+        (1, [32768, 0, 16], "Original bug case: first value > 32767 with SS"),
+        (1, [65535, -100, 8], "Edge case: max unsigned short, negative second value"),
+        (0, [32768, 100, 12], "US case: first value > 32767 with US"), 
+        (1, [1000, 32767, 10], "Normal case: all values within SS range"),
+        (0, [1000, 65535, 10], "US case: second value at max unsigned range"),
+        (1, [512, 0, 16], "Typical case: reasonable values"),
+    ]
+    
+    success_count = 0
+    total_count = len(test_cases)
+    
+    for pixel_rep, lut_values, description in test_cases:
+        print(f"\nTesting: {description}")
+        print(f"  PixelRepresentation: {pixel_rep}")
+        print(f"  LUT Descriptor: {lut_values}")
+        
+        try:
+            # Create file meta information
+            file_meta = FileMetaDataset()
+            file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+            file_meta.MediaStorageSOPClassUID = '1.2.840.10008.5.1.4.1.1.2'
+            file_meta.MediaStorageSOPInstanceUID = '1.2.3.4.5.6'
+            
+            # Create dataset
+            ds = Dataset()
+            ds.file_meta = file_meta
+            ds.PixelRepresentation = pixel_rep
+            
+            # Set LUT Descriptor
+            ds.LUTDescriptor = lut_values
+            
+            print(f"  Assigned VR: {ds[0x00283002].VR}")
+            
+            # Try to write
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.dcm') as tmp:
+                temp_filename = tmp.name
+            
+            pydicom.dcmwrite(temp_filename, ds)
+            print("  ✓ SUCCESS: Written without error")
+            
+            # Verify we can read it back
+            ds_read = pydicom.dcmread(temp_filename)
+            print(f"  ✓ Read back values: {ds_read.LUTDescriptor}")
+            
+            # Clean up
+            os.unlink(temp_filename)
+            
+            success_count += 1
+            
+        except Exception as e:
+            print(f"  ✗ FAILED: {e}")
+    
+    print(f"\n=== SUMMARY ===")
+    print(f"Passed: {success_count}/{total_count}")
+    
+    if success_count == total_count:
+        print("All tests passed! ✓")
+        return True
+    else:
+        print("Some tests failed! ✗")
+        return False
+
+def test_non_lut_descriptor_still_works():
+    """Ensure normal US/SS elements still work correctly."""
+    print("\nTesting that normal US/SS elements still work...")
+    
+    try:
+        # Create file meta information
+        file_meta = FileMetaDataset()
+        file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        file_meta.MediaStorageSOPClassUID = '1.2.840.10008.5.1.4.1.1.2'
+        file_meta.MediaStorageSOPInstanceUID = '1.2.3.4.5.7'
+        
+        # Create dataset with normal SS element (not LUT Descriptor)
+        ds = Dataset()
+        ds.file_meta = file_meta
+        ds.PixelRepresentation = 1  # Makes VR SS for compatible elements
+        
+        # Add a normal SS element that should still be validated properly
+        ds.SmallestImagePixelValue = 100  # This should be SS and within range
+        
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.dcm') as tmp:
+            temp_filename = tmp.name
+        
+        pydicom.dcmwrite(temp_filename, ds)
+        print("  ✓ Normal SS element works correctly")
+        
+        os.unlink(temp_filename)
+        return True
+        
+    except Exception as e:
+        print(f"  ✗ Normal SS element failed: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Running comprehensive LUT Descriptor validation tests...")
+    
+    success1 = test_lut_descriptor_cases()
+    success2 = test_non_lut_descriptor_still_works()
+    
+    if success1 and success2:
+        print("\n🎉 All tests passed! The fix is working correctly.")
+        exit(0)
+    else:
+        print("\n❌ Some tests failed!")
+        exit(1)

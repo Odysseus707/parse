@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for Unisphere 8.4 support
+"""
+
+from unittest import mock
+from delfin import context
+from delfin.common import config  # noqa
+from delfin.drivers.dell_emc.vmax.vmax import VMAXStorageDriver
+from delfin.drivers.dell_emc.vmax.rest import VMaxRest
+
+
+VMAX_STORAGE_CONF = {
+    "storage_id": "12345",
+    "vendor": "dell_emc",
+    "model": "vmax",
+    "rest": {
+        "host": "10.0.0.1",
+        "port": 8443,
+        "username": "user",
+        "password": "cGFzc3dvcmQ="
+    },
+    "extra_attributes": {
+        "array_id": "00112233"
+    }
+}
+
+
+def test_version_parsing_edge_cases():
+    """Test various version parsing edge cases"""
+    print("Testing version parsing edge cases...")
+    
+    rest_client = VMaxRest()
+    
+    test_cases = [
+        ('V8.4.0.16', '84'),
+        ('V8.4.1.2', '84'),
+        ('V8.4.0', '84'),
+    ]
+    
+    for version_string, expected_major in test_cases:
+        version_response = {'version': version_string}
+        with mock.patch.object(rest_client, 'get_unisphere_version', return_value=version_response):
+            version, major_version = rest_client.get_uni_version()
+            print(f"  {version_string} -> {major_version}")
+            assert major_version == expected_major, f"Expected '{expected_major}', got '{major_version}'"
+    
+    print("✓ All version parsing edge cases passed")
+
+
+def test_uri_construction_with_84():
+    """Test that URIs are constructed correctly with version '84'"""
+    print("\nTesting URI construction with version '84'...")
+    
+    rest_client = VMaxRest()
+    
+    # Test URI building with version '84'
+    target_uri = rest_client.build_uri(
+        '00112233', 'sloprovisioning', 'volume', 
+        resource_name='test_volume', version='84')
+    
+    print(f"  Built URI: {target_uri}")
+    expected_uri = '/84/sloprovisioning/symmetrix/00112233/volume/test_volume'
+    assert target_uri == expected_uri, f"Expected '{expected_uri}', got '{target_uri}'"
+    
+    print("✓ URI construction works correctly with version '84'")
+
+
+def test_full_workflow_with_different_84_versions():
+    """Test full workflow with different Unisphere 8.4.x versions"""
+    print("\nTesting full workflow with different 8.4.x versions...")
+    
+    versions_to_test = [
+        'V8.4.0.1',
+        'V8.4.0.16', 
+        'V8.4.1.22',
+        'V8.4.2.1'
+    ]
+    
+    for version_str in versions_to_test:
+        print(f"  Testing with {version_str}...")
+        
+        kwargs = VMAX_STORAGE_CONF.copy()
+        
+        with mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_unisphere_version') as mock_unisphere_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_uni_version') as mock_version, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_array_detail') as mock_array, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_vmax_array_details') as mock_array_details, \
+             mock.patch('delfin.drivers.dell_emc.vmax.rest.VMaxRest.get_system_capacity') as mock_capacity:
+            
+            # Mock the specific version
+            mock_version.return_value = [version_str, '84']
+            mock_unisphere_version.return_value = {'version': version_str}
+            mock_array.return_value = {'symmetrixId': ['00112233']}
+            mock_array_details.return_value = {
+                'model': 'VMAX250F',
+                'ucode': '5978.221.221',
+                'display_name': 'VMAX250F-00112233'
+            }
+            mock_capacity.return_value = {
+                'system_capacity': {
+                    'usable_total_tb': 100,
+                    'usable_used_tb': 75,
+                    'subscribed_total_tb': 200
+                },
+                'physicalCapacity': {
+                    'total_capacity_gb': 1500
+                }
+            }
+            
+            try:
+                driver = VMAXStorageDriver(**kwargs)
+                storage_info = driver.get_storage(context)
+                assert driver.client.uni_version == '84'
+                assert storage_info['model'] == 'VMAX250F'
+                print(f"    ✓ {version_str} works correctly")
+                
+            except Exception as e:
+                print(f"    ✗ {version_str} failed: {e}")
+                raise
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for Unisphere 8.4 support")
+    print("=" * 50)
+    
+    try:
+        test_version_parsing_edge_cases()
+        test_uri_construction_with_84()
+        test_full_workflow_with_different_84_versions()
+        
+        print("\n" + "=" * 50)
+        print("✓ All edge case tests passed!")
+        
+    except Exception as e:
+        print(f"\n✗ Edge case test failed: {e}")
+        import traceback
+        traceback.print_exc()

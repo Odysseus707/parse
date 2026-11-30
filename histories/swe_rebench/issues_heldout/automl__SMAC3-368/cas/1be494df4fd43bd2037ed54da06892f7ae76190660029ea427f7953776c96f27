@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+
+"""
+Script to test the fix for parameter ordering issue in fmin_smac.
+"""
+
+import numpy as np
+import os
+import shutil
+from smac.facade.func_facade import fmin_smac
+
+
+def to_minimize(x):
+    """Simple test function to minimize."""
+    # Return sum of squares to make it easy to verify parameter values  
+    return sum((val - 1.0)**2 for val in x)
+
+
+def test_parameter_ordering_fixed():
+    """Test that parameters maintain their correct order after the fix."""
+    
+    print("Testing FIXED parameter ordering with 11 parameters...")
+    
+    # Use the exact example from the issue description
+    x0 = [0.5, 20, 0.7, 0.15, 10, 0.5, 1.0, 0.1, 0.25, 1.0, 0.5]
+    bounds = [(0, 1), (5, 25), (0.1, 2.0), (0.0, 1.5), (2, 20), (0, 1), (1, 1.3), (0.001, 1), (0.001, 2), (0.05, 9), (0.2, 0.8)]
+    
+    print("Original x0:", x0)
+    print("Expected parameter names order: x01, x02, x03, ..., x10, x11")
+    
+    # Run fmin_smac 
+    x, cost, smac = fmin_smac(func=to_minimize,
+                              x0=x0,
+                              bounds=bounds,
+                              maxfun=3,  # Small number for quick testing
+                              rng=3)
+    
+    print("Returned x:", x)
+    print("Cost:", cost)
+    
+    # Check if the parameters were processed in the correct order
+    print("\nVerifying parameter correspondence:")
+    for i in range(len(x0)):
+        param_name = "x{:02d}".format(i + 1)
+        print("Position {}: Expected ~{} (from x0[{}]), Got {}, Param name: {}".format(
+            i, x0[i], i, x[i], param_name))
+        
+        # Access the actual parameter value from the incumbent configuration
+        incumbent_value = smac.solver.incumbent[param_name]
+        print("  Direct access from incumbent['{}']: {}".format(param_name, incumbent_value))
+        
+        # Check if our returned value matches the direct access
+        if abs(x[i] - incumbent_value) > 1e-10:
+            print("  MISMATCH! Returned value {} != direct access {}".format(x[i], incumbent_value))
+        else:
+            print("  ✓ Values match correctly")
+    
+    # Check the output directory for configspace.pcs
+    output_dir = smac.scenario.output_dir
+    pcs_file_path = os.path.join(output_dir, "configspace.pcs")
+    
+    # Force generation of PCS file
+    from smac.utils.io.output_writer import OutputWriter
+    writer = OutputWriter()
+    writer.write_pcs_file(smac.scenario.cs, pcs_file_path)
+    
+    print(f"\nOutput directory: {output_dir}")
+    print(f"PCS file exists: {os.path.exists(pcs_file_path)}")
+    
+    if os.path.exists(pcs_file_path):
+        print("\nContents of configspace.pcs:")
+        with open(pcs_file_path, 'r') as f:
+            lines = f.readlines()
+            for i, line in enumerate(lines):
+                print(f"  {i+1}: {line.strip()}")
+                
+        # Parse the parameter order from the PCS file
+        print("\nParameter order from PCS file:")
+        param_names_in_pcs = []
+        for line in lines:
+            if line.strip() and not line.startswith('#'):
+                # Extract parameter name (first word before space)
+                param_name = line.split()[0]
+                param_names_in_pcs.append(param_name)
+                print(f"  {param_name}")
+                
+        # With zero-padding, we expect: x01, x02, x03, x04, x05, x06, x07, x08, x09, x10, x11
+        expected_order = []
+        for i in range(1, len(x0)+1):
+            if i < 10:
+                expected_order.append(f"x0{i}")
+            else:
+                expected_order.append(f"x{i}")
+                
+        print(f"\nExpected order: {expected_order}")
+        print(f"Actual order:   {param_names_in_pcs}")
+        
+        if expected_order == param_names_in_pcs:
+            print("✅ FIXED! Order is now correct.")
+            success = True
+        else:
+            print("❌ Still incorrect!")
+            success = False
+            
+    else:
+        print("❌ PCS file not found!")
+        success = False
+        
+    # Clean up
+    if os.path.exists(output_dir):
+        shutil.rmtree(output_dir)
+        print(f"\nCleaned up output directory: {output_dir}")
+        
+    return success
+
+
+def test_backward_compatibility_small():
+    """Test that small parameter sets (≤9) still work as before."""
+    
+    print("\n" + "="*60)
+    print("Testing backward compatibility with ≤9 parameters...")
+    
+    x0 = [0.5, 20, 0.7, 0.15, 2]  # 5 parameters
+    bounds = [(0, 1), (5, 25), (0.1, 2.0), (0.0, 1.5), (2, 20)]
+    
+    x, cost, smac = fmin_smac(func=to_minimize,
+                              x0=x0,
+                              bounds=bounds,
+                              maxfun=2,
+                              rng=3)
+    
+    print("Small test successful - optimization completed")
+    
+    # Check parameter names
+    expected_names = ["x01", "x02", "x03", "x04", "x05"]
+    actual_names = [hp.name for hp in smac.scenario.cs.get_hyperparameters()]
+    print(f"Expected names: {expected_names}")
+    print(f"Actual names: {sorted(actual_names)}")  # Sort to match ConfigSpace order
+    
+    # Clean up
+    output_dir = smac.scenario.output_dir
+    if os.path.exists(output_dir):
+        shutil.rmtree(output_dir)
+    
+
+if __name__ == "__main__":
+    success = test_parameter_ordering_fixed()
+    test_backward_compatibility_small()
+    
+    if success:
+        print("\n🎉 FIX VERIFIED SUCCESSFULLY!")
+    else:
+        print("\n❌ FIX FAILED!")

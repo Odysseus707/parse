@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+
+"""
+Final verification that the fix addresses all requirements from the issue.
+"""
+
+import os
+import tempfile
+import sys
+sys.path.insert(0, os.path.dirname(__file__))
+
+from rebench.rebench import ReBench
+from rebench.environment import set_source_location
+import rebench.environment
+
+def test_requirement_1_fail_when_source_missing_but_reporting_enabled():
+    """Requirement 1: Fail ReBench when it is reporting to ReBenchDB but doesn't have source details"""
+    print("🔍 Testing Requirement 1: Fail when source missing but ReBenchDB reporting enabled")
+    print()
+    
+    # Create a test configuration that enables ReBenchDB reporting
+    config_content = """
+default_experiment: Test
+default_data_file: 'test.data'
+
+reporting:
+  rebenchdb:
+    db_url: 'http://localhost:12345'  # Fake URL for testing
+    project_name: 'TestProject'
+    send_to_rebench_db: true
+
+benchmark_suites:
+    TestSuite:
+        gauge_adapter: Time
+        command: echo "fake benchmark"
+        benchmarks:
+            - TestBench
+
+executors:
+    TestExecutor:
+        path: .
+        executable: echo
+        cores: [1]
+
+experiments:
+    Test:
+        suites:
+            - TestSuite
+        executions:
+            - TestExecutor
+"""
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        original_cwd = os.getcwd()
+        try:
+            os.chdir(temp_dir)
+            
+            # Write the config file
+            with open('test.conf', 'w') as f:
+                f.write(config_content)
+            
+            # Reset source cache and location
+            rebench.environment._source = None
+            rebench.environment._source_location = None
+            
+            print(f"   Running in: {temp_dir} (non-git directory)")
+            print(f"   Configuration enables ReBenchDB reporting")
+            
+            # Try to initialize ReBench - this should trigger the validation
+            rebench = ReBench()
+            
+            # Mock argv to simulate command line
+            test_argv = [
+                'rebench',
+                '--experiment=Test',
+                '--no-execution',  # Don't actually run, just test initialization
+                'test.conf'
+            ]
+            
+            try:
+                result = rebench.run(test_argv)
+                print("   ❌ UNEXPECTED: ReBench succeeded when it should have failed")
+                return False
+            except Exception as e:
+                error_msg = str(e)
+                print("   ✅ EXPECTED: ReBench correctly failed with error:")
+                # Print key parts of the error message
+                if "source information" in error_msg.lower() and "rebenchdb" in error_msg.lower():
+                    print("      Error mentions source information and ReBenchDB ✓")
+                    print("      Clear guidance provided to user ✓")
+                    return True
+                else:
+                    print(f"      Error message: {error_msg[:100]}...")
+                    return False
+                    
+        finally:
+            os.chdir(original_cwd)
+
+def test_requirement_2_command_line_argument_for_source_location():
+    """Requirement 2: Add a commandline argument to configure the location where to find sources"""
+    print("\n🔍 Testing Requirement 2: Command-line argument for source location")
+    print()
+    
+    # Test that the command-line argument exists and works
+    rebench = ReBench()
+    parser = rebench.shell_options()
+    
+    try:
+        # Parse with --source-location
+        args = parser.parse_args([
+            '--experiment=Test',
+            '--source-location=/fake/path/to/repo',
+            'test.conf'
+        ])
+        
+        if hasattr(args, 'source_location') and args.source_location == '/fake/path/to/repo':
+            print("   ✅ --source-location argument accepted and parsed correctly")
+            
+            # Test that it actually works by setting it and checking effect
+            set_source_location(args.source_location)
+            if rebench.environment._source_location == '/fake/path/to/repo':
+                print("   ✅ Source location correctly set in environment module")
+                return True
+            else:
+                print("   ❌ Source location not set correctly")
+                return False
+        else:
+            print("   ❌ --source-location argument not found or incorrect")
+            return False
+            
+    except Exception as e:
+        print(f"   ❌ Error parsing command line: {e}")
+        return False
+
+def main():
+    print("🧪 Final Verification of ReBench Source Info Fix")
+    print("=" * 52)
+    print()
+    print("Issue Requirements:")
+    print("  1. Fail ReBench when reporting to ReBenchDB but source details missing")
+    print("  2. Add command-line argument to configure source location")
+    print()
+    
+    # Test requirement 1
+    req1_passed = test_requirement_1_fail_when_source_missing_but_reporting_enabled()
+    
+    # Test requirement 2  
+    req2_passed = test_requirement_2_command_line_argument_for_source_location()
+    
+    print("\n" + "=" * 52)
+    print("📊 VERIFICATION RESULTS")
+    print("=" * 52)
+    print(f"Requirement 1 (Fail when source missing): {'✅ PASS' if req1_passed else '❌ FAIL'}")
+    print(f"Requirement 2 (CLI argument for source location): {'✅ PASS' if req2_passed else '❌ FAIL'}")
+    
+    if req1_passed and req2_passed:
+        print()
+        print("🎉 ALL REQUIREMENTS SATISFIED!")
+        print("   The fix successfully addresses both requirements from the issue:")
+        print("   • ReBench now fails appropriately when source info is missing but ReBenchDB reporting is enabled")
+        print("   • Users can specify --source-location to point ReBench to the git repository")
+        print("   • Clear error messages guide users on resolving the issue")
+        return True
+    else:
+        print()
+        print("⚠️  Some requirements not met - fix needs revision")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

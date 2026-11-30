@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the nesting directory issue.
+
+This script demonstrates:
+1. Current behavior where directories are pre-created during store creation
+2. The performance impact of this approach
+3. Testing the proposed "try first, create if needed" approach
+"""
+
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_current_behavior():
+    """Test the current behavior where directories are pre-created."""
+    print("=== Testing Current Behavior ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Create store with nesting levels
+        levels = {"test": [2]}  # 2 levels of nesting
+        
+        # Create backend with precreate_dirs = True (current default)
+        backend = PosixFS(str(store_path))
+        backend.precreate_dirs = True  # This is the default for PosixFS
+        store = Store(backend=backend, levels=levels)
+        
+        print(f"Store path: {store_path}")
+        
+        # Measure store creation time (this includes pre-creating all directories)
+        start_time = time.time()
+        store.create()  # This will call create_levels() which pre-creates directories
+        creation_time = time.time() - start_time
+        print(f"Store creation time: {creation_time:.4f} seconds")
+        
+        # Check what directories were created
+        test_ns_path = store_path / "test"
+        if test_ns_path.exists():
+            dirs = list(test_ns_path.glob("*"))
+            print(f"Directories created in test namespace: {len(dirs)}")
+            
+            # Show some examples
+            sample_dirs = dirs[:5]  # Show first 5
+            print(f"Sample directories: {[str(d.relative_to(store_path)) for d in sample_dirs]}")
+        
+        # Now test storing some data
+        start_time = time.time()
+        with store:
+            # Store a few items
+            for i in range(10):
+                key = f"test/{i.to_bytes(4, 'big').hex()}"
+                value = f"value_{i}".encode()
+                store.store(key, value)
+        store_time = time.time() - start_time
+        print(f"Storing 10 items time: {store_time:.4f} seconds")
+        
+        # Check the stored structure
+        stored_items = []
+        for root, dirs, files in os.walk(store_path):
+            level = root.replace(str(store_path), '').count(os.sep)
+            if level <= 3:  # Limit depth for display
+                indent = ' ' * 2 * level
+                print(f"{indent}{os.path.basename(root)}/")
+                subindent = ' ' * 2 * (level + 1)
+                for file in files[:5]:  # Show first 5 files
+                    if not file.endswith('.tmp'):
+                        print(f"{subindent}{file}")
+
+
+def test_without_precreation():
+    """Test behavior when precreate_dirs = False."""
+    print("\n=== Testing Without Pre-creation ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Create store with nesting levels
+        levels = {"test": [2]}  # 2 levels of nesting
+        
+        # Create backend WITHOUT pre-creating directories
+        backend = PosixFS(str(store_path))
+        backend.precreate_dirs = False  # Don't pre-create directories
+        store = Store(backend=backend, levels=levels)
+        
+        print(f"Store path: {store_path}")
+        
+        # Measure store creation time (should be much faster)
+        start_time = time.time()
+        store.create()  # This should be fast since we don't pre-create directories
+        creation_time = time.time() - start_time
+        print(f"Store creation time: {creation_time:.4f} seconds")
+        
+        # Check that no directories were created in test namespace
+        test_ns_path = store_path / "test"
+        if test_ns_path.exists():
+            dirs = list(test_ns_path.glob("*"))
+            print(f"Directories created in test namespace: {len(dirs)}")
+        else:
+            print("Test namespace directory doesn't exist yet")
+        
+        # Now test storing some data - this should work even without pre-creation
+        start_time = time.time()
+        with store:
+            # Store a few items
+            for i in range(10):
+                key = f"test/{i.to_bytes(4, 'big').hex()}"
+                value = f"value_{i}".encode()
+                try:
+                    store.store(key, value)
+                    if i == 0:
+                        print(f"First store successful - directories should be created on demand")
+                except Exception as e:
+                    print(f"Error storing {key}: {e}")
+                    break
+        store_time = time.time() - start_time
+        print(f"Storing 10 items time: {store_time:.4f} seconds")
+
+
+def main():
+    """Main function to run the reproduction tests."""
+    print("BorgStore Nesting Directory Issue Reproduction")
+    print("=" * 50)
+    
+    test_current_behavior()
+    test_without_precreation()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+
+"""
+More detailed test to reproduce the exact issue.
+Looking at the issue description more carefully - it seems to be about 
+required parameters with default values coming BEFORE required parameters without defaults.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_signature_generation():
+    """Test how signatures are actually generated."""
+    
+    print("=== Testing actual signature generation ===")
+    
+    # Create parameters that should trigger the issue according to the problem description
+    required_with_default = get_parameter(
+        name="filter",
+        required=True,
+        default_value="some_default"
+    )
+    
+    required_without_default = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    # According to the issue, if filter (with default) comes before apply (without default)
+    # in the swagger spec, the generated code puts them in the wrong order
+    parameter_list = [required_with_default, required_without_default]
+    
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Input parameter order (as might appear in swagger):")
+    for i, param in enumerate(parameter_list):
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={param.client_default_value})")
+    
+    print("\nActual method parameter order:")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={param.client_default_value})")
+    
+    print("\nGenerated sync method signatures:")
+    sync_signatures = param_list_obj.sync_method_signature
+    for sig in sync_signatures:
+        print(f"  {sig}")
+    
+    print("\nGenerated async method signatures:")  
+    async_signatures = param_list_obj.async_method_signature
+    for sig in async_signatures:
+        print(f"  {sig}")
+        
+    # Check if this would generate valid Python syntax
+    # Valid Python: all params without defaults come first
+    # Invalid Python: param_with_default=value, param_without_default
+    
+    has_default_flags = []
+    for param in method_params:
+        # This is the key logic from the parameter.py file
+        # A parameter gets a default in signature if:
+        # default_value is not None OR not required
+        default_value, _, _ = param._default_value()
+        has_default_in_signature = (default_value is not None or not param.required)
+        has_default_flags.append(has_default_in_signature)
+        print(f"  {param.serialized_name}: has_default_in_signature = {has_default_in_signature}")
+    
+    print(f"\nSignature order flags: {has_default_flags}")
+    
+    # Check for violation: any False followed by True in the sequence
+    # That would mean parameter without default comes AFTER parameter with default
+    valid_syntax = True
+    for i in range(len(has_default_flags) - 1):
+        current_has_default = has_default_flags[i]
+        next_has_default = has_default_flags[i + 1]
+        if current_has_default and not next_has_default:
+            print(f"❌ SYNTAX VIOLATION: Position {i} has default ({current_has_default}) but position {i+1} doesn't ({next_has_default})")
+            valid_syntax = False
+            
+    if valid_syntax:
+        print("✅ Signature respects Python syntax")
+    else:
+        print("❌ Signature violates Python syntax!")
+        
+    return valid_syntax
+
+
+def test_swapped_order():
+    """Test with swapped order to see if it makes a difference."""
+    
+    print("\n\n=== Testing swapped order ===")
+    
+    required_with_default = get_parameter(
+        name="filter",
+        required=True,
+        default_value="some_default"
+    )
+    
+    required_without_default = get_parameter(
+        name="apply",
+        required=True
+    )
+    
+    # Swap the order
+    parameter_list = [required_without_default, required_with_default]
+    
+    param_list_obj = ParameterList(parameter_list)
+    
+    print("Input parameter order:")
+    for i, param in enumerate(parameter_list):
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={param.client_default_value})")
+    
+    print("\nActual method parameter order:")
+    method_params = param_list_obj.method
+    for i, param in enumerate(method_params):
+        print(f"  {i+1}. {param.serialized_name} (required={param.required}, default={param.client_default_value})")
+    
+    # Check signature validity
+    has_default_flags = []
+    for param in method_params:
+        default_value, _, _ = param._default_value()
+        has_default_in_signature = (default_value is not None or not param.required)
+        has_default_flags.append(has_default_in_signature)
+        print(f"  {param.serialized_name}: has_default_in_signature = {has_default_in_signature}")
+    
+    print(f"\nSignature order flags: {has_default_flags}")
+    
+    valid_syntax = True
+    for i in range(len(has_default_flags) - 1):
+        current_has_default = has_default_flags[i]
+        next_has_default = has_default_flags[i + 1]
+        if current_has_default and not next_has_default:
+            print(f"❌ SYNTAX VIOLATION: Position {i} has default ({current_has_default}) but position {i+1} doesn't ({next_has_default})")
+            valid_syntax = False
+            
+    if valid_syntax:
+        print("✅ Signature respects Python syntax")
+    else:
+        print("❌ Signature violates Python syntax!")
+        
+    return valid_syntax
+
+
+if __name__ == "__main__":
+    print("Testing detailed parameter signature generation...")
+    
+    result1 = test_signature_generation()
+    result2 = test_swapped_order()
+    
+    print(f"\n=== Results ===")
+    print(f"Original order test: {'PASS' if result1 else 'FAIL'}")
+    print(f"Swapped order test: {'PASS' if result2 else 'FAIL'}")
+    
+    if not result1 or not result2:
+        print("\n❌ Issues found!")
+        sys.exit(1)
+    else:
+        print("\n✅ All tests passed!")
+        sys.exit(0)

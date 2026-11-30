@@ -1,0 +1,113 @@
+#!/usr/bin/env python
+"""
+Unit test for the utility factory permission fix.
+
+This test should be integrated into the official test suite to prevent regression.
+"""
+
+import unittest
+from zope.component.tests import skipIfNoSecurity
+from zope.interface import Interface, implementer
+
+
+class Test_utility_factory_permission(unittest.TestCase):
+
+    def _callFUT(self, *args, **kw):
+        from zope.component.zcml import utility
+        return utility(*args, **kw)
+
+    def _makeConfigContext(self):
+        class _Context(object):
+            info = 'TESTING'
+            def __init__(self):
+                self._actions = []
+            def action(self, *args, **kw):
+                self._actions.append((args, kw))
+        return _Context()
+
+    @skipIfNoSecurity
+    def test_w_factory_w_permission(self):
+        """Test that utility factory with permission gets wrapped with protectedFactory."""
+        from zope.interface import Interface
+        from zope.component.interface import provideInterface
+        from zope.component.zcml import handler
+        from zope.component.security import protectedFactory
+        
+        class IFoo(Interface):
+            pass
+            
+        class Foo(object):
+            pass
+            
+        _cfg_ctx = self._makeConfigContext()
+        self._callFUT(_cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+        
+        self.assertEqual(len(_cfg_ctx._actions), 2)
+        
+        # Check registerUtility action
+        action_args, action_kw = _cfg_ctx._actions[0]
+        self.assertEqual(action_kw['discriminator'], ('utility', IFoo, ''))
+        self.assertEqual(action_kw['callable'], handler)
+        self.assertEqual(action_kw['args'][0], 'registerUtility')
+        self.assertEqual(action_kw['args'][1], None)  # component is None
+        self.assertEqual(action_kw['args'][2], IFoo)
+        self.assertEqual(action_kw['args'][3], '')
+        self.assertEqual(action_kw['args'][4], 'TESTING')
+        
+        # Most importantly: check that factory is wrapped
+        factory_kw = action_kw['kw']
+        self.assertIn('factory', factory_kw)
+        wrapped_factory = factory_kw['factory']
+        
+        # Verify it's a protected factory (has 'factory' attribute pointing to original)
+        self.assertTrue(hasattr(wrapped_factory, 'factory'), 
+                       "Factory was not wrapped with protectedFactory")
+        self.assertTrue(wrapped_factory.factory is Foo, 
+                       "Original factory not preserved")
+        
+        # Check provideInterface action
+        action_args, action_kw = _cfg_ctx._actions[1]
+        self.assertEqual(action_kw['discriminator'], None)
+        self.assertEqual(action_kw['callable'], provideInterface)
+        self.assertEqual(action_kw['args'], ('', IFoo))
+
+    @skipIfNoSecurity  
+    def test_w_factory_wo_permission(self):
+        """Test that utility factory without permission is not wrapped."""
+        from zope.interface import Interface
+        from zope.component.interface import provideInterface
+        from zope.component.zcml import handler
+        
+        class IFoo(Interface):
+            pass
+            
+        class Foo(object):
+            pass
+            
+        _cfg_ctx = self._makeConfigContext()
+        self._callFUT(_cfg_ctx, factory=Foo, provides=IFoo)
+        
+        self.assertEqual(len(_cfg_ctx._actions), 2)
+        
+        # Check registerUtility action
+        action_args, action_kw = _cfg_ctx._actions[0]
+        self.assertEqual(action_kw['discriminator'], ('utility', IFoo, ''))
+        self.assertEqual(action_kw['callable'], handler)
+        self.assertEqual(action_kw['args'][0], 'registerUtility')
+        self.assertEqual(action_kw['args'][1], None)  # component is None
+        self.assertEqual(action_kw['args'][2], IFoo)
+        self.assertEqual(action_kw['args'][3], '')
+        self.assertEqual(action_kw['args'][4], 'TESTING')
+        
+        # Check that factory is NOT wrapped (should be original)
+        factory_kw = action_kw['kw']
+        self.assertIn('factory', factory_kw)
+        original_factory = factory_kw['factory']
+        
+        # Should be the original factory, not wrapped
+        self.assertTrue(original_factory is Foo, 
+                       "Factory should not be wrapped when no permission")
+
+
+if __name__ == '__main__':
+    unittest.main()

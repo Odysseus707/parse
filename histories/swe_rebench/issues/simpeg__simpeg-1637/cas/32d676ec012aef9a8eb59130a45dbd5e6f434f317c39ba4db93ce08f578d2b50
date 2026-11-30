@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+
+def debug_actual_error():
+    """Debug the actual shapes causing the matrix multiplication error"""
+    print("Debugging actual error shapes...")
+    
+    frequencies = np.array([382, 1822], dtype=float)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # (2, 3)
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0, 40.0])
+
+    model_mapping = maps.IdentityMap(nP=3)
+    model = np.array([0.1, 1.0, 0.1])
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        sigmaMap=model_mapping,
+    )
+    
+    # Force computation of coefficients to inspect shapes
+    simulation._compute_coefficients()
+    
+    print("Coefficient shapes after computation:")
+    print(f"_C0s shape: {simulation._C0s.shape}")
+    print(f"_C1s shape: {simulation._C1s.shape}")
+    print(f"_W shape: {simulation._W.shape}")
+    print(f"_lambs shape: {simulation._lambs.shape}")
+    print(f"_unique_lambs shape: {simulation._unique_lambs.shape}")
+    print(f"_inv_lambs shape: {simulation._inv_lambs.shape}")
+    print(f"_fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"_fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+    
+    # Now let's see what happens in the fields method step by step
+    print("\nSimulating fields step by step...")
+    try:
+        simulation._compute_coefficients()
+        
+        C0s = simulation._C0s
+        C1s = simulation._C1s
+        W = simulation._W
+
+        frequencies_array = np.array(simulation.survey.frequencies)
+        unique_lambs = simulation._unique_lambs
+        i_freq = simulation._i_freq
+        inv_lambs = simulation._inv_lambs
+
+        sig = simulation.compute_complex_sigma(frequencies_array)
+        mu = simulation.compute_complex_mu(frequencies_array)
+
+        from geoana.kernels.tranverse_electric_reflections import rTE_forward
+        rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+        print(f"rTE shape after forward: {rTE.shape}")
+        
+        rTE = rTE[i_freq]
+        print(f"rTE shape after i_freq indexing: {rTE.shape}")
+        
+        rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+        print(f"rTE shape after take_along_axis: {rTE.shape}")
+        
+        # This is the line that fails
+        temp1 = (C0s * rTE) @ simulation._fhtfilt.j0
+        print(f"(C0s * rTE) @ j0 shape: {temp1.shape}")
+        
+        temp2 = (C1s * rTE) @ simulation._fhtfilt.j1  
+        print(f"(C1s * rTE) @ j1 shape: {temp2.shape}")
+        
+        temp_sum = temp1 + temp2
+        print(f"Sum shape: {temp_sum.shape}")
+        
+        print(f"W shape: {W.shape}")
+        print(f"Trying W @ temp_sum...")
+        v = W @ temp_sum
+        print(f"Success! v shape: {v.shape}")
+        
+    except Exception as e:
+        print(f"Error occurred: {e}")
+        import traceback
+        traceback.print_exc()
+
+if __name__ == "__main__":
+    debug_actual_error()

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+
+"""
+Real reproduction that would trigger the actual error if we had a real Artifactory instance.
+Based on the issue description.
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+
+# Add the current directory to the path so we can import artifactory
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+def create_test_artifact():
+    """Create the test tarball as described in the issue."""
+    # Create a test file and tarball exactly as in the reproducer
+    subprocess.check_call(["touch", "test-file"])
+    subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+    print("Created test.tar containing test-file")
+
+
+def analyze_the_problem():
+    """Analyze what happens in the deploy method."""
+    
+    print("=== Analyzing the deployment process ===")
+    
+    # Simulate the URL construction that happens in deploy()
+    # This is line 1011 in artifactory.py
+    base_path = "/artifactory/test-repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    
+    from artifactory import encode_matrix_parameters
+    
+    url = base_path
+    if parameters:
+        url += ";%s" % encode_matrix_parameters(parameters)
+    
+    print(f"Base path: {base_path}")
+    print(f"Parameters: {parameters}")
+    print(f"Final URL: {url}")
+    
+    # Now let's understand what Artifactory sees
+    # The error message was: "Unsupported archive extension: 'tar.architecture=amd64'"
+    
+    # Let's manually parse this the way Artifactory might
+    filename_with_params = url.split('/')[-1]  # "test.tar;deb.architecture=amd64"
+    print(f"Filename with params: {filename_with_params}")
+    
+    # If Artifactory is doing naive parsing like:
+    # 1. Split by '.' -> ['test', 'tar;deb', 'architecture=amd64']  
+    # 2. Take everything after the first dot -> 'tar;deb.architecture=amd64'
+    # 3. Then maybe split by ';' and take first part -> 'tar' 
+    # But that's not matching the error...
+    
+    # Or maybe it's doing:
+    # 1. Find last '.' -> position in "test.tar;deb.architecture=amd64" 
+    # 2. Take everything after that -> "tar;deb.architecture=amd64"
+    # 3. Then somehow processing that...
+    
+    last_dot_pos = filename_with_params.rfind('.')
+    if last_dot_pos != -1:
+        after_last_dot = filename_with_params[last_dot_pos+1:]
+        print(f"After last dot: '{after_last_dot}'")
+        
+        # If Artifactory then splits by ';' to separate extension from params
+        semi_colon_pos = after_last_dot.find(';')
+        if semi_colon_pos != -1:
+            extension_part = after_last_dot[:semi_colon_pos]
+            params_part = after_last_dot[semi_colon_pos+1:]
+            print(f"Extension part: '{extension_part}'")
+            print(f"Params part: '{params_part}'")
+        else:
+            print(f"No semicolon found in after_last_dot")
+    
+    print("\n=== But wait, the error says 'tar.architecture=amd64' ===")
+    print("This suggests Artifactory is reading: test.tar;deb.architecture=amd64")
+    print("And taking everything after the FIRST dot: tar;deb.architecture=amd64")
+    print("Then somehow converting ; to . or something...")
+    
+    # Actually, let me re-read the error. What if the error message
+    # is showing us what Artifactory THINKS the extension is?
+    # "Unsupported archive extension: 'tar.architecture=amd64'"
+    
+    # This could mean:
+    # 1. Artifactory sees "test.tar;deb.architecture=amd64"
+    # 2. It finds the dot in "test.tar" 
+    # 3. It takes everything after that: "tar;deb.architecture=amd64"
+    # 4. It then processes this somehow and ends up with "tar.architecture=amd64"
+    
+    # Or maybe there's a different parsing issue altogether...
+
+
+def look_at_actual_code():
+    """Look at what really happens in the deploy code."""
+    
+    print("\n=== Looking at actual code flow ===")
+    print("In deploy() method (artifactory.py:1011):")
+    print("  url = str(pathobj)")
+    print("  if parameters:")
+    print("      url += ';%s' % encode_matrix_parameters(parameters)")
+    print("")
+    print("So if pathobj is ArtifactoryPath('http://server/repo/test.tar')")
+    print("and parameters={'deb.architecture': 'amd64'}")
+    print("then url becomes: 'http://server/repo/test.tar;deb.architecture=amd64'")
+    print("")
+    print("The X-Explode-Archive header is added separately.")
+    print("The issue must be in how Artifactory processes this combination.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.chdir(temp_dir)
+        create_test_artifact()
+        analyze_the_problem()
+        look_at_actual_code()

@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+
+"""
+Test to find edge cases where client_default_value=None but parameter still gets default.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema, ConstantSchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    """Helper to create a parameter for testing."""
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def get_constant_parameter(name, required, constant_value):
+    """Create a parameter with a ConstantSchema."""
+    schema = ConstantSchema(
+        namespace="parameterordering",
+        yaml_data={},
+        type="constant",
+        value=constant_value
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Constant parameter",
+        implementation="Method", 
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=None  # Constant parameters might not have client_default_value
+    )
+
+
+def test_constant_schema_edge_case():
+    """Test parameters with ConstantSchema which might behave differently."""
+    
+    print("=== TESTING CONSTANT SCHEMA EDGE CASE ===")
+    
+    # Create a constant parameter (might get default from schema)
+    constant_param = get_constant_parameter("constant_param", required=True, constant_value="const_value")
+    
+    # Create regular required parameter without default
+    regular_param = get_parameter("regular_param", required=True)
+    
+    print("Parameters:")
+    print(f"  constant_param: client_default_value={constant_param.client_default_value}, required={constant_param.required}")
+    print(f"  regular_param: client_default_value={regular_param.client_default_value}, required={regular_param.required}")
+    
+    # Check what default values they would get
+    const_default_val, const_default_decl, const_type_annot = constant_param._default_value()
+    reg_default_val, reg_default_decl, reg_type_annot = regular_param._default_value()
+    
+    print(f"\nDefault values in signature:")
+    print(f"  constant_param: default_value={const_default_val}, declaration={const_default_decl}")
+    print(f"  regular_param: default_value={reg_default_val}, declaration={reg_default_decl}")
+    
+    # Test current ParameterList sorting
+    params = [constant_param, regular_param]
+    param_list = ParameterList(params)
+    sorted_params = param_list.method
+    result_names = [p.serialized_name for p in sorted_params]
+    
+    print(f"\nParameterList sorting result: {result_names}")
+    
+    # What should happen:
+    # constant_param has default value, so should come after parameters without defaults
+    # regular_param has no default value, so should come first
+    expected = ["regular_param", "constant_param"]
+    print(f"Expected order: {expected}")
+    print(f"Correct: {result_names == expected}")
+    
+    # Check signatures
+    sync_sigs = param_list.sync_method_signature
+    print(f"\nGenerated signatures:")
+    for sig in sync_sigs:
+        print(f"  {sig}")
+    
+    # The potential bug: if constant_param comes first but has a default, that's wrong
+    if result_names[0] == "constant_param" and const_default_val is not None:
+        print(f"\n❌ BUG DETECTED: Parameter with default value comes first!")
+        return False
+    elif result_names[0] == "regular_param":
+        print(f"\n✅ CORRECT: Parameter without default comes first")
+        return True
+    else:
+        print(f"\n🤔 UNCLEAR: Need to investigate further")
+        return True
+
+
+def test_multiple_paths_to_default():
+    """Test various ways parameters can get default values."""
+    
+    print("\n\n=== TESTING MULTIPLE PATHS TO DEFAULT VALUES ===")
+    
+    test_cases = []
+    
+    # Case 1: Regular parameter with client_default_value
+    param1 = get_parameter("param_with_client_default", required=True, default_value="client_default")
+    test_cases.append(("client_default", param1))
+    
+    # Case 2: Regular parameter without any default
+    param2 = get_parameter("param_no_default", required=True)  
+    test_cases.append(("no_default", param2))
+    
+    # Case 3: Optional parameter (automatically gets None default)
+    param3 = get_parameter("param_optional", required=False)
+    test_cases.append(("optional", param3))
+    
+    print("Analyzing different parameter types:")
+    for case_name, param in test_cases:
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        print(f"  {case_name}:")
+        print(f"    client_default_value: {param.client_default_value}")
+        print(f"    required: {param.required}")  
+        print(f"    default_value for signature: {default_val}")
+        print(f"    has_default_in_signature: {has_default_in_signature}")
+        print(f"    Current sorting logic condition (not client_default_value and required): {not param.client_default_value and param.required}")
+    
+
+def test_problematic_ordering():
+    """Test the specific problematic case that might still exist."""
+    
+    print("\n\n=== TESTING PROBLEMATIC ORDERING SCENARIO ===")
+    
+    # The issue might be: what if we have:
+    # 1. A required parameter that gets a default value through some path OTHER than client_default_value
+    # 2. A required parameter with truly no default
+    
+    # Let me simulate this by creating a parameter where client_default_value is None
+    # but _default_value still returns something
+    
+    # Actually, let me check if there are any such cases by looking at _default_value logic more carefully
+    
+    param_no_client_default = get_parameter("no_client_default", required=True)
+    param_with_client_default = get_parameter("with_client_default", required=True, default_value="test")
+    
+    print("Checking the core issue:")
+    print(f"Parameter 1 - no_client_default:")
+    print(f"  client_default_value: {param_no_client_default.client_default_value}")
+    print(f"  required: {param_no_client_default.required}")
+    print(f"  sorting condition (not client_default_value and required): {not param_no_client_default.client_default_value and param_no_client_default.required}")
+    
+    print(f"Parameter 2 - with_client_default:")
+    print(f"  client_default_value: {param_with_client_default.client_default_value}")
+    print(f"  required: {param_with_client_default.required}")
+    print(f"  sorting condition (not client_default_value and required): {not param_with_client_default.client_default_value and param_with_client_default.required}")
+    
+    # Current logic should put param_no_client_default in no_default list and param_with_client_default in default list
+    # That should be correct.
+    
+    # But what if there's a parameter where client_default_value is None BUT _default_value returns something?
+    # Let me create such a case artificially to test...
+
+
+if __name__ == "__main__":
+    success1 = test_constant_schema_edge_case()
+    test_multiple_paths_to_default()
+    test_problematic_ordering()
+    
+    if not success1:
+        print("\n💥 Edge case bug detected!")
+        sys.exit(1)
+    else:
+        print("\n✅ No edge case bugs found.")
+        sys.exit(0)

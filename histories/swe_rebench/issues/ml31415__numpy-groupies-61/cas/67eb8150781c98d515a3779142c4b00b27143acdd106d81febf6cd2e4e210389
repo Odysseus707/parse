@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+
+import numpy as np
+from numpy_groupies.utils_numpy import input_validation
+from numpy_groupies.aggregate_numba import get_funcs
+
+print("Debugging full flow of numpy-groupies nanmax with axis=0")
+print("=" * 60)
+
+# Test data from the issue
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+func = 'nanmax'
+fill_value = np.nan
+axis = 0
+
+print("Step 1: Input validation")
+iv = input_validation(group_idx, x, size=None, order='C', axis=axis, check_bounds=False, func=func)
+group_idx_processed, a_processed, flat_size, ndim_idx, size, unravel_shape = iv
+
+print("  group_idx_processed =", group_idx_processed)
+print("  a_processed =", a_processed)
+print("  flat_size =", flat_size)
+print("  size =", size)  # This should be [3, 2]
+
+print("\nStep 2: Get the function implementation")
+_impl_dict = get_funcs()
+nanmax_func = _impl_dict[func]
+print("  nanmax_func =", nanmax_func)
+
+print("\nStep 3: Call the aggregation function")
+result = nanmax_func(group_idx_processed, a_processed, size=flat_size, fill_value=fill_value, order='C', dtype=None, axis=None)
+print("  Raw result shape:", result.shape)
+print("  Raw result:", result)
+
+print("\nStep 4: Reshape the result")
+# The result should be reshaped from flat size to the proper output shape
+# Size [3, 2] means 3 groups, 2 columns
+reshaped_result = result.reshape(size)
+print("  Reshaped result:")
+print(reshaped_result)
+
+print("\nExpected result:")
+expected = np.array([[np.nan,  3.],
+                     [ 8.,  7.],
+                     [ 5.,  4.]])
+print(expected)
+
+print("\nDo they match?")
+try:
+    np.testing.assert_array_equal(reshaped_result, expected)
+    print("✓ YES - they match!")
+except Exception as e:
+    print("✗ NO - they don't match:", str(e))
+
+# Let's also check what the individual aggregation should produce
+print("\nManual verification of what aggregation should produce:")
+print("Linear group indices and their values:")
+for i, (gid, val) in enumerate(zip(group_idx_processed, a_processed)):
+    pos_2d = np.unravel_index(gid, [3, 2])
+    orig_pos = np.unravel_index(i, x.shape)
+    print(f"  Pos {i}: group_idx={gid} ({pos_2d}), value={val} (from x{orig_pos})")
+
+print("\nGroup-wise aggregation:")
+# Group 0 (linear indices 0,1): values [nan, 3] → nanmax = [nan, 3]  
+# Group 1 (linear indices 2,3): values [1, 2] and [8, 7] → nanmax = [8, 7]
+# Group 2 (linear indices 4,5): values [4, 4] and [5, 2] → nanmax = [5, 4]
+
+group_results = {}
+for gid, val in zip(group_idx_processed, a_processed):
+    if gid not in group_results:
+        group_results[gid] = []
+    group_results[gid].append(val)
+
+for gid in sorted(group_results.keys()):
+    vals = group_results[gid]
+    nanmax_val = np.nanmax(vals)
+    pos_2d = np.unravel_index(gid, [3, 2])
+    print(f"  Group {gid} ({pos_2d}): {vals} → nanmax = {nanmax_val}")

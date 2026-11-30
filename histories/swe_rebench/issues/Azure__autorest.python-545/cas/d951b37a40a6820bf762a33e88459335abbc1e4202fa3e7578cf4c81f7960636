@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+
+"""
+Final test simulating the exact GitHub issue scenario.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(__file__))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def simulate_cost_management_scenario():
+    """Simulate the cost management service scenario from the GitHub issue."""
+    print("=== Simulating Cost Management Service Scenario ===")
+    
+    # Based on the GitHub issue images, it looks like there's a filter parameter
+    # with a default value that comes before a scope parameter without default
+    filter_param = Parameter(
+        schema=AnySchema(
+            namespace="costmanagement",
+            yaml_data={"defaultValue": "properties/usageEnd eq 2019-01-01"}  # Schema default
+        ),
+        yaml_data={},
+        rest_api_name="filter",
+        serialized_name="filter",
+        description="Filter to use",
+        implementation="Method",
+        required=True,  # This is the key - it's required but has a default!
+        location=ParameterLocation.Query,
+        skip_url_encoding=False,
+        constraints=[],
+        client_default_value=None  # No client default, but has schema default
+    )
+    
+    scope_param = Parameter(
+        schema=AnySchema(
+            namespace="costmanagement", 
+            yaml_data={}  # No default value
+        ),
+        yaml_data={},
+        rest_api_name="scope",
+        serialized_name="scope", 
+        description="Scope to use",
+        implementation="Method",
+        required=True,  # Also required, but no default
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[]
+    )
+    
+    print(f"Filter parameter: required={filter_param.required}, schema_default={filter_param.schema.default_value}")
+    print(f"Scope parameter: required={scope_param.required}, schema_default={scope_param.schema.default_value}")
+    print()
+    
+    # Test the ordering - put filter first (the problematic case)
+    parameter_list = ParameterList([filter_param, scope_param])
+    ordered_parameters = parameter_list.method
+    
+    print("Ordered parameters:")
+    for i, param in enumerate(ordered_parameters, 1):
+        # Determine if this parameter has a default
+        default_val = param._default_value()[0]
+        has_default = default_val is not None
+        default_display = f"default='{default_val}'" if has_default else "no default"
+        print(f"  {i}. {param.serialized_name} (required={param.required}, {default_display})")
+    
+    print()
+    
+    # Validate the ordering is correct
+    if len(ordered_parameters) >= 2:
+        first_param = ordered_parameters[0]
+        second_param = ordered_parameters[1]
+        
+        first_has_default = first_param._default_value()[0] is not None
+        second_has_default = second_param._default_value()[0] is not None
+        
+        print("Validation:")
+        if first_has_default and not second_has_default:
+            print("  ❌ ERROR: Parameter with default comes BEFORE parameter without default")
+            print("     This would generate invalid Python syntax!")
+            return False
+        elif not first_has_default and second_has_default:
+            print("  ✅ SUCCESS: Parameter without default comes BEFORE parameter with default")
+            print("     This generates valid Python syntax!")
+            return True
+        elif not first_has_default and not second_has_default:
+            print("  ⚠️  BOTH parameters lack defaults - ordering doesn't matter for validity")
+            return True
+        else:
+            print("  ⚠️  BOTH parameters have defaults - ordering doesn't matter for validity")
+            return True
+    else:
+        print("Unexpected number of parameters")
+        return False
+
+
+def show_generated_signature():
+    """Show what the generated method signature would look like."""
+    print("\n=== Generated Method Signature ===")
+    
+    # Same parameters as above
+    filter_param = Parameter(
+        schema=AnySchema(
+            namespace="costmanagement",
+            yaml_data={"defaultValue": "properties/usageEnd eq 2019-01-01"}
+        ),
+        yaml_data={},
+        rest_api_name="filter",
+        serialized_name="filter",
+        description="Filter to use",
+        implementation="Method", 
+        required=True,
+        location=ParameterLocation.Query,
+        skip_url_encoding=False,
+        constraints=[],
+        client_default_value=None
+    )
+    
+    scope_param = Parameter(
+        schema=AnySchema(namespace="costmanagement", yaml_data={}),
+        yaml_data={},
+        rest_api_name="scope",
+        serialized_name="scope",
+        description="Scope to use", 
+        implementation="Method",
+        required=True,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[]
+    )
+    
+    parameter_list = ParameterList([filter_param, scope_param])
+    ordered_parameters = parameter_list.method
+    
+    # Build the method signature
+    sig_parts = []
+    for param in ordered_parameters:
+        sig_parts.append(param.sync_method_signature.strip())
+    
+    method_signature = f"def query_usage({', '.join(sig_parts)}):"
+    print(method_signature)
+    
+    # Check if it's valid Python syntax
+    try:
+        # This is a basic check - in real Python, we'd compile it
+        parts = [param.sync_method_signature.split(',')[0].strip() for param in ordered_parameters]
+        equals_count = [part.count('=') for part in parts]
+        
+        # Find the first parameter with default (has =)
+        first_default_idx = -1
+        for i, count in enumerate(equals_count):
+            if count > 0:
+                first_default_idx = i
+                break
+        
+        # If we found a parameter with default, make sure all subsequent ones also have defaults
+        if first_default_idx != -1:
+            for i in range(first_default_idx):
+                if equals_count[i] > 0:
+                    print("❌ Invalid: Non-default parameter follows default parameter")
+                    return False
+            print("✅ Valid: Non-default parameters come before default parameters")
+            return True
+        else:
+            print("✅ Valid: All parameters are non-default")
+            return True
+            
+    except Exception as e:
+        print(f"Error checking syntax: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    success = simulate_cost_management_scenario()
+    show_generated_signature()
+    
+    print(f"\n=== Final Result ===")
+    if success:
+        print("🎉 FIX SUCCESSFUL: Parameter ordering issue has been resolved!")
+    else:
+        print("💥 FIX FAILED: Parameter ordering issue still exists!")
+    
+    sys.exit(0 if success else 1)

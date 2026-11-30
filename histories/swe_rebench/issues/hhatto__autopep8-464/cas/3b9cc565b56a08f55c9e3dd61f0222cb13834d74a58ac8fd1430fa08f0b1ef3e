@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Debug the W504 fix method with working case."""
+
+import autopep8
+
+# Add some debug prints to understand what's happening
+original_fix_w504 = autopep8.FixPEP8.fix_w504
+
+def debug_fix_w504(self, result):
+    print("=== DEBUG fix_w504 called ===")
+    print(f"result: {result}")
+    
+    (line_index, _, target) = autopep8.get_index_offset_contents(result, self.source)
+    print(f"line_index: {line_index}, target: {repr(target)}")
+    
+    # NOTE: is not collect pointed out in pycodestyle==2.4.0
+    comment_index = 0
+    operator_position = None    # (start_position, end_position)
+    for i in range(1, 6):
+        to_index = line_index + i
+        try:
+            ts = autopep8.generate_tokens("".join(self.source[line_index:to_index]))
+        except (SyntaxError, autopep8.tokenize.TokenError):
+            continue
+        newline_count = 0
+        newline_index = []
+        for index, t in enumerate(ts):
+            print(f"  Token {index}: {t}")
+            if autopep8._is_binary_operator(t[0], t[1]):
+                if t[2][0] == 1 and t[3][0] == 1:
+                    operator_position = (t[2][1], t[3][1])
+                    print(f"    Found binary operator at position {operator_position}")
+            elif t[0] == autopep8.tokenize.NAME and t[1] in ("and", "or"):
+                if t[2][0] == 1 and t[3][0] == 1:
+                    operator_position = (t[2][1], t[3][1])
+            elif t[0] in (autopep8.tokenize.NEWLINE, autopep8.tokenize.NL):
+                newline_index.append(index)
+                newline_count += 1
+        if newline_count > 2:
+            tts = ts[:newline_index[-3]]
+        else:
+            tts = ts
+        old = []
+        for t in tts:
+            if autopep8.tokenize.COMMENT == t[0] and old:
+                comment_index = old[3][1]
+                print(f"    Found comment at index {comment_index} (this is OLD token end)")
+                print(f"    The comment token itself is: {t}")
+                break
+            old = t
+        break
+    print(f"operator_position: {operator_position}")
+    print(f"comment_index: {comment_index}")
+    
+    if not operator_position:
+        return
+    target_operator = target[operator_position[0]:operator_position[1]]
+    print(f"target_operator: {repr(target_operator)}")
+    
+    if comment_index:
+        print("Processing with comment...")
+        self.source[line_index] = '{}{}'.format(
+            target[:operator_position[0]].rstrip(),
+            target[comment_index:])
+        print(f"  New line {line_index}: {repr(self.source[line_index])}")
+    else:
+        print("Processing without comment...")
+        self.source[line_index] = '{}{}{}'.format(
+            target[:operator_position[0]].rstrip(),
+            target[operator_position[1]:].lstrip(),
+            target[operator_position[1]:])
+    next_line = self.source[line_index + 1]
+    print(f"Next line: {repr(next_line)}")
+    next_line_indent = 0
+    m = autopep8.re.match(r'\s*', next_line)
+    if m:
+        next_line_indent = m.span()[1]
+    print(f"Next line indent: {next_line_indent}")
+    
+    formatted_second_line = '{}{} {}'.format(
+        next_line[:next_line_indent], target_operator,
+        next_line[next_line_indent:])
+    print(f"Formatted second line: {repr(formatted_second_line)}")
+    self.source[line_index + 1] = formatted_second_line
+    print(f"  New line {line_index + 1}: {repr(self.source[line_index + 1])}")
+
+# Monkey patch for debugging
+autopep8.FixPEP8.fix_w504 = debug_fix_w504
+
+# Test the WORKING case (without problematic comment)
+source_lines = [
+    'x = (1 |',
+    '     2)'
+]
+
+print("=== Working case (no comment on second line) ===")
+print("Original source:")
+for i, line in enumerate(source_lines):
+    print(f"{i+1}: {line}")
+
+# Create an instance and test
+contents = '\n'.join(source_lines) + '\n'
+fixer = autopep8.FixPEP8(None, None, contents)
+
+# Mock a result object as pycodestyle would provide
+result = {
+    'line': 1,  # 1-indexed line number
+    'column': 9  # position of the '|' operator
+}
+
+print(f"\nCalling fix_w504 with result: {result}")
+fixer.fix_w504(result)
+
+print("\nFixed source:")
+for i, line in enumerate(fixer.source):
+    print(f"{i+1}: {line}")
+
+# Try to compile the result
+fixed_code = ''.join(fixer.source)
+print(f"\nTrying to compile fixed code:")
+print(repr(fixed_code))
+try:
+    compile(fixed_code, '<test>', 'exec')
+    print("✓ Compilation successful!")
+except SyntaxError as e:
+    print(f"✗ Syntax error: {e}")

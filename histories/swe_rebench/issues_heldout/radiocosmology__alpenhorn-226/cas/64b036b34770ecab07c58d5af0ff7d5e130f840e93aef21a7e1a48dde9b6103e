@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the issue:
+Daemon should be able to delete suspect/corrupt files
+
+This script tests the current behavior and verifies that:
+1. Daemon only deletes files with has_file='Y' when wants_file='N'
+2. Daemon doesn't delete files with has_file='X' or has_file='M' even when wants_file='N'
+3. Daemon checks files with has_file='M' regardless of wants_file value
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import tempfile
+from unittest.mock import MagicMock, patch
+import peewee as pw
+
+from alpenhorn.db import database_proxy, connect
+from alpenhorn.db.storage import StorageGroup, StorageNode
+from alpenhorn.db.archive import ArchiveAcq, ArchiveFile, ArchiveFileCopy
+from alpenhorn.daemon.update import UpdateableNode
+
+
+def setup_test_db():
+    """Set up an in-memory test database."""
+    test_db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(test_db)
+    test_db.bind([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+    test_db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+
+
+def create_test_data():
+    """Create test data with various file states."""
+    # Create a storage group
+    group = StorageGroup.create(name="test_group")
+    
+    # Create a storage node
+    node = StorageNode.create(
+        name="test_node",
+        group=group,
+        avail_gb=100,
+        min_avail_gb=10,
+        storage_type="F",
+        active=True
+    )
+    
+    # Create an acquisition
+    acq = ArchiveAcq.create(name="test_acq")
+    
+    # Create files with different states
+    file_good = ArchiveFile.create(
+        name="good_file.dat",
+        acq=acq,
+        size_b=1024,
+        md5sum="dummy_md5_1"
+    )
+    
+    file_corrupt = ArchiveFile.create(
+        name="corrupt_file.dat",
+        acq=acq,
+        size_b=2048,
+        md5sum="dummy_md5_2"
+    )
+    
+    file_missing = ArchiveFile.create(
+        name="missing_file.dat",
+        acq=acq,
+        size_b=4096,
+        md5sum="dummy_md5_3"
+    )
+    
+    # Create file copies with different has_file/wants_file combinations
+    
+    # Good file copies
+    copy_good_keep = ArchiveFileCopy.create(
+        file=file_good,
+        node=node,
+        has_file="Y",
+        wants_file="Y"
+    )
+    
+    copy_good_maybe = ArchiveFileCopy.create(
+        file=file_good,
+        node=node,
+        has_file="Y",
+        wants_file="M"
+    )
+    
+    copy_good_delete = ArchiveFileCopy.create(
+        file=file_good,
+        node=node,
+        has_file="Y",
+        wants_file="N"
+    )
+    
+    # Corrupt file copies (should be deletable but currently aren't)
+    copy_corrupt_delete = ArchiveFileCopy.create(
+        file=file_corrupt,
+        node=node,
+        has_file="X",
+        wants_file="N"
+    )
+    
+    copy_corrupt_maybe = ArchiveFileCopy.create(
+        file=file_corrupt,
+        node=node,
+        has_file="X",
+        wants_file="M"
+    )
+    
+    # Missing file copies (should be deletable but currently aren't)
+    copy_missing_delete = ArchiveFileCopy.create(
+        file=file_missing,
+        node=node,
+        has_file="M",
+        wants_file="N"
+    )
+    
+    copy_missing_maybe = ArchiveFileCopy.create(
+        file=file_missing,
+        node=node,
+        has_file="M",
+        wants_file="M"
+    )
+    
+    return node, [
+        copy_good_keep, copy_good_maybe, copy_good_delete,
+        copy_corrupt_delete, copy_corrupt_maybe,
+        copy_missing_delete, copy_missing_maybe
+    ]
+
+
+def test_current_deletion_behavior():
+    """Test the current deletion behavior to show the issue."""
+    print("=== Testing Current Deletion Behavior ===")
+    
+    setup_test_db()
+    node, copies = create_test_data()
+    
+    # Create UpdateableNode
+    queue_mock = MagicMock()
+    unode = UpdateableNode(queue_mock, node)
+    
+    # Mock the IO delete method to capture what gets deleted
+    mock_delete = MagicMock()
+    
+    print("Testing under_min condition...")
+    # Force under_min condition to test the wants_file != 'Y' clause
+    node.avail_gb = 5
+    node.min_avail_gb = 10
+    node.save()
+    assert node.under_min
+    
+    with patch.object(unode.io, "delete", mock_delete):
+        unode.update_delete()
+    
+    # Check what was called
+    print(f"Delete method called {len(mock_delete.call_args_list)} times")
+    if mock_delete.called:
+        args, kwargs = mock_delete.call_args
+        copies_to_delete = args[0] if args else []
+        print(f"Copies sent to delete: {[f'{c.file.name}(has={c.has_file},want={c.wants_file})' for c in copies_to_delete]}")
+        
+        # Check if corrupt/missing files were deleted (they shouldn't be with current code)
+        corrupt_deleted = any(c.has_file in ['X', 'M'] for c in copies_to_delete)
+        print(f"Were corrupt/missing files deleted? {corrupt_deleted}")
+        if corrupt_deleted:
+            print("ERROR: Corrupt/missing files were deleted (this shouldn't happen with current code)")
+        else:
+            print("CORRECT: Only good files (has_file='Y') were considered for deletion")
+    
+    # Reset and test over_min condition
+    print("\nTesting over_min condition...")
+    node.avail_gb = 15
+    node.min_avail_gb = 10
+    node.save()
+    assert not node.under_min
+    
+    mock_delete.reset_mock()
+    
+    with patch.object(unode.io, "delete", mock_delete):
+        unode.update_delete()
+    
+    print(f"Delete method called {len(mock_delete.call_args_list)} times")
+    if mock_delete.called:
+        args, kwargs = mock_delete.call_args
+        copies_to_delete = args[0] if args else []
+        print(f"Copies sent to delete: {[f'{c.file.name}(has={c.has_file},want={c.wants_file})' for c in copies_to_delete]}")
+        
+        # Check if only wants_file='N' files were deleted
+        wants_n_deleted = [c for c in copies_to_delete if c.wants_file == 'N']
+        other_deleted = [c for c in copies_to_delete if c.wants_file != 'N']
+        print(f"Files with wants_file='N' deleted: {len(wants_n_deleted)}")
+        print(f"Files with wants_file!='N' deleted: {len(other_deleted)}")
+        
+        # Check if corrupt/missing files were deleted (they shouldn't be with current code)
+        corrupt_deleted = any(c.has_file in ['X', 'M'] for c in copies_to_delete)
+        print(f"Were corrupt/missing files deleted? {corrupt_deleted}")
+
+
+def test_current_checking_behavior():
+    """Test the current checking behavior to show the issue."""
+    print("\n=== Testing Current Checking Behavior ===")
+    
+    setup_test_db()
+    node, copies = create_test_data()
+    
+    # Create UpdateableNode
+    queue_mock = MagicMock()
+    unode = UpdateableNode(queue_mock, node)
+    
+    # Mock the IO check method to capture what gets checked
+    mock_check = MagicMock()
+    
+    print("Testing file checking behavior...")
+    
+    with patch.object(unode.io, "check", mock_check):
+        # This simulates the auto-check behavior in update()
+        for copy in ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == node, ArchiveFileCopy.has_file == "M"
+        ):
+            print(f"Checking copy: {copy.file.name}(has={copy.has_file},want={copy.wants_file})")
+            unode.io.check(copy)
+    
+    # Check what was called
+    print(f"Check method called {len(mock_check.call_args_list)} times")
+    if mock_check.called:
+        print("Files that were checked:")
+        for call_args in mock_check.call_args_list:
+            copy_arg = call_args[0][0] if call_args[0] else None
+            if copy_arg:
+                print(f"  {copy_arg.file.name}(has={copy_arg.has_file},want={copy_arg.wants_file})")
+                
+        # Check if files with has_file='M', wants_file='N' were checked (they shouldn't be)
+        checked_delete_candidates = []
+        for call_args in mock_check.call_args_list:
+            copy_arg = call_args[0][0] if call_args[0] else None
+            if copy_arg and copy_arg.wants_file == 'N':
+                checked_delete_candidates.append(copy_arg)
+        
+        if checked_delete_candidates:
+            print(f"WARNING: {len(checked_delete_candidates)} files with has_file='M', wants_file='N' were checked")
+            print("These should be skipped since they're going to be deleted anyway")
+        else:
+            print("CORRECT: No files with wants_file='N' were checked")
+
+
+if __name__ == "__main__":
+    test_current_deletion_behavior()
+    test_current_checking_behavior()
+    print("\n=== Reproduction Complete ===")
+    print("The script demonstrates the current behavior that needs to be fixed.")

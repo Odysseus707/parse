@@ -1,0 +1,127 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Script to test that the socket cleanup fix works correctly.
+"""
+
+import mock
+import gevent
+from greenswitch import esl
+
+
+def test_socket_cleanup_on_connect_failure_after_fix():
+    """Test that socket is properly cleaned up when connect() fails after our fix."""
+    
+    # Create a mock socket that works for sending but will have its response fail
+    mock_socket = mock.MagicMock()
+    mock_socket.send.return_value = None  # Send succeeds
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    
+    # Mock sock_file as well
+    mock_sock_file = mock.MagicMock()
+    session.sock_file = mock_sock_file
+    
+    print("Before connect() call:")
+    print(f"  session.connected: {session.connected}")
+    print(f"  session._outbound_connected: {session._outbound_connected}")
+    print(f"  socket send method called: {mock_socket.send.called}")
+    
+    # Simulate the condition where async_response.get() raises OutboundSessionHasGoneAway
+    def mock_send_that_raises_gone_away(data):
+        # First, simulate that the socket send works
+        if not session.connected:
+            raise esl.NotConnectedError()
+        async_response = gevent.event.AsyncResult()
+        session._commands_sent.append(async_response)
+        
+        # Actually send the data (this should succeed)
+        raw_msg = (data + session._EOL*2).encode('utf-8')
+        session.sock.send(raw_msg)
+        
+        # But then simulate that the response fails because session is gone
+        async_response.set_exception(esl.OutboundSessionHasGoneAway())
+        response = async_response.get()
+        return response
+    
+    # Try to connect - this should fail and raise OutboundSessionHasGoneAway
+    try:
+        with mock.patch.object(session, 'send', side_effect=mock_send_that_raises_gone_away):
+            session.connect()
+        print("ERROR: connect() should have raised an exception!")
+        assert False, "Expected OutboundSessionHasGoneAway exception"
+    except esl.OutboundSessionHasGoneAway:
+        print("SUCCESS: OutboundSessionHasGoneAway was raised as expected")
+    except Exception as e:
+        print(f"UNEXPECTED EXCEPTION: {type(e).__name__}: {e}")
+        raise
+    
+    print("\nAfter connect() call:")
+    print(f"  session.connected: {session.connected}")
+    print(f"  session._outbound_connected: {session._outbound_connected}")
+    print(f"  socket send method called: {mock_socket.send.called}")
+    
+    # Check if socket cleanup occurred - NOW IT SHOULD HAPPEN
+    print("\nChecking socket cleanup (AFTER FIX):")
+    print(f"  sock.close() called: {mock_socket.close.called}")
+    print(f"  sock_file.close() called: {mock_sock_file.close.called}")
+    
+    # With our fix, both close methods should be called
+    assert mock_socket.close.called, "sock.close() should have been called"
+    assert mock_sock_file.close.called, "sock_file.close() should have been called"
+    
+    print("\n✅ SUCCESS: Socket cleanup now happens correctly!")
+    
+    return session, mock_socket
+
+
+def test_successful_connect_still_works():
+    """Test that successful connect still works after our fix."""
+    
+    # Create a mock socket that works normally
+    mock_socket = mock.MagicMock()
+    mock_socket.send.return_value = None
+    
+    # Create an OutboundSession  
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    
+    # Mock the sock_file and send method to return a successful response
+    mock_sock_file = mock.MagicMock()
+    session.sock_file = mock_sock_file
+    
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'test': 'data'}
+    
+    with mock.patch.object(session, 'send', return_value=mock_response):
+        session.connect()
+        
+    print("Successful connect test (AFTER FIX):")
+    print(f"  session._outbound_connected: {session._outbound_connected}")
+    print(f"  session.session_data: {session.session_data}")
+    
+    # Successful connect should NOT trigger cleanup
+    print(f"  sock.close() called: {mock_socket.close.called}")
+    print(f"  sock_file.close() called: {mock_sock_file.close.called}")
+    
+    assert session._outbound_connected == True
+    assert not mock_socket.close.called, "sock.close() should NOT be called on success"
+    assert not mock_sock_file.close.called, "sock_file.close() should NOT be called on success"
+    
+    print("✅ SUCCESS: Successful connect still works without unnecessary cleanup!")
+
+
+if __name__ == "__main__":
+    print("=== Testing Socket Cleanup Fix ===")
+    
+    print("\n1. Testing successful connect still works:")
+    test_successful_connect_still_works()
+    
+    print("\n2. Testing failed connect now cleans up properly:")
+    test_socket_cleanup_on_connect_failure_after_fix()
+    
+    print("\n=== Fix Verification Complete ===")
+    print("✅ Both success and failure cases work correctly!")

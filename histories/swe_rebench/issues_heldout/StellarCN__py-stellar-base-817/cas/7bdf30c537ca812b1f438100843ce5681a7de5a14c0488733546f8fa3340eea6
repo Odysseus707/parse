@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to understand the struct parameter issue.
+"""
+
+from stellar_sdk import scval, xdr as stellar_xdr
+
+
+def test_current_implementation():
+    """Test the current implementation to see what gets generated."""
+    print("=== Testing Current Implementation ===")
+    
+    price_struct = scval.to_struct(
+        {
+            "source": scval.to_uint32(999),
+            "asset": scval.to_enum("Other", scval.to_symbol("TEST")),
+            "price": scval.to_int128(1),
+            "timestamp": scval.to_uint64(1699779449),
+        }
+    )
+    
+    price_list = [price_struct]
+    price_vec = scval.to_vec(price_list)
+    
+    print(f"Struct XDR: {price_struct.to_xdr()}")
+    print(f"Vector XDR: {price_vec.to_xdr()}")
+    
+    # Decode and re-encode to see if there are differences
+    decoded_struct = stellar_xdr.SCVal.from_xdr(price_struct.to_xdr())
+    reencoded_struct = decoded_struct.to_xdr()
+    
+    print(f"Re-encoded struct XDR: {reencoded_struct}")
+    print(f"XDRs equal: {price_struct.to_xdr() == reencoded_struct}")
+    
+    return price_vec
+
+
+def test_ordered_implementation():
+    """Test with explicit ordering to see if that makes a difference."""
+    print("\n=== Testing Ordered Implementation ===")
+    
+    # Create the map entries in a specific order
+    map_entries = [
+        stellar_xdr.SCMapEntry(
+            key=scval.to_symbol("source"), 
+            val=scval.to_uint32(999)
+        ),
+        stellar_xdr.SCMapEntry(
+            key=scval.to_symbol("asset"), 
+            val=scval.to_enum("Other", scval.to_symbol("TEST"))
+        ),
+        stellar_xdr.SCMapEntry(
+            key=scval.to_symbol("price"), 
+            val=scval.to_int128(1)
+        ),
+        stellar_xdr.SCMapEntry(
+            key=scval.to_symbol("timestamp"), 
+            val=scval.to_uint64(1699779449)
+        ),
+    ]
+    
+    # Create map directly
+    sc_map = stellar_xdr.SCMap(sc_map=map_entries)
+    price_struct = stellar_xdr.SCVal(
+        stellar_xdr.SCValType.SCV_MAP,
+        map=sc_map
+    )
+    
+    price_list = [price_struct]
+    price_vec = scval.to_vec(price_list)
+    
+    print(f"Ordered struct XDR: {price_struct.to_xdr()}")
+    print(f"Ordered vector XDR: {price_vec.to_xdr()}")
+    
+    return price_vec
+
+
+def compare_xdrs(vec1, vec2):
+    """Compare two XDR vectors."""
+    print("\n=== Comparing XDRs ===")
+    xdr1 = vec1.to_xdr()
+    xdr2 = vec2.to_xdr()
+    
+    print(f"Current implementation XDR: {xdr1}")
+    print(f"Ordered implementation XDR: {xdr2}")
+    print(f"XDRs are identical: {xdr1 == xdr2}")
+    
+    if xdr1 != xdr2:
+        print("XDRs differ!")
+        # Decode both and compare structure
+        decoded1 = stellar_xdr.SCVal.from_xdr(xdr1)
+        decoded2 = stellar_xdr.SCVal.from_xdr(xdr2)
+        
+        print("Analyzing differences...")
+        compare_scval_structure(decoded1, decoded2)
+
+
+def compare_scval_structure(val1, val2, path="root"):
+    """Recursively compare SCVal structures."""
+    if val1.type != val2.type:
+        print(f"Difference at {path}: types {val1.type} vs {val2.type}")
+        return
+        
+    if val1.type == stellar_xdr.SCValType.SCV_VEC:
+        if len(val1.vec.sc_vec) != len(val2.vec.sc_vec):
+            print(f"Difference at {path}: vec lengths {len(val1.vec.sc_vec)} vs {len(val2.vec.sc_vec)}")
+        else:
+            for i, (elem1, elem2) in enumerate(zip(val1.vec.sc_vec, val2.vec.sc_vec)):
+                compare_scval_structure(elem1, elem2, f"{path}[{i}]")
+    elif val1.type == stellar_xdr.SCValType.SCV_MAP:
+        if len(val1.map.sc_map) != len(val2.map.sc_map):
+            print(f"Difference at {path}: map lengths {len(val1.map.sc_map)} vs {len(val2.map.sc_map)}")
+            print("Entries in val1:")
+            for i, entry in enumerate(val1.map.sc_map):
+                print(f"  {i}: {entry.key.sym.sc_symbol.decode()} -> {entry.val.type}")
+            print("Entries in val2:")
+            for i, entry in enumerate(val2.map.sc_map):
+                print(f"  {i}: {entry.key.sym.sc_symbol.decode()} -> {entry.val.type}")
+        else:
+            # Compare entries by key
+            map1_dict = {entry.key.sym.sc_symbol.decode(): entry for entry in val1.map.sc_map}
+            map2_dict = {entry.key.sym.sc_symbol.decode(): entry for entry in val2.map.sc_map}
+            
+            for key in map1_dict:
+                if key in map2_dict:
+                    entry1 = map1_dict[key]
+                    entry2 = map2_dict[key]
+                    compare_scval_structure(entry1.val, entry2.val, f"{path}.{key}")
+                else:
+                    print(f"Key {key} missing in val2")
+
+
+def main():
+    vec1 = test_current_implementation()
+    vec2 = test_ordered_implementation()
+    compare_xdrs(vec1, vec2)
+
+
+if __name__ == "__main__":
+    main()

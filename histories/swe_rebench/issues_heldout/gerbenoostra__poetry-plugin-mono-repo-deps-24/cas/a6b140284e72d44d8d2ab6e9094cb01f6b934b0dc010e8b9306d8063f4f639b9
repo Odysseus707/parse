@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the pyproject.toml modification.
+"""
+
+import os
+import tempfile
+import tarfile
+import subprocess
+from pathlib import Path
+
+
+def create_test_structure_with_multiple_deps():
+    """Create a test structure with multiple types of dependencies."""
+    
+    # Create temporary directory structure
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_mono_repo_edge_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    # Create lib-a (path dependency)
+    lib_a_dir = temp_dir / "lib-a"
+    lib_a_dir.mkdir()
+    
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.0.1"
+description = "Test library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+    
+    # Create lib-b (regular dependency)
+    lib_b_dir = temp_dir / "lib-b" 
+    lib_b_dir.mkdir()
+    
+    lib_b_pyproject = lib_b_dir / "pyproject.toml"
+    lib_b_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-b"
+version = "1.2.3"
+description = "Test library B"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+    
+    # Create main package
+    main_dir = temp_dir / "main-package"
+    main_dir.mkdir()
+    
+    # Create a basic Python package structure
+    main_package_dir = main_dir / "main_package"
+    main_package_dir.mkdir()
+    (main_package_dir / "__init__.py").write_text('# Main package\n')
+    
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-package"
+version = "1.2.0"
+description = "Main package with mixed dependencies"
+authors = ["Test Author <test@example.com>"]
+packages = [{include = "main_package"}]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = { path = "../lib-a", develop = true }
+lib-b = "^1.2.0"
+requests = "^2.25.0"
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+    
+    # Create poetry.lock file with multiple dependencies
+    lock_file = main_dir / "poetry.lock"
+    lock_file.write_text("""[[package]]
+name = "lib-a"
+version = "0.0.1"
+description = "Test library A"
+category = "main"
+optional = false
+python-versions = "^3.8"
+develop = true
+
+[package.dependencies]
+python = "^3.8"
+
+[package.source]
+type = "directory"
+url = "../lib-a"
+
+[[package]]
+name = "lib-b"
+version = "1.2.3"
+description = "Test library B"
+category = "main"
+optional = false
+python-versions = "^3.8"
+
+[package.dependencies]
+python = "^3.8"
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+description = "Python HTTP for Humans."
+category = "main"
+optional = false
+python-versions = ">=3.7"
+
+[metadata]
+lock-version = "2.0"
+python-versions = "^3.8"
+content-hash = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+
+[metadata.files]
+lib-a = []
+lib-b = []
+requests = []
+""")
+    
+    return temp_dir, lib_a_dir, lib_b_dir, main_dir
+
+
+def test_multiple_dependencies():
+    """Test with multiple dependency types."""
+    
+    temp_dir, lib_a_dir, lib_b_dir, main_dir = create_test_structure_with_multiple_deps()
+    
+    try:
+        # Change to main package directory
+        original_cwd = os.getcwd()
+        os.chdir(main_dir)
+        
+        # Run poetry build command
+        print("Running poetry build with multiple dependencies...")
+        result = subprocess.run(
+            ["poetry", "build", "-vvv"],
+            capture_output=True,
+            text=True,
+            cwd=main_dir
+        )
+        
+        print("STDOUT:")
+        print(result.stdout)
+        print("STDERR:")  
+        print(result.stderr)
+        print(f"Return code: {result.returncode}")
+        
+        if result.returncode != 0:
+            print("❌ Build failed!")
+            return False
+            
+        # Check the built sdist
+        dist_dir = main_dir / "dist"
+        if not dist_dir.exists():
+            print("❌ Dist directory not created!")
+            return False
+            
+        sdist_files = list(dist_dir.glob("*.tar.gz"))
+        if not sdist_files:
+            print("❌ No sdist files found!")
+            return False
+            
+        sdist_path = sdist_files[0]
+        print(f"Found sdist: {sdist_path}")
+        
+        # Extract and check pyproject.toml content
+        with tarfile.open(sdist_path, "r:gz") as tar:
+            # Extract pyproject.toml content
+            pyproject_member = None
+            for member in tar.getnames():
+                if member.endswith("/pyproject.toml"):
+                    pyproject_member = member
+                    break
+            
+            if pyproject_member:
+                print(f"\nFound pyproject.toml: {pyproject_member}")
+                content = tar.extractfile(pyproject_member).read().decode('utf-8')
+                print("Content of pyproject.toml in sdist:")
+                print("=" * 50)
+                print(content)
+                print("=" * 50)
+                
+                # Check that path dependency was replaced
+                if 'lib-a = "~=0.0.1"' in content and 'path = "../lib-a"' not in content:
+                    print("✅ Path dependency lib-a was correctly replaced")
+                else:
+                    print("❌ Path dependency lib-a was not correctly replaced")
+                    return False
+                    
+                # Check that regular dependencies were preserved
+                if 'lib-b = "^1.2.0"' in content:
+                    print("✅ Regular dependency lib-b was preserved")
+                else:
+                    print("❌ Regular dependency lib-b was incorrectly modified")
+                    return False
+                    
+                if 'requests = "^2.25.0"' in content:
+                    print("✅ Regular dependency requests was preserved")
+                else:
+                    print("❌ Regular dependency requests was incorrectly modified")
+                    return False
+                
+                return True
+            else:
+                print("❌ No pyproject.toml found in sdist")
+                return False
+                
+    finally:
+        os.chdir(original_cwd)
+        # Cleanup
+        import shutil
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    print("Testing edge cases with multiple dependencies...")
+    success = test_multiple_dependencies()
+    if success:
+        print("\n✅ Edge case testing successful!")
+    else:
+        print("\n💥 Edge case testing failed!")

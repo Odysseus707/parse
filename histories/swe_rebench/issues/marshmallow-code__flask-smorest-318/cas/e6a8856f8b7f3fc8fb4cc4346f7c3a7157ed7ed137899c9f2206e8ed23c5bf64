@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix for HTTP status codes that should not have content.
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+import http
+
+
+def test_problematic_status_codes():
+    """Test that problematic status codes are correctly documented without content"""
+    print("=== Testing Problematic Status Codes Fix ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint that references problematic status codes
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/', methods=['GET'])
+    @blp.alt_response(100, description="Continue response")
+    @blp.alt_response(204, description="No content response") 
+    @blp.alt_response(304, description="Not modified response")
+    def test_func():
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Force resolution of lazy components by accessing them through an operation
+        paths = spec_dict.get('paths', {})
+        if '/test/' in paths and 'get' in paths['/test/']:
+            operation = paths['/test/']['get']
+            responses = operation.get('responses', {})
+            
+            print("Operation responses that reference components:")
+            for status_code, response_ref in responses.items():
+                if isinstance(response_ref, dict) and '$ref' in response_ref:
+                    print(f"  {status_code}: {response_ref}")
+                    
+                    # Resolve the reference to see the actual component
+                    ref_path = response_ref['$ref'].replace('#/', '').split('/')
+                    ref_content = spec_dict
+                    try:
+                        for part in ref_path:
+                            ref_content = ref_content[part]
+                        print(f"    Resolved: {json.dumps(ref_content, indent=2)}")
+                        
+                        # Check if it has content (should not for problematic codes)
+                        has_content = 'content' in ref_content
+                        status_name = ref_path[-1]  # Last part is the status name
+                        
+                        if status_name in ['CONTINUE', 'NO_CONTENT', 'NOT_MODIFIED']:
+                            if has_content:
+                                print(f"    ❌ WRONG: {status_name} should not have content!")
+                            else:
+                                print(f"    ✅ CORRECT: {status_name} has no content")
+                        else:
+                            print(f"    ℹ️  INFO: {status_name} may have content (not checked)")
+                            
+                    except KeyError as e:
+                        print(f"    ⚠️  Could not resolve reference: {e}")
+
+
+def test_all_problematic_codes_directly():
+    """Test by directly checking if components exist and are correct"""
+    print("\n=== Direct Component Check ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a minimal blueprint
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/')
+    def test_func():
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # The components are lazy-loaded, so we need to force their creation
+        # by accessing the spec components directly
+        problem_codes = {
+            100: 'CONTINUE',
+            101: 'SWITCHING_PROTOCOLS', 
+            102: 'PROCESSING',
+            103: 'EARLY_HINTS',
+            204: 'NO_CONTENT',
+            304: 'NOT_MODIFIED'
+        }
+        
+        print("Checking problematic status code components:")
+        components = spec_dict.get('components', {})
+        responses = components.get('responses', {})
+        
+        for code, name in problem_codes.items():
+            # Access the component to force its lazy loading
+            try:
+                # This should trigger lazy loading
+                component = api.spec.components.responses[name]
+                # Now check what's actually in the spec dict
+                if name in responses:
+                    response_def = responses[name]
+                    has_content = 'content' in response_def
+                    print(f"  {code} ({name}): {'Has content' if has_content else 'No content'}")
+                    if has_content:
+                        print(f"    ❌ INCORRECT: {json.dumps(response_def)}")
+                    else:
+                        print(f"    ✅ CORRECT: {json.dumps(response_def)}")
+                else:
+                    print(f"  {code} ({name}): Not found in components")
+            except Exception as e:
+                print(f"  {code} ({name}): Error accessing component - {e}")
+
+
+def test_normal_status_codes_still_have_content():
+    """Verify that normal status codes still get ErrorSchema content"""
+    print("\n=== Testing Normal Status Codes Still Have Content ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Force some normal error responses to be loaded
+    blp = Blueprint('test', 'test', url_prefix='/test')
+    
+    @blp.route('/')
+    @blp.alt_response(400, description="Bad Request")
+    @blp.alt_response(500, description="Internal Server Error")
+    def test_func():
+        return {'message': 'Hello World'}
+    
+    api.register_blueprint(blp)
+    
+    # Generate OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check that normal error responses still have content
+        normal_codes = {
+            400: 'BAD_REQUEST',
+            500: 'INTERNAL_SERVER_ERROR'
+        }
+        
+        components = spec_dict.get('components', {})
+        responses = components.get('responses', {})
+        
+        print("Checking normal status code components:")
+        for code, name in normal_codes.items():
+            if name in responses:
+                response_def = responses[name]
+                has_content = 'content' in response_def
+                print(f"  {code} ({name}): {'Has content' if has_content else 'No content'}")
+                if has_content:
+                    print(f"    ✅ CORRECT: Has Error schema content")
+                else:
+                    print(f"    ❌ WRONG: Should have content")
+            else:
+                print(f"  {code} ({name}): Not found")
+
+
+if __name__ == '__main__':
+    test_problematic_status_codes()
+    test_all_problematic_codes_directly()
+    test_normal_status_codes_still_have_content()

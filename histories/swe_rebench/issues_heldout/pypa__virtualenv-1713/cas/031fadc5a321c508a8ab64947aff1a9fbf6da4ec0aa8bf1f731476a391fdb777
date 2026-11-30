@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Final verification that the --no-* flags issue is fixed.
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, and return code."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout.strip():
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr.strip():
+        print(f"STDERR:\n{result.stderr}")
+    print()
+    return result
+
+
+def main():
+    print("=" * 70)
+    print("FINAL VERIFICATION: --no-pip, --no-wheel, --no-setuptools flags")
+    print("=" * 70)
+    
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        print(f"Working in: {tmp_path}")
+        
+        # Create first environment (simulating the GitHub issue steps)
+        print("Step 1: Create first environment")
+        one_env = tmp_path / "one"
+        result = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if result.returncode != 0:
+            print("❌ Failed to create first environment")
+            return 1
+            
+        # Install virtualenv in first environment
+        print("Step 2: Install virtualenv in first environment")
+        result = run_cmd([str(one_env / "bin" / "python"), "-m", "pip", "install", "virtualenv"])
+        if result.returncode != 0:
+            print("❌ Failed to install virtualenv in first environment")
+            return 1
+            
+        # Test the exact scenario from GitHub issue
+        print("Step 3: Create second environment with --no-pip from first environment")
+        two_env = tmp_path / "two"
+        result = run_cmd([str(one_env / "bin" / "python"), "-m", "virtualenv", str(two_env), "--no-pip", "-v"])
+        if result.returncode != 0:
+            print("❌ Failed to create second environment")
+            return 1
+            
+        # THE KEY TEST: Check if pip is installed despite --no-pip
+        print("Step 4: Verify pip is NOT installed")
+        result = run_cmd([str(two_env / "bin" / "python"), "-m", "pip", "--version"])
+        
+        if result.returncode == 0:
+            print("❌ ISSUE STILL EXISTS: pip is installed despite --no-pip!")
+            print("This would be the bug described in the GitHub issue.")
+            return 1
+        else:
+            print("✅ SUCCESS: pip correctly NOT installed with --no-pip")
+            print("The GitHub issue has been FIXED!")
+            
+        # Additional comprehensive verification
+        print("\n" + "=" * 70)
+        print("COMPREHENSIVE VERIFICATION OF ALL FLAGS")
+        print("=" * 70)
+        
+        test_cases = [
+            ("no_pip_env", ["--no-pip"], ["pip"], ["setuptools", "wheel"]),
+            ("no_setuptools_env", ["--no-setuptools"], ["setuptools"], ["pip", "wheel"]),
+            ("no_wheel_env", ["--no-wheel"], ["wheel"], ["pip", "setuptools"]),
+            ("no_pip_setuptools_env", ["--no-pip", "--no-setuptools"], ["pip", "setuptools"], ["wheel"]),
+            ("all_disabled_env", ["--no-pip", "--no-setuptools", "--no-wheel"], ["pip", "setuptools", "wheel"], []),
+        ]
+        
+        all_tests_passed = True
+        
+        for env_name, flags, should_be_absent, should_be_present in test_cases:
+            print(f"\n--- Testing {' '.join(flags)} ---")
+            env_path = tmp_path / env_name
+            result = run_cmd([str(one_env / "bin" / "python"), "-m", "virtualenv", str(env_path)] + flags)
+            
+            if result.returncode != 0:
+                print(f"❌ Failed to create environment with {' '.join(flags)}")
+                all_tests_passed = False
+                continue
+                
+            # Check packages that should be ABSENT
+            for package in should_be_absent:
+                result = run_cmd([str(env_path / "bin" / "python"), "-c", f"import {package}"])
+                if result.returncode == 0:
+                    print(f"❌ {package} should NOT be installed but is!")
+                    all_tests_passed = False
+                else:
+                    print(f"✅ {package} correctly NOT installed")
+            
+            # Check packages that should be PRESENT
+            for package in should_be_present:
+                result = run_cmd([str(env_path / "bin" / "python"), "-c", f"import {package}"])
+                if result.returncode != 0:
+                    print(f"❌ {package} should be installed but is NOT!")
+                    all_tests_passed = False
+                else:
+                    print(f"✅ {package} correctly installed")
+        
+        print("\n" + "=" * 70)
+        if all_tests_passed:
+            print("🎉 ALL TESTS PASSED!")
+            print("✅ The --no-pip, --no-wheel, --no-setuptools flags are WORKING CORRECTLY")
+            print("✅ The GitHub issue has been RESOLVED")
+            return 0
+        else:
+            print("❌ SOME TESTS FAILED!")
+            return 1
+
+
+if __name__ == "__main__":
+    exit(main())

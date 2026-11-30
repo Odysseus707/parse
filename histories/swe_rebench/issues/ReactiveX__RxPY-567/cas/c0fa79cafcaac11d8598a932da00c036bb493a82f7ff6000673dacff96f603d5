@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Test script to verify the deadlock fix works properly."""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+
+print("Testing AsyncIOThreadSafeScheduler deadlock fix...")
+
+loop = asyncio.get_event_loop()
+scheduler = AsyncIOThreadSafeScheduler(loop)
+
+src = Subject()
+
+messages_received = []
+
+def log_and_push_another_one(msg):
+    print(f"Processing: {msg}")
+    messages_received.append(msg)
+    
+    # Push back to same source - this used to cause deadlock
+    if len(messages_received) < 3:  # Limit to 3 messages
+        src.on_next(msg + "0")
+    print(f'Done processing: {msg}')
+
+# Test with two delays in sequence (the original problematic case)
+obs = src.pipe(ops.delay(0.05, scheduler=scheduler), ops.delay(0.05, scheduler=scheduler))
+subscription = obs.subscribe(log_and_push_another_one)
+
+# Start the process
+loop.call_soon(src.on_next, "Test")
+
+print("Running event loop for 2 seconds...")
+
+# Stop after 2 seconds to verify no deadlock
+def stop_test():
+    print(f"Test completed. Messages received: {len(messages_received)}")
+    print(f"Messages: {messages_received}")
+    loop.stop()
+
+loop.call_later(2.0, stop_test)
+loop.run_forever()
+
+print("SUCCESS: No deadlock detected!")
+
+# Additional test - test direct scheduler usage
+print("\nTesting direct scheduler usage...")
+
+scheduler2 = AsyncIOThreadSafeScheduler(loop)
+called = []
+
+def simple_action(scheduler, state):
+    called.append(True)
+    print("Simple action executed")
+
+# Schedule and immediately dispose
+disposable = scheduler2.schedule(simple_action)
+disposable.dispose()
+
+# Schedule relative and dispose
+disposable2 = scheduler2.schedule_relative(0.1, simple_action)
+disposable2.dispose()
+
+print("Direct scheduler tests completed successfully!")
+
+loop.close()

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Simple test to verify the fix works at the _BodyCollector level.
+"""
+
+from twisted.internet import defer
+from treq.content import _BodyCollector
+
+
+class FailingCollector:
+    def __init__(self):
+        self.call_count = 0
+        
+    def __call__(self, data):
+        self.call_count += 1
+        if self.call_count >= 1:
+            raise RuntimeError("Collector failed")
+
+
+class MockTransport:
+    def __init__(self):
+        self.lose_connection_called = False
+        
+    def loseConnection(self):
+        self.lose_connection_called = True
+        print("✓ Transport.loseConnection() called")
+
+
+def test_body_collector_exception_handling():
+    """Test that _BodyCollector closes transport on collector exception."""
+    
+    print("Testing _BodyCollector exception handling...")
+    
+    # Setup
+    finished_deferred = defer.Deferred()
+    failing_collector = FailingCollector()
+    body_collector = _BodyCollector(finished_deferred, failing_collector)
+    
+    # Connect transport
+    transport = MockTransport()
+    body_collector.makeConnection(transport)
+    
+    # Test - this should trigger our exception handling
+    try:
+        body_collector.dataReceived(b"test data")
+        print("ERROR: Expected exception was not raised")
+        return False
+    except RuntimeError as e:
+        if str(e) == "Collector failed":
+            print("✓ Collector exception properly propagated")
+        else:
+            print(f"✗ Unexpected exception: {e}")
+            return False
+    
+    # Verify transport was closed
+    if transport.lose_connection_called:
+        print("✓ Transport was closed on collector exception")
+        return True
+    else:
+        print("✗ Transport was NOT closed on collector exception")
+        return False
+
+
+def test_body_collector_normal_operation():
+    """Test that _BodyCollector works normally when collector succeeds."""
+    
+    print("\nTesting _BodyCollector normal operation...")
+    
+    # Setup
+    finished_deferred = defer.Deferred()
+    data_collected = []
+    normal_collector = lambda data: data_collected.append(data)
+    body_collector = _BodyCollector(finished_deferred, normal_collector)
+    
+    # Connect transport
+    transport = MockTransport()
+    body_collector.makeConnection(transport)
+    
+    # Test normal operation
+    body_collector.dataReceived(b"data1")
+    body_collector.dataReceived(b"data2")
+    
+    # Verify data was collected
+    if data_collected == [b"data1", b"data2"]:
+        print("✓ Data properly collected in normal case")
+    else:
+        print(f"✗ Data collection failed: {data_collected}")
+        return False
+    
+    # Verify transport was NOT closed
+    if not transport.lose_connection_called:
+        print("✓ Transport correctly left open in normal case")
+        return True
+    else:
+        print("✗ Transport was incorrectly closed in normal case")
+        return False
+
+
+if __name__ == "__main__":
+    test1_passed = test_body_collector_exception_handling()
+    test2_passed = test_body_collector_normal_operation()
+    
+    print(f"\n=== RESULTS ===")
+    print(f"Exception handling test: {'PASS' if test1_passed else 'FAIL'}")
+    print(f"Normal operation test: {'PASS' if test2_passed else 'FAIL'}")
+    
+    if test1_passed and test2_passed:
+        print("🎉 All tests passed!")
+    else:
+        print("❌ Some tests failed!")

@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue with default value followed by non-default value in operation signature.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def test_reproduce_issue():
+    """Test that reproduces the reported issue."""
+    
+    print("Testing the reported issue...")
+    
+    # Create parameters that demonstrate the problem:
+    # 1. A required parameter WITH a default value (this will have a default in signature)
+    # 2. A required parameter WITHOUT a default value (this will NOT have a default in signature)
+    
+    required_param_with_default = get_parameter(
+        name="required_param_with_default",
+        required=True,
+        default_value="some_default_value"
+    )
+    
+    required_param_without_default = get_parameter(
+        name="required_param_without_default", 
+        required=True
+    )
+    
+    # Put the parameter with default value FIRST (as would happen in problematic case)
+    parameter_list = [required_param_with_default, required_param_without_default]
+    
+    pl = ParameterList(parameter_list)
+    
+    print("\nParameters in input order:")
+    for i, param in enumerate(parameter_list):
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: required={param.required}, "
+              f"client_default_value={param.client_default_value}, "
+              f"has_default_in_signature={has_default_in_signature}")
+    
+    print("\nParameters after sorting by current logic:")
+    for i, param in enumerate(pl.method):
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: required={param.required}, "
+              f"client_default_value={param.client_default_value}, "
+              f"has_default_in_signature={has_default_in_signature}")
+        
+        # Show what the actual signature would look like
+        sync_sig = param.sync_method_signature
+        print(f"      Signature: {sync_sig}")
+    
+    print("\nFull method signature would be:")
+    signatures = pl.sync_method_signature
+    full_signature = ",\n    ".join(["self"] + signatures + ["**kwargs"])
+    print(f"def test_method(\n    {full_signature}\n):")
+    
+    # Check if we have the problematic ordering
+    # (parameter with default in signature followed by parameter without default in signature)
+    method_params = pl.method
+    for i in range(len(method_params) - 1):
+        current_param = method_params[i]
+        next_param = method_params[i + 1]
+        
+        current_has_default = (current_param._default_value()[0] is not None or not current_param.required)
+        next_has_default = (next_param._default_value()[0] is not None or not next_param.required)
+        
+        if current_has_default and not next_has_default:
+            print(f"\n❌ ISSUE FOUND: Parameter '{current_param.serialized_name}' (with default) "
+                  f"is followed by '{next_param.serialized_name}' (without default)")
+            print("This would cause a Python SyntaxError!")
+            return False
+    
+    print("\n✅ No issue found - parameters are correctly ordered")
+    return True
+
+
+def test_edge_cases():
+    """Test additional edge cases."""
+    
+    print("\n\nTesting edge cases...")
+    
+    # Case 1: Non-required parameter (should act like it has default None)
+    required_param = get_parameter(
+        name="required_param",
+        required=True
+    )
+    
+    optional_param = get_parameter(
+        name="optional_param",
+        required=False  # This makes it have default None in signature
+    )
+    
+    # Put optional param first
+    parameter_list = [optional_param, required_param]
+    pl = ParameterList(parameter_list)
+    
+    print("\nEdge case - Optional parameter followed by required parameter:")
+    print("Input order:")
+    for i, param in enumerate(parameter_list):
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: required={param.required}, "
+              f"has_default_in_signature={has_default_in_signature}")
+    
+    print("Output order:")
+    for i, param in enumerate(pl.method):
+        default_val, default_decl, type_annot = param._default_value()
+        has_default_in_signature = (default_val is not None or not param.required)
+        print(f"  {i+1}. {param.serialized_name}: required={param.required}, "
+              f"has_default_in_signature={has_default_in_signature}")
+    
+    # Check for the issue
+    method_params = pl.method
+    for i in range(len(method_params) - 1):
+        current_param = method_params[i]
+        next_param = method_params[i + 1]
+        
+        current_has_default = (current_param._default_value()[0] is not None or not current_param.required)
+        next_has_default = (next_param._default_value()[0] is not None or not next_param.required)
+        
+        if current_has_default and not next_has_default:
+            print(f"❌ EDGE CASE ISSUE: Parameter '{current_param.serialized_name}' (with default) "
+                  f"is followed by '{next_param.serialized_name}' (without default)")
+            return False
+            
+    print("✅ Edge case handled correctly")
+    return True
+
+
+if __name__ == "__main__":
+    success1 = test_reproduce_issue()
+    success2 = test_edge_cases()
+    
+    if not success1 or not success2:
+        print("\n🔥 ISSUE REPRODUCED - The bug exists!")
+        sys.exit(1)
+    else:
+        print("\n✅ All tests passed - no issues found")
+        sys.exit(0)

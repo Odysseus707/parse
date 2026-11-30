@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+
+import sys
+import os
+import re
+sys.path.insert(0, '/workspace/yt-dlp__yt-dlp__2024.12')
+
+from yt_dlp.extractor.youtube import YoutubeIE
+
+def test_original_issue_scenario():
+    """Test that reproduces and verifies the fix for the original issue"""
+    
+    print("=== Final Verification Test ===")
+    print("Testing the specific scenario from the issue report...")
+    
+    # Simulate the problematic JavaScript that would cause the original bug
+    problematic_js_examples = [
+        # This is the type of JS that caused the original error
+        'c&&d.set(a,encodeURIComponent(decodeURIComponent(b)));',
+        's&&f.set(x,encodeURIComponent(encodeURIComponent(y)));',
+        # More realistic examples based on YouTube's player structure
+        'c&&a.set(b,encodeURIComponent(decodeURIComponent(signature)));',
+    ]
+    
+    # Legitimate signature functions that should still be detected
+    legitimate_js_examples = [
+        'c&&d.set(a,encodeURIComponent(realSignatureFunction(b)));',
+        's&&f.set(x,encodeURIComponent(actualDecryptFunc(y)));',
+        'c&&a.set(b,encodeURIComponent(properSigHandler(signature)));',
+    ]
+    
+    # Test using the actual _parse_sig_js method patterns
+    extractor = YoutubeIE()
+    
+    # Get the fixed patterns from our implementation
+    fixed_patterns = [
+        r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?!(?:en|de)codeURIComponent\b)(?P<sig>[a-zA-Z0-9$]+)\(',
+        r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?!(?:en|de)codeURIComponent\b)(?P<sig>[a-zA-Z0-9$]+)\(',
+    ]
+    
+    print("\n1. Testing that problematic cases are now rejected:")
+    all_rejected = True
+    for js_example in problematic_js_examples:
+        rejected_by_both = True
+        for pattern in fixed_patterns:
+            match = re.search(pattern, js_example)
+            if match:
+                sig = match.group('sig')
+                print(f"   ✗ Pattern matched '{js_example}' -> captured '{sig}' (should be rejected!)")
+                rejected_by_both = False
+                all_rejected = False
+        if rejected_by_both:
+            print(f"   ✓ Correctly rejected '{js_example}'")
+    
+    print("\n2. Testing that legitimate cases are still captured:")
+    all_captured = True
+    expected_functions = ['realSignatureFunction', 'actualDecryptFunc', 'properSigHandler']
+    for i, js_example in enumerate(legitimate_js_examples):
+        captured_by_any = False
+        expected_func = expected_functions[i]
+        for pattern in fixed_patterns:
+            match = re.search(pattern, js_example)
+            if match:
+                sig = match.group('sig')
+                if sig == expected_func:
+                    print(f"   ✓ '{js_example}' -> correctly captured '{sig}'")
+                    captured_by_any = True
+                    break
+                else:
+                    print(f"   ? '{js_example}' -> captured '{sig}' (expected '{expected_func}')")
+                    captured_by_any = True
+        if not captured_by_any:
+            print(f"   ✗ Failed to capture function from '{js_example}'")
+            all_captured = False
+    
+    print("\n=== Results ===")
+    if all_rejected and all_captured:
+        print("✅ SUCCESS: Fix correctly handles both problematic and legitimate cases")
+        print("✅ The original 'decodeURIComponent' capture bug is resolved")
+        print("✅ Backward compatibility is maintained")
+        return True
+    else:
+        print("❌ FAILURE: Fix needs adjustment")
+        if not all_rejected:
+            print("   - Still capturing problematic function names")
+        if not all_captured:
+            print("   - Breaking legitimate function detection")
+        return False
+
+def test_regex_improvement():
+    """Demonstrate the improvement in regex logic"""
+    
+    print("\n=== Regex Improvement Demonstration ===")
+    
+    # The old problematic pattern
+    old_pattern = r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>[a-zA-Z0-9$]+)\('
+    
+    # The improved pattern with negative lookahead
+    new_pattern = r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?!(?:en|de)codeURIComponent\b)(?P<sig>[a-zA-Z0-9$]+)\('
+    
+    test_case = 'c&&d.set(a,encodeURIComponent(decodeURIComponent(b)))'
+    
+    print(f"Test case: {test_case}")
+    
+    # Test old pattern
+    old_match = re.search(old_pattern, test_case)
+    if old_match:
+        old_sig = old_match.group('sig')
+        print(f"❌ Old pattern captures: '{old_sig}' (WRONG!)")
+    else:
+        print("   Old pattern: No match")
+    
+    # Test new pattern
+    new_match = re.search(new_pattern, test_case)
+    if new_match:
+        new_sig = new_match.group('sig')
+        print(f"   New pattern captures: '{new_sig}'")
+    else:
+        print("✅ New pattern: Correctly rejects (No match)")
+        
+    # Test with legitimate function
+    legit_case = 'c&&d.set(a,encodeURIComponent(realSigFunction(b)))'
+    print(f"\nLegitimate case: {legit_case}")
+    
+    old_match = re.search(old_pattern, legit_case)
+    new_match = re.search(new_pattern, legit_case)
+    
+    expected = 'realSigFunction'
+    if old_match and new_match:
+        old_sig = old_match.group('sig')
+        new_sig = new_match.group('sig')
+        if old_sig == expected and new_sig == expected:
+            print(f"✅ Both patterns correctly capture: '{expected}'")
+        else:
+            print(f"   Old: '{old_sig}', New: '{new_sig}', Expected: '{expected}'")
+
+if __name__ == '__main__':
+    success = test_original_issue_scenario()
+    test_regex_improvement()
+    
+    if success:
+        print("\n🎉 VERIFICATION COMPLETE: Fix successfully resolves the issue!")
+        sys.exit(0)
+    else:
+        print("\n💥 VERIFICATION FAILED: Fix needs more work!")
+        sys.exit(1)

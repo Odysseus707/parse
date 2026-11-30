@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Exact reproducer from the issue description, adapted to work with mocks
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+
+# Add the current directory to Python path to import the local artifactory module
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from unittest.mock import patch
+from artifactory import ArtifactoryPath
+
+
+def main():
+    # Create a tarball to explode (like in the original reproducer)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Create test file and tarball
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        with open(test_file, 'w') as f:
+            f.write("test content")
+        
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+
+        # Mock ArtifactoryPath to avoid real HTTP calls
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put, \
+             patch('artifactory._ArtifactoryAccessor.is_dir') as mock_is_dir, \
+             patch('artifactory._ArtifactoryAccessor.get_properties') as mock_get_props, \
+             patch('artifactory._ArtifactoryAccessor.set_properties') as mock_set_props:
+            
+            # Setup mocks
+            mock_put.return_value = ('{"created":"2023-01-01"}', 201)
+            mock_is_dir.return_value = False
+            mock_get_props.return_value = {}
+            mock_set_props.return_value = None
+
+            # This is the exact code from the issue reproducer
+            artifactory_path = ArtifactoryPath(
+                "http://dummy-artifactory/artifactory/test-repo/test.tar"
+            )
+            
+            # This used to fail with "Unsupported archive extension: 'tar.architecture=amd64'"
+            # but should now work with our fix
+            try:
+                artifactory_path.deploy_file(
+                    tar_file, explode_archive=True, parameters={"deb.architecture": "amd64"}
+                )
+                print("✅ SUCCESS: The issue has been FIXED!")
+                print("deploy_file with explode_archive=True and parameters works correctly.")
+                
+                # Verify the fix worked as expected
+                deployment_url = mock_put.call_args[0][0]
+                deployment_headers = mock_put.call_args[1]['headers']
+                
+                print(f"\nDeployment details:")
+                print(f"  URL: {deployment_url}")
+                print(f"  Headers: {deployment_headers}")
+                
+                if 'X-Explode-Archive' in deployment_headers and ';' not in deployment_url:
+                    print("  ✅ Correctly separated deployment and parameters")
+                else:
+                    print("  ❌ Fix not applied correctly")
+                    return False
+                    
+                if mock_set_props.called:
+                    print("  ✅ Parameters set as properties after deployment")
+                else:
+                    print("  ❌ Parameters not set")
+                    return False
+                    
+                return True
+                    
+            except RuntimeError as e:
+                if "Unsupported archive extension" in str(e):
+                    print("❌ FAILURE: The issue still exists!")
+                    print(f"Error: {e}")
+                    return False
+                else:
+                    print(f"❌ FAILURE: Unexpected error: {e}")
+                    return False
+            except Exception as e:
+                print(f"❌ FAILURE: Unexpected exception: {type(e).__name__}: {e}")
+                return False
+
+
+if __name__ == "__main__":
+    print("Running exact reproducer from issue description...")
+    success = main()
+    if success:
+        print("\n🎉 The fix is working correctly!")
+        sys.exit(0)
+    else:
+        print("\n💥 The issue is not fixed!")
+        sys.exit(1)

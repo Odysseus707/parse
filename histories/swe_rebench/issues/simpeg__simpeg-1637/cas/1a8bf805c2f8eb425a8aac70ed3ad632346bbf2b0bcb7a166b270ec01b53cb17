@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Debug by adding prints to the projection method temporarily.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+# Monkey patch the _project_to_data method to add debugging
+def debug_project_to_data(self, v):
+    print(f"DEBUG _project_to_data called with v.shape: {v.shape}")
+    i_dat = 0
+    i_v = 0
+    if v.ndim == 1:
+        out = np.zeros(self.survey.nD)
+    else:
+        out = np.zeros((self.survey.nD, v.shape[1]))
+    print(f"Created output array with shape: {out.shape}")
+    
+    for src in self.survey.source_list:
+        class_name = type(src).__name__
+        is_wire_loop = class_name == "LineCurrent"
+        print(f"Processing source {class_name}")
+        
+        for i_rx, rx in enumerate(src.receiver_list):
+            i_dat_p1 = i_dat + rx.nD
+            i_v_p1 = i_v + rx.locations.shape[0]
+            v_slice = v[i_v:i_v_p1]
+            
+            print(f"  Receiver {i_rx}: nD={rx.nD}, locations.shape={rx.locations.shape}")
+            print(f"    i_dat={i_dat}, i_dat_p1={i_dat_p1}")
+            print(f"    i_v={i_v}, i_v_p1={i_v_p1}")  
+            print(f"    v_slice.shape: {v_slice.shape}")
+            
+            if isinstance(rx, fdem.receivers.PointMagneticFieldSecondary):
+                if rx.data_type == "ppm":
+                    print(f"    Processing PPM data")
+                    if is_wire_loop:
+                        raise NotImplementedError(
+                            "Primary field for LineCurrent has not been implemented"
+                        )
+                    h_primary = src.hPrimary(self)[i_rx]
+                    print(f"    h_primary.shape: {h_primary.shape if hasattr(h_primary, 'shape') else 'scalar'}")
+                    print(f"    h_primary value: {h_primary}")
+                    
+                    if v_slice.ndim == 2:
+                        print(f"    2D v_slice division")
+                        try:
+                            v_slice_copy = v_slice.copy()
+                            divisor = h_primary[:, None]
+                            print(f"    divisor shape: {divisor.shape}")
+                            result = v_slice_copy / divisor
+                            print(f"    division result shape: {result.shape}")
+                            v_slice[:] = result
+                        except Exception as e:
+                            print(f"    2D division failed: {e}")
+                    else:
+                        print(f"    1D v_slice division")
+                        try:
+                            v_slice_copy = v_slice.copy()
+                            divisor = h_primary
+                            print(f"    divisor shape: {divisor.shape if hasattr(divisor, 'shape') else 'scalar'}")
+                            result = v_slice_copy / divisor
+                            print(f"    division result shape: {result.shape if hasattr(result, 'shape') else 'scalar'}")
+                            v_slice[:] = result
+                        except Exception as e:
+                            print(f"    1D division failed: {e}")
+                    v_slice *= 1e6
+                    print(f"    After scaling, v_slice.shape: {v_slice.shape}")
+            elif isinstance(rx, fdem.receivers.PointMagneticField):
+                print(f"    Processing Field data")
+                if is_wire_loop:
+                    raise NotImplementedError(
+                        "Primary field for LineCurrent has not been implemented"
+                    )
+                if v_slice.ndim == 2:
+                    pass
+                else:
+                    v_slice += src.hPrimary(self)[i_rx]
+
+            print(f"    Final v_slice.shape: {v_slice.shape}")
+            print(f"    Assignment target out[{i_dat}:{i_dat_p1}].shape: {out[i_dat:i_dat_p1].shape}")
+            
+            try:
+                if rx.component == "both":
+                    print(f"    Component 'both'")
+                    out[i_dat:i_dat_p1:2] = v_slice.real
+                    out[i_dat + 1 : i_dat_p1 : 2] = v_slice.imag
+                elif rx.component == "real":
+                    print(f"    Component 'real', assigning {v_slice.real.shape} to {out[i_dat:i_dat_p1].shape}")
+                    out[i_dat:i_dat_p1] = v_slice.real
+                elif rx.component == "imag":
+                    print(f"    Component 'imag', assigning {v_slice.imag.shape} to {out[i_dat:i_dat_p1].shape}")
+                    out[i_dat:i_dat_p1] = v_slice.imag
+                print(f"    Assignment successful")
+            except Exception as e:
+                print(f"    Assignment FAILED: {e}")
+                raise
+                
+            i_dat = i_dat_p1
+            i_v = i_v_p1
+    return out
+
+# Replace the method temporarily
+original_method = fdem.Simulation1DLayered._project_to_data
+fdem.Simulation1DLayered._project_to_data = debug_project_to_data
+
+def test_with_debug():
+    """Test with debug prints"""
+    print("=== TESTING WITH DEBUG PRINTS ===")
+    
+    frequencies = np.array([382], dtype=float)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    
+    receiver_list = [fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", data_type="ppm", component="real")]
+    
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_list = [fdem.sources.MagDipole(
+        receiver_list=receiver_list, frequency=frequencies[0], 
+        location=source_location, orientation="z", moment=1.0)]
+    
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0])
+    sigma = np.array([0.01, 0.1])
+    sigma_map = maps.IdentityMap(nP=2)
+    
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=sigma_map)
+    
+    try:
+        dpred = simulation.dpred(sigma)
+        print(f"SUCCESS! Result shape: {dpred.shape}")
+    except Exception as e:
+        print(f"FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+
+if __name__ == "__main__":
+    test_with_debug()
+    # Restore original method
+    fdem.Simulation1DLayered._project_to_data = original_method

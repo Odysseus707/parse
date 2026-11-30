@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+
+"""
+Debug script to understand exactly what happens in the deploy method.
+"""
+
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+# Import the actual method we need to analyze
+from artifactory import encode_matrix_parameters
+
+
+def debug_url_construction():
+    """Debug exactly how the URL is constructed in the deploy method."""
+    
+    print("=== Debugging URL Construction in deploy() ===")
+    
+    # Simulate the exact flow from the issue
+    pathobj_str = "http://artifactory.example.com/artifactory/repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    explode_archive = True
+    
+    print(f"pathobj (as string): {pathobj_str}")
+    print(f"parameters: {parameters}")
+    print(f"explode_archive: {explode_archive}")
+    
+    # This is exactly what happens in deploy() method lines 1008-1011
+    url = pathobj_str
+    print(f"Initial url: {url}")
+    
+    if parameters:
+        matrix_params = encode_matrix_parameters(parameters)
+        print(f"Encoded matrix parameters: {matrix_params}")
+        url += ";%s" % matrix_params
+        print(f"URL after adding parameters: {url}")
+    
+    print(f"Final URL sent to rest_put_stream: {url}")
+    
+    # Headers that would be added
+    headers = {}
+    if explode_archive:
+        headers["X-Explode-Archive"] = "true"
+        print(f"Headers added: {headers}")
+    
+    print("\n=== Analysis ===")
+    print("The issue is that when Artifactory receives:")
+    print(f"  URL: {url}")
+    print(f"  Headers: {headers}")
+    print("It somehow parses the extension incorrectly.")
+    
+    # Let's look at what different parts of the URL are
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    print(f"\nParsed URL components:")
+    print(f"  scheme: {parsed.scheme}")
+    print(f"  netloc: {parsed.netloc}")
+    print(f"  path: {parsed.path}")  # This should contain our file
+    
+    # The path would be "/artifactory/repo/test.tar;deb.architecture=amd64"
+    path_parts = parsed.path.split('/')
+    filename_part = path_parts[-1]  # "test.tar;deb.architecture=amd64"
+    print(f"  filename part: {filename_part}")
+    
+    # Now let's think about how Artifactory might be parsing this
+    print(f"\nHow Artifactory might be parsing '{filename_part}':")
+    
+    # Approach 1: Split by dot, take last part
+    dot_split = filename_part.split('.')
+    print(f"  Split by '.': {dot_split}")
+    if len(dot_split) > 1:
+        last_part = dot_split[-1]  # "tar;deb.architecture=amd64"
+        print(f"  Last part after dot split: '{last_part}'")
+        
+        # Then maybe it splits by semicolon
+        semi_split = last_part.split(';')
+        print(f"  Split by ';': {semi_split}")
+        extension_candidate = semi_split[0]  # "tar"
+        print(f"  Extension candidate: '{extension_candidate}'")
+        print(f"  This SHOULD be valid!")
+    
+    print(f"\nBut the error says 'tar.architecture=amd64'...")
+    print("This suggests Artifactory is doing something different.")
+    
+    # Maybe Artifactory is reconstructing the string incorrectly?
+    # Or maybe there's a bug in Artifactory's parsing logic?
+    
+    # Let's think about what would produce 'tar.architecture=amd64':
+    # That looks like it took 'tar' and somehow concatenated with 'architecture=amd64'
+    # replacing the semicolon with a dot?
+
+
+def test_edge_cases():
+    """Test various edge cases to understand the pattern."""
+    
+    print("\n=== Testing Edge Cases ===")
+    
+    test_cases = [
+        # (base_filename, parameters, expected_behavior)
+        ("test.tar", {"deb.architecture": "amd64"}, "Should work but fails"),
+        ("test.tar.gz", {"deb.architecture": "amd64"}, "Double extension case"), 
+        ("test.zip", {"deb.architecture": "amd64"}, "Different archive type"),
+        ("test.txt", {"deb.architecture": "amd64"}, "Non-archive type"),
+        ("test.tar", {}, "No parameters, should work"),
+        ("test.tar", {"simple": "value"}, "Simple parameter"),
+    ]
+    
+    for filename, params, description in test_cases:
+        url = f"http://example.com/repo/{filename}"
+        if params:
+            url += ";%s" % encode_matrix_parameters(params)
+        
+        print(f"{filename} + {params} -> {url} ({description})")
+
+
+if __name__ == "__main__":
+    debug_url_construction()
+    test_edge_cases()

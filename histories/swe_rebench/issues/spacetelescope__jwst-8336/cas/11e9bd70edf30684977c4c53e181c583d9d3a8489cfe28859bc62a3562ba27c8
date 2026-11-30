@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""
+Final verification that the CHARGELOSS temporal propagation fix works correctly.
+This demonstrates that the issue described in JP-3560 is resolved.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def test_issue_requirement():
+    """
+    Test the exact requirement from JP-3560:
+    "When the CHARGELOSS flag is set in an integration ramp, all subsequent groups 
+    in the ramp should be flagged as CHARGELOSS as well."
+    """
+    print("🔍 Verifying JP-3560 requirement...")
+    print("=" * 50)
+    
+    # Create a test case: group 3 exceeds threshold, others don't
+    ngroups, nints, nrows, ncols = 10, 1, 1, 1
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    signal_threshold = 20000.0
+    
+    # Set up the data: only group 3 exceeds threshold
+    data[0, :, 0, 0] = 15000.0  # All groups start below threshold
+    data[0, 3, 0, 0] = 25000.0  # Group 3 exceeds threshold
+    
+    # Create ramp model
+    ramp_model = RampModel(data=data, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    print(f"📊 Input data:")
+    for i in range(ngroups):
+        exceeds = " ⬆️ " if data[0, i, 0, 0] > signal_threshold else "    "
+        print(f"   Group {i}: {data[0, i, 0, 0]:.0f}{exceeds}")
+    
+    # Apply charge migration
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    # Check results
+    CHLO = dqflags.group["CHARGELOSS"]
+    chargeloss_groups = []
+    for i in range(ngroups):
+        if result.groupdq[0, i, 0, 0] & CHLO:
+            chargeloss_groups.append(i)
+    
+    print(f"\n🎯 Results:")
+    print(f"   Group with direct exceedance: 3")
+    print(f"   Groups flagged with CHARGELOSS: {chargeloss_groups}")
+    
+    # Verify requirement: all subsequent groups should be flagged
+    expected_chargeloss = list(range(3, ngroups))  # Groups 3, 4, 5, 6, 7, 8, 9
+    success = chargeloss_groups == expected_chargeloss
+    
+    print(f"   Expected CHARGELOSS groups: {expected_chargeloss}")
+    print(f"   Requirement satisfied: {'✅ YES' if success else '❌ NO'}")
+    
+    if success:
+        print(f"\n🎉 JP-3560 REQUIREMENT FULLY SATISFIED!")
+        print(f"   Once group 3 is flagged with CHARGELOSS,")
+        print(f"   all subsequent groups (4, 5, 6, 7, 8, 9) are also flagged.")
+    else:
+        print(f"\n❌ JP-3560 REQUIREMENT NOT MET")
+        
+    return success
+
+def test_multiple_scenarios():
+    """Test various scenarios to ensure robustness."""
+    print("\n🔧 Testing multiple scenarios...")
+    print("=" * 50)
+    
+    scenarios = [
+        {
+            "name": "CHARGELOSS in first group",
+            "exceedance_group": 0,
+            "ngroups": 5
+        },
+        {
+            "name": "CHARGELOSS in middle group", 
+            "exceedance_group": 2,
+            "ngroups": 6
+        },
+        {
+            "name": "CHARGELOSS in last group",
+            "exceedance_group": 4,
+            "ngroups": 5
+        }
+    ]
+    
+    all_passed = True
+    
+    for scenario in scenarios:
+        ngroups = scenario["ngroups"]
+        exceedance_group = scenario["exceedance_group"]
+        
+        # Create test data
+        data = np.zeros(shape=(1, ngroups, 1, 1), dtype=np.float32)
+        gdq = np.zeros(shape=(1, ngroups, 1, 1), dtype=np.uint8)
+        data[0, :, 0, 0] = 15000.0
+        data[0, exceedance_group, 0, 0] = 25000.0
+        
+        ramp_model = RampModel(data=data, groupdq=gdq)
+        ramp_model.meta.instrument.name = 'NIRISS'
+        ramp_model.meta.instrument.detector = 'NIS'
+        ramp_model.meta.subarray.name = 'FULL'
+        ramp_model.meta.subarray.xstart = 1
+        ramp_model.meta.subarray.ystart = 1
+        ramp_model.meta.subarray.xsize = 1
+        ramp_model.meta.subarray.ysize = 1
+        ramp_model.meta.exposure.ngroups = ngroups
+        ramp_model.meta.exposure.nframes = 1
+        ramp_model.meta.exposure.groupgap = 0
+        ramp_model.meta.exposure.drop_frames1 = 0
+        ramp_model.meta.exposure.type = 'NIS_IMAGE'
+        
+        result = charge_migration(ramp_model, 20000.0)
+        
+        CHLO = dqflags.group["CHARGELOSS"]
+        chargeloss_groups = []
+        for i in range(ngroups):
+            if result.groupdq[0, i, 0, 0] & CHLO:
+                chargeloss_groups.append(i)
+        
+        expected = list(range(exceedance_group, ngroups))
+        passed = chargeloss_groups == expected
+        
+        status = "✅" if passed else "❌"
+        print(f"   {scenario['name']}: groups {chargeloss_groups} flagged {status}")
+        
+        if not passed:
+            all_passed = False
+            print(f"     Expected: {expected}")
+    
+    print(f"\n📊 Multiple scenarios test: {'✅ ALL PASSED' if all_passed else '❌ SOME FAILED'}")
+    return all_passed
+
+if __name__ == "__main__":
+    print("🚀 Final Verification of CHARGELOSS Temporal Propagation Fix")
+    print("Issue: JP-3560 - CHARGELOSS should propagate to all subsequent groups")
+    
+    success1 = test_issue_requirement()
+    success2 = test_multiple_scenarios()
+    
+    print("\n" + "=" * 60)
+    if success1 and success2:
+        print("🏆 VERIFICATION COMPLETE: All requirements satisfied!")
+        print("   The CHARGELOSS temporal propagation fix is working correctly.")
+    else:
+        print("⚠️  VERIFICATION INCOMPLETE: Some requirements not met.")
+    print("=" * 60)

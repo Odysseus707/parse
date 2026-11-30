@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the HTTP transport
+when the collector function throws an exception.
+"""
+
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.internet.protocol import Protocol
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.web.http_headers import Headers
+from twisted.internet import defer
+from twisted.test.proto_helpers import StringTransport
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from treq.content import collect
+
+
+class FailingCollector:
+    """A collector that throws an exception after receiving some data."""
+    def __init__(self, fail_after_chunks=1):
+        self.chunks_received = 0
+        self.fail_after_chunks = fail_after_chunks
+    
+    def __call__(self, data):
+        self.chunks_received += 1
+        print(f"Collector received chunk {self.chunks_received}: {data}")
+        if self.chunks_received >= self.fail_after_chunks:
+            raise ValueError("Intentional failure in collector")
+
+
+def test_collect_with_failing_collector():
+    """Test that demonstrates the current behavior when collector throws exception."""
+    print("Testing collect() with failing collector...")
+    
+    # Mock response object
+    response = mock.Mock()
+    response.length = 100  # Non-zero length to trigger body collection
+    
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Simulate connection being made
+        transport = StringTransport()
+        proto.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    
+    # Create a failing collector
+    failing_collector = FailingCollector(fail_after_chunks=2)
+    
+    # Call collect
+    d = collect(response, failing_collector)
+    
+    print("Sending data chunks...")
+    try:
+        # Send first chunk - should work
+        protocol.dataReceived(b'chunk1')
+        print("Sent chunk1 successfully")
+        
+        # Send second chunk - should trigger exception
+        protocol.dataReceived(b'chunk2')
+        print("ERROR: Should have thrown exception!")
+        
+        # Send third chunk - this would demonstrate the issue
+        protocol.dataReceived(b'chunk3')
+        print("Sent chunk3 - PROBLEM: Connection should be closed but isn't!")
+        
+    except Exception as e:
+        print(f"Exception caught in test: {e}")
+        print(f"Exception type: {type(e)}")
+        
+        # Check if transport was closed
+        if hasattr(protocol, 'transport') and protocol.transport:
+            print(f"Transport disconnected: {protocol.transport.disconnecting}")
+            print(f"Transport producer state: {protocol.transport.producerState}")
+        else:
+            print("No transport found")
+    
+    # Check deferred state
+    print(f"Deferred called: {d.called}")
+    if d.called:
+        print(f"Deferred result: {d.result}")
+    
+    return d
+
+
+def test_normal_collect():
+    """Test normal collect behavior for comparison."""
+    print("\nTesting normal collect() behavior...")
+    
+    # Mock response object
+    response = mock.Mock()
+    response.length = 100
+    
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        transport = StringTransport()
+        proto.makeConnection(transport)
+    
+    response.deliverBody.side_effect = deliverBody
+    
+    # Normal collector
+    data = []
+    d = collect(response, data.append)
+    
+    print("Sending data chunks...")
+    protocol.dataReceived(b'chunk1')
+    protocol.dataReceived(b'chunk2')
+    protocol.connectionLost(Failure(ResponseDone()))
+    
+    print(f"Collected data: {data}")
+    print(f"Deferred result: {d.result}")
+    
+    return d
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("REPRODUCING TREQ COLLECT ISSUE")
+    print("=" * 60)
+    
+    # Test normal behavior first
+    test_normal_collect()
+    
+    print("\n" + "=" * 60)
+    
+    # Test failing collector
+    d = test_collect_with_failing_collector()
+    
+    print("\n" + "=" * 60)
+    print("ISSUE DEMONSTRATED:")
+    print("When collector throws exception, transport should be closed")
+    print("but currently it continues to receive data.")
+    print("=" * 60)

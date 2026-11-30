@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario described in the GitHub issue:
+Using Faker inside functions that get converted to PySpark UDFs.
+"""
+
+import pickle
+from faker import Faker
+
+
+def anonymize_text(text, fake):
+    """Simulate a text anonymization function that would be converted to UDF."""
+    if not text:
+        return text
+    
+    # Simulate replacing names, emails, phone numbers, etc.
+    result = text
+    
+    # Replace names
+    if "name is" in text.lower():
+        name_part = text.split("name is ")[1].split()[0] if "name is " in text else "someone"
+        result = text.replace(name_part, fake.name().split()[0])
+    
+    # Replace emails
+    if "@" in text and "." in text:
+        result = result.replace(text, fake.email())
+    
+    return result
+
+
+def simulate_pandas_udf(func, data):
+    """Simulate what pandas_udf does - pickle the function and data."""
+    # This simulates the PySpark serialization process
+    pickled_func = pickle.dumps(func)
+    pickled_data = pickle.dumps(data)
+    
+    # Simulate the deserialization and execution
+    unpickled_func = pickle.loads(pickled_func)
+    unpickled_data = pickle.loads(pickled_data)
+    
+    return unpickled_func(unpickled_data)
+
+
+def test_spark_udf_scenario():
+    """Test the exact scenario from the GitHub issue."""
+    print("Testing PySpark UDF scenario...")
+    
+    # Step 1: Initialize fake as in the issue
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    print(f"✓ Created Faker with locales: {fake.locales}")
+    
+    # Step 2: Create fake operators as in the issue (simplified)
+    def anon_suffix(generator):
+        """Wrapper function to simulate the anon_suffix from the issue."""
+        return generator
+    
+    fake_operators = {
+        "PERSON": lambda x: anon_suffix(fake.name)(),
+        "MY_NAME_IS": lambda x: "name is " + anon_suffix(fake.name)().split()[0],
+        "PHONE_NUMBER": lambda x: anon_suffix(fake.phone_number)(),
+        "EMAIL_ADDRESS": lambda x: anon_suffix(fake.email)(),
+    }
+    
+    print("✓ Created fake operators")
+    
+    # Step 3: Test that we can use the faker normally
+    print(f"✓ fake.name(): {fake.name()}")
+    print(f"✓ fake.email(): {fake.email()}")
+    print(f"✓ fake.phone_number(): {fake.phone_number()}")
+    
+    # Step 4: Simulate the pandas UDF conversion and execution
+    def anonymize_series(text_series):
+        """Function that would become a pandas UDF."""
+        return [anonymize_text(text, fake) for text in text_series]
+    
+    # Test data
+    test_data = [
+        "Hello my name is John",
+        "Contact me at john@example.com", 
+        "Call me at 555-1234",
+        "My name is Alice and I live in USA"
+    ]
+    
+    print("✓ Created test data")
+    
+    # This is where the original issue occurred - during pickle serialization
+    try:
+        # Simulate the PySpark UDF process
+        result = simulate_pandas_udf(anonymize_series, test_data)
+        print("✓ Successfully simulated PySpark UDF execution")
+        print(f"✓ Result: {result}")
+        
+        # The critical test: can we still use the faker after this process?
+        print(f"✓ fake.name() after UDF simulation: {fake.name()}")
+        print(f"✓ fake.email() after UDF simulation: {fake.email()}")
+        
+        return True
+        
+    except RecursionError as e:
+        print("✗ RecursionError occurred (this was the original bug!)")
+        print(f"Error: {e}")
+        return False
+    except Exception as e:
+        print(f"✗ Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_direct_pickle_scenario():
+    """Test the direct pickle scenario that was failing."""
+    print("\nTesting direct pickle scenario...")
+    
+    # Create Faker exactly as in the issue
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    
+    # Test the exact sequence that was failing
+    try:
+        # Convert function to "UDF" (pickle it)
+        def anonymize_func(text):
+            return f"anonymized: {fake.name()}"
+        
+        # This is the critical part that was failing
+        pickled_udf = pickle.dumps(anonymize_func)
+        print("✓ Successfully pickled UDF function")
+        
+        unpickled_udf = pickle.loads(pickled_udf)
+        print("✓ Successfully unpickled UDF function")
+        
+        # Test that it works
+        result = unpickled_udf("test text")
+        print(f"✓ UDF execution result: {result}")
+        
+        return True
+        
+    except RecursionError as e:
+        print("✗ RecursionError in direct pickle test")
+        return False
+    except Exception as e:
+        print(f"✗ Error in direct pickle test: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("TESTING PYSPARK UDF SCENARIO FROM GITHUB ISSUE")
+    print("=" * 70)
+    
+    success1 = test_spark_udf_scenario()
+    success2 = test_direct_pickle_scenario()
+    
+    print("\n" + "=" * 70)
+    print("RESULTS:")
+    print(f"PySpark UDF Scenario: {'PASS' if success1 else 'FAIL'}")
+    print(f"Direct Pickle Scenario: {'PASS' if success2 else 'FAIL'}")
+    
+    if success1 and success2:
+        print("\n🎉 ALL TESTS PASSED! The RecursionError issue is FIXED! 🎉")
+    else:
+        print("\n❌ Some tests failed. The issue may not be fully resolved.")
+    print("=" * 70)

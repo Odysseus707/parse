@@ -1,0 +1,119 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the Python 3.8 ABI tag issue.
+
+The issue is that when repackaging setuptools eggs for Python 3.8, 
+the ABI tag incorrectly includes the 'm' suffix (e.g., 'cp38m') when 
+it should be 'cp38' without the 'm' suffix.
+"""
+
+import tempfile
+import os
+from okonomiyaki.file_formats.setuptools_egg import SetuptoolsEggMetadata, parse_filename
+from okonomiyaki.platforms import EPDPlatform, PythonImplementation
+
+def test_python38_abi_tag_issue():
+    """Reproduce the issue with Python 3.8 ABI tags having incorrect 'm' suffix."""
+    
+    # Create a mock setuptools egg filename for Python 3.8
+    # This simulates a setuptools egg for Python 3.8
+    test_egg_name = "test_package-1.0.0-py3.8-linux-x86_64.egg"
+    
+    print(f"Testing egg: {test_egg_name}")
+    
+    # Parse the filename
+    name, version, pyver, platform_string = parse_filename(test_egg_name)
+    print(f"Parsed: name={name}, version={version}, pyver={pyver}, platform={platform_string}")
+    
+    # Create a temporary file to simulate the egg
+    with tempfile.NamedTemporaryFile(suffix=".egg", delete=False) as temp_file:
+        temp_path = temp_file.name
+    
+    try:
+        # Try to create SetuptoolsEggMetadata - this should demonstrate the issue
+        platform = EPDPlatform.from_string("rh7_x86_64")
+        python = PythonImplementation.from_string("cp38")
+        
+        print(f"Platform: {platform}")
+        print(f"Python: {python}")
+        print(f"Python tag: {python.pep425_tag}")
+        
+        # This should trigger the problematic code path
+        try:
+            metadata = SetuptoolsEggMetadata.from_egg(
+                temp_path, 
+                platform=platform,
+                python=python
+            )
+            
+            print(f"Generated ABI tag: {metadata.abi_tag}")
+            print(f"Expected ABI tag: cp38")
+            
+            if metadata.abi_tag == "cp38m":
+                print("❌ ISSUE REPRODUCED: ABI tag incorrectly has 'm' suffix")
+                return True
+            elif metadata.abi_tag == "cp38":
+                print("✅ CORRECT: ABI tag correctly omits 'm' suffix")
+                return False
+            else:
+                print(f"? UNKNOWN: ABI tag is {metadata.abi_tag}")
+                return False
+                
+        except Exception as e:
+            print(f"Error creating metadata: {e}")
+            # Try the fallback path that uses _guess_abi_from_python
+            from okonomiyaki.file_formats.setuptools_egg import _guess_abi_from_python
+            
+            abi_tag = _guess_abi_from_python(python)
+            print(f"Generated ABI tag from _guess_abi_from_python: {abi_tag}")
+            
+            if abi_tag == "cp38m":
+                print("❌ ISSUE REPRODUCED: _guess_abi_from_python generates 'cp38m'")
+                return True
+            elif abi_tag == "cp38":
+                print("✅ CORRECT: _guess_abi_from_python generates 'cp38'")
+                return False
+            else:
+                print(f"? UNKNOWN: _guess_abi_from_python generates {abi_tag}")
+                return False
+        
+    finally:
+        # Clean up temp file
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+def test_legacy_abi_generation():
+    """Test the legacy ABI tag generation which also has the same issue."""
+    from okonomiyaki.file_formats.legacy import _guess_abi_tag
+    from okonomiyaki.platforms import EPDPlatform
+    
+    print("\n=== Testing legacy ABI generation ===")
+    
+    platform = EPDPlatform.from_string("rh7_x86_64")
+    python_tag = "cp38"
+    
+    abi_tag = _guess_abi_tag(platform, python_tag)
+    print(f"Legacy _guess_abi_tag result: {abi_tag}")
+    
+    if abi_tag == "cp38m":
+        print("❌ ISSUE REPRODUCED: legacy function generates 'cp38m'")
+        return True
+    elif abi_tag == "cp38":
+        print("✅ CORRECT: legacy function generates 'cp38'")
+        return False
+    else:
+        print(f"? UNKNOWN: legacy function generates {abi_tag}")
+        return False
+
+if __name__ == "__main__":
+    print("=== Reproducing Python 3.8 ABI Tag Issue ===")
+    
+    issue_found1 = test_python38_abi_tag_issue()
+    issue_found2 = test_legacy_abi_generation()
+    
+    if issue_found1 or issue_found2:
+        print("\n🔴 ISSUE CONFIRMED: ABI tags for Python 3.8 incorrectly include 'm' suffix")
+        exit(1)
+    else:
+        print("\n🟢 NO ISSUE FOUND: ABI tags appear to be correct")
+        exit(0)

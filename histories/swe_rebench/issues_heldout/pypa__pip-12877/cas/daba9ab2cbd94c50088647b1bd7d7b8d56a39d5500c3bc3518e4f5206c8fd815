@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Final comprehensive test of the recursive requirements fix.
+"""
+
+import tempfile
+from pathlib import Path
+import sys
+
+# Add the src directory to the path so we can import pip modules
+sys.path.insert(0, '/workspace/pypa__pip__24.2/src')
+
+from pip._internal.req.req_file import parse_requirements
+from pip._internal.network.session import PipSession
+from pip._internal.exceptions import RequirementsFileParseError
+
+def test_original_issue():
+    """Test the exact scenario from the issue description."""
+    print("Testing original issue scenario...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = Path(temp_dir) / "requirements.txt"
+        req_file.write_text("-r requirements.txt\n")
+        
+        try:
+            session = PipSession()
+            list(parse_requirements(str(req_file), session))
+            print("❌ FAILED: Should have raised RequirementsFileParseError")
+            return False
+        except RequirementsFileParseError as e:
+            print(f"✅ SUCCESS: Got RequirementsFileParseError: {e}")
+            return True
+        except RecursionError:
+            print("❌ FAILED: Still getting RecursionError")
+            return False
+        except Exception as e:
+            print(f"❌ FAILED: Got unexpected error: {type(e).__name__}: {e}")
+            return False
+
+def test_before_and_after():
+    """Show the difference between old behavior (RecursionError) and new behavior (clear error)."""
+    print("\nVerifying fix prevents RecursionError...")
+    
+    # Test various recursive scenarios
+    scenarios = [
+        ("Direct self-reference", "-r requirements.txt"),
+        ("Relative path self-reference", "-r ./requirements.txt"), 
+        ("Indirect cycle", ["-r req_b.txt", "-r req_a.txt"]),
+    ]
+    
+    success_count = 0
+    
+    for name, content in scenarios:
+        print(f"  Testing {name}...")
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                if isinstance(content, list):
+                    # Indirect case
+                    req_a = Path(temp_dir) / "req_a.txt" 
+                    req_b = Path(temp_dir) / "req_b.txt"
+                    req_a.write_text(content[0])
+                    req_b.write_text(content[1])
+                    target_file = req_a
+                else:
+                    # Direct case
+                    req_file = Path(temp_dir) / "requirements.txt"
+                    req_file.write_text(content)
+                    target_file = req_file
+                
+                session = PipSession()
+                list(parse_requirements(str(target_file), session))
+                print(f"    ❌ FAILED: No error raised")
+        except RequirementsFileParseError as e:
+            print(f"    ✅ SUCCESS: Clear error message: {e}")
+            success_count += 1
+        except RecursionError:
+            print(f"    ❌ FAILED: Still getting RecursionError")
+        except Exception as e:
+            print(f"    ❌ FAILED: Unexpected error: {type(e).__name__}: {e}")
+    
+    return success_count == len(scenarios)
+
+if __name__ == "__main__":
+    print("=== Final Comprehensive Test ===\n")
+    
+    test1_pass = test_original_issue()
+    test2_pass = test_before_and_after()
+    
+    print(f"\n=== Results ===")
+    print(f"Original issue test: {'PASS' if test1_pass else 'FAIL'}")
+    print(f"Comprehensive test: {'PASS' if test2_pass else 'FAIL'}")
+    
+    if test1_pass and test2_pass:
+        print("\n🎉 ALL TESTS PASSED! The fix successfully resolves the issue.")
+    else:
+        print("\n❌ Some tests failed. The fix needs more work.")

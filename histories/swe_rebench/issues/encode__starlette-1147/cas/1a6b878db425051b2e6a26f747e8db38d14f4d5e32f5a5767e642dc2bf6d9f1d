@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+
+# Exact copy of test but with root_path
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+import re
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+async def clear_session(request):
+    request.session.clear()
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    app.add_route("/clear_session", clear_session, methods=["POST"])
+    return app
+
+
+def test_session_with_root_path():
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="example")
+    client = TestClient(app, root_path="/api/v1")
+
+    print("Initial session check:")
+    response = client.get("/view_session")
+    print(response.json())
+    assert response.json() == {"session": {}}
+
+    print("\nSetting session data:")
+    response = client.post("/update_session", json={"some": "data"})
+    print(response.json())
+    assert response.json() == {"session": {"some": "data"}}
+
+    # check cookie max-age
+    set_cookie = response.headers["set-cookie"]
+    print(f"\nSet-Cookie header: {set_cookie}")
+    max_age_matches = re.search(r"; Max-Age=([0-9]+);", set_cookie)
+    assert max_age_matches is not None
+    assert int(max_age_matches[1]) == 14 * 24 * 3600
+
+    # Check cookie path
+    path_match = re.search(r"; path=([^;]+);", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        assert cookie_path == "/api/v1", f"Expected '/api/v1', got '{cookie_path}'"
+
+    print("\nReading session back:")
+    response = client.get("/view_session")
+    print(response.json())
+    assert response.json() == {"session": {"some": "data"}}
+
+    print("\nClearing session:")
+    response = client.post("/clear_session")
+    print(response.json())
+    assert response.json() == {"session": {}}
+    
+    # Check clearing cookie path
+    clear_cookie = response.headers.get("set-cookie", "")
+    print(f"Clear Set-Cookie header: {clear_cookie}")
+    if clear_cookie:
+        path_match = re.search(r"; path=([^;]+);", clear_cookie)
+        if path_match:
+            clear_path = path_match.group(1)
+            print(f"Clear cookie path: {clear_path}")
+            assert clear_path == "/api/v1", f"Expected '/api/v1', got '{clear_path}'"
+
+    print("\nFinal session check:")
+    response = client.get("/view_session")
+    print(response.json())
+    assert response.json() == {"session": {}}
+    
+    print("✓ All tests passed!")
+
+
+if __name__ == "__main__":
+    test_session_with_root_path()

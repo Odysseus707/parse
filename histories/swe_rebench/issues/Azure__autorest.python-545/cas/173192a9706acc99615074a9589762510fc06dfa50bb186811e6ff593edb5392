@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""
+Test to create actual syntax error scenario.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from autorest.codegen.models import Parameter, AnySchema
+from autorest.codegen.models.parameter_list import ParameterList
+from autorest.codegen.models.parameter import ParameterLocation
+
+
+def get_parameter(name, required, default_value=None):
+    schema = AnySchema(
+        namespace="parameterordering",
+        yaml_data={}
+    )
+    return Parameter(
+        schema=schema,
+        yaml_data={},
+        rest_api_name=name,
+        serialized_name=name,
+        description="Parameter to test parameter ordering",
+        implementation="Method",
+        required=required,
+        location=ParameterLocation.Path,
+        skip_url_encoding=True,
+        constraints=[],
+        client_default_value=default_value
+    )
+
+
+def attempt_to_create_syntax_error():
+    """Try various combinations to create the syntax error."""
+    
+    print("=== Attempting to Create Syntax Error ===")
+    
+    # Let's manually construct what the WRONG order would look like
+    # and see if we can detect it
+    
+    # Create parameters
+    param_with_default = get_parameter("param_with_default", True, "default_value")
+    param_without_default = get_parameter("param_without_default", True, None)
+    
+    # Manually put them in wrong order (simulating a bug)
+    wrong_order = [param_with_default, param_without_default]
+    
+    print("Manual wrong order:")
+    signature_parts = []
+    for param in wrong_order:
+        default_val, default_decl, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        if has_default:
+            signature_parts.append(f"{param.serialized_name}={default_decl}")
+            print(f"  {param.serialized_name} (HAS DEFAULT)")
+        else:
+            signature_parts.append(param.serialized_name)
+            print(f"  {param.serialized_name} (NO DEFAULT)")
+    
+    bad_signature = f"def test_func({', '.join(signature_parts)}):"
+    print(f"Bad signature: {bad_signature}")
+    
+    # Try to compile - this should fail
+    try:
+        exec(f"def test_func({', '.join(signature_parts)}):\n    pass")
+        print("❌ Unexpected: Bad signature compiled successfully!")
+        return False
+    except SyntaxError as e:
+        print(f"✅ Expected: Bad signature failed with SyntaxError: {e}")
+    
+    # Now test the CORRECT order
+    print("\nManual correct order:")
+    correct_order = [param_without_default, param_with_default]
+    signature_parts = []
+    for param in correct_order:
+        default_val, default_decl, _ = param._default_value()
+        has_default = (default_val is not None or not param.required)
+        if has_default:
+            signature_parts.append(f"{param.serialized_name}={default_decl}")
+            print(f"  {param.serialized_name} (HAS DEFAULT)")
+        else:
+            signature_parts.append(param.serialized_name)
+            print(f"  {param.serialized_name} (NO DEFAULT)")
+    
+    good_signature = f"def test_func({', '.join(signature_parts)}):"
+    print(f"Good signature: {good_signature}")
+    
+    try:
+        exec(f"def test_func({', '.join(signature_parts)}):\n    pass")
+        print("✅ Good signature compiled successfully!")
+        return True
+    except SyntaxError as e:
+        print(f"❌ Unexpected: Good signature failed with SyntaxError: {e}")
+        return False
+
+
+def test_current_implementation_for_flaws():
+    """Test if the current implementation has any flaws by trying to force edge cases."""
+    
+    print("\n\n=== Testing Current Implementation for Flaws ===")
+    
+    # The issue might be more subtle. Let me check if there are edge cases
+    # where the current sorting algorithm fails.
+    
+    # The current algorithm:
+    # - Group 1: required=True AND client_default_value=None  
+    # - Group 2: everything else
+    
+    # But what determines if a parameter has a default in the signature is:
+    # has_default = (default_value is not None or not required)
+    
+    # So we need to make sure that ALL parameters without defaults in signature
+    # come before ALL parameters with defaults in signature.
+    
+    # Let me create a test that verifies this invariant is maintained
+    
+    test_cases = [
+        # (description, [(name, required, client_default), ...])
+        ("Simple case", [("req_no_def", True, None), ("req_with_def", True, "value")]),
+        ("Mixed required/optional", [("req_no_def", True, None), ("optional", False, None)]),
+        ("All required with mixed defaults", [("req1_no_def", True, None), ("req2_with_def", True, "val"), ("req3_no_def", True, None)]),
+    ]
+    
+    all_passed = True
+    
+    for desc, param_defs in test_cases:
+        print(f"\nTesting: {desc}")
+        
+        # Create parameters
+        params = [get_parameter(name, required, default) for name, required, default in param_defs]
+        
+        # Apply current sorting logic
+        pl = ParameterList(params)
+        sorted_params = pl.method
+        
+        print("Result order:")
+        signature_will_have_defaults = []
+        for param in sorted_params:
+            default_val, _, _ = param._default_value()
+            has_default = (default_val is not None or not param.required)
+            signature_will_have_defaults.append(has_default)
+            print(f"  {param.serialized_name}: has_default_in_signature={has_default}")
+        
+        # Check that we don't have [True, False] pattern (default followed by no default)
+        # Valid patterns: [False, False, True, True] or [False, True, True] etc.
+        # Invalid pattern: [..., True, False, ...]
+        
+        is_valid = True
+        for i in range(len(signature_will_have_defaults) - 1):
+            current_has_default = signature_will_have_defaults[i]
+            next_has_default = signature_will_have_defaults[i + 1]
+            
+            if current_has_default and not next_has_default:
+                print(f"  ❌ INVALID ORDER: has_default {current_has_default} followed by has_default {next_has_default}")
+                is_valid = False
+        
+        if is_valid:
+            print("  ✅ Valid ordering")
+        else:
+            print("  ❌ Invalid ordering - would cause SyntaxError!")
+            all_passed = False
+    
+    return all_passed
+
+
+if __name__ == "__main__":
+    result1 = attempt_to_create_syntax_error()
+    result2 = test_current_implementation_for_flaws()
+    
+    if result1 and result2:
+        print("\n✅ All tests passed")
+        sys.exit(0)
+    else:
+        print("\n❌ Some tests failed")
+        sys.exit(1)

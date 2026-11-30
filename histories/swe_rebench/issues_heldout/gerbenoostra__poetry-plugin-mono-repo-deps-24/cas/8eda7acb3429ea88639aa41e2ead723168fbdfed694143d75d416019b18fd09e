@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""
+Final comprehensive test replicating the exact issue from GitHub.
+"""
+
+import os
+import tempfile
+import shutil
+import tarfile
+from pathlib import Path
+
+def test_github_issue_scenario():
+    """Test the exact scenario described in the GitHub issue."""
+    
+    temp_dir = Path(tempfile.mkdtemp(prefix="github_issue_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create mpd-inspector library (equivalent to the user's dependency)
+        mpd_inspector_dir = temp_dir / "mpd-inspector"
+        mpd_inspector_dir.mkdir()
+        (mpd_inspector_dir / "pyproject.toml").write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "mpd-inspector"
+version = "0.8.5"
+description = "MPD Inspector library"
+authors = ["Test Author <test@example.com>"]
+license = "MIT"
+
+[tool.poetry.dependencies]
+python = "^3.9"
+""")
+        (mpd_inspector_dir / "mpd_inspector").mkdir()
+        (mpd_inspector_dir / "mpd_inspector" / "__init__.py").write_text('__version__ = "0.8.5"')
+
+        # Create media-muncher application (exact replica from GitHub issue)
+        media_muncher_dir = temp_dir / "media-muncher"
+        media_muncher_dir.mkdir()
+        (media_muncher_dir / "pyproject.toml").write_text("""[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+packages = [{ include = "media_muncher" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+mpd-inspector = { path = "../mpd-inspector", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+        
+        # Create README and package structure
+        (media_muncher_dir / "README.md").write_text("# Media Muncher\nTest package")
+        (media_muncher_dir / "media_muncher").mkdir()
+        (media_muncher_dir / "media_muncher" / "__init__.py").write_text('__version__ = "1.2.0"')
+
+        # Create lock files
+        os.chdir(mpd_inspector_dir)
+        print("Locking mpd-inspector...")
+        result = os.system("poetry lock")
+        if result != 0:
+            print("❌ Failed to lock mpd-inspector")
+            return False
+        
+        os.chdir(media_muncher_dir)
+        print("Locking media-muncher...")
+        result = os.system("poetry lock")
+        if result != 0:
+            print("❌ Failed to lock media-muncher")
+            return False
+
+        # Run build - this is the critical test
+        print("\n=== Running poetry build (the command that should work now) ===")
+        result = os.system("poetry build")
+        if result != 0:
+            print("❌ Build failed")
+            return False
+
+        # Check the generated sdist
+        dist_dir = media_muncher_dir / "dist"
+        if not dist_dir.exists():
+            print("❌ No dist directory found")
+            return False
+            
+        sdist_files = list(dist_dir.glob("*.tar.gz"))
+        if not sdist_files:
+            print("❌ No sdist file found")
+            return False
+            
+        sdist_file = sdist_files[0]
+        print(f"✅ Found sdist file: {sdist_file.name}")
+
+        # Extract and examine contents
+        extract_dir = temp_dir / "extracted_final"
+        extract_dir.mkdir()
+        
+        with tarfile.open(sdist_file, "r:gz") as tar:
+            tar.extractall(extract_dir)
+            
+        extracted_dirs = [d for d in extract_dir.iterdir() if d.is_dir()]
+        if not extracted_dirs:
+            print("❌ No extracted directories found")
+            return False
+            
+        extracted_dir = extracted_dirs[0]
+        print(f"✅ Extracted to: {extracted_dir.name}")
+
+        # Check PKG-INFO (should have named dependency)
+        pkg_info = extracted_dir / "PKG-INFO"
+        if pkg_info.exists():
+            pkg_content = pkg_info.read_text()
+            if "Requires-Dist: mpd-inspector (~=" in pkg_content:
+                print("✅ PKG-INFO correctly shows named dependency")
+            else:
+                print("⚠️  PKG-INFO may not show correct dependency format")
+                print("First few lines of PKG-INFO:")
+                print('\n'.join(pkg_content.split('\n')[:10]))
+        else:
+            print("ℹ️  No PKG-INFO found")
+
+        # CRITICAL CHECK: pyproject.toml in sdist (this was the bug!)
+        sdist_pyproject = extracted_dir / "pyproject.toml"
+        if not sdist_pyproject.exists():
+            print("❌ pyproject.toml not found in sdist")
+            return False
+            
+        sdist_content = sdist_pyproject.read_text()
+        print("\n=== pyproject.toml content in sdist ===")
+        print(sdist_content)
+        
+        # THE KEY TEST: Does it still contain path dependencies?
+        if 'path = "../mpd-inspector"' in sdist_content:
+            print("\n❌ BUG STILL EXISTS: pyproject.toml in sdist still contains path dependencies!")
+            print("This would cause PyPI to reject the upload.")
+            return False
+        elif 'mpd-inspector = "~=' in sdist_content or 'mpd-inspector = "~=0.8.5"' in sdist_content:
+            print("\n✅ SUCCESS: pyproject.toml in sdist now contains named dependencies!")
+            print("This should allow successful PyPI upload.")
+            return True
+        else:
+            print("\n⚠️  Unexpected pyproject.toml content")
+            return False
+
+    finally:
+        os.chdir("/")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    print("🧪 Final test: Replicating exact GitHub issue scenario...")
+    print("=" * 60)
+    
+    success = test_github_issue_scenario()
+    
+    print("\n" + "=" * 60)
+    if success:
+        print("🎉 ISSUE RESOLVED!")
+        print("The pyproject.toml in the distribution now contains named dependencies")
+        print("instead of path dependencies, which should allow successful PyPI uploads.")
+        exit(0)
+    else:
+        print("💥 ISSUE NOT RESOLVED!")
+        print("The pyproject.toml in the distribution still contains path dependencies.")
+        exit(1)

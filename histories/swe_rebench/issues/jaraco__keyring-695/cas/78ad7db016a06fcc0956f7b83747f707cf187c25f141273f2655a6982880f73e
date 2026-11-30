@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the keyring CLI fix.
+"""
+
+import sys
+import io
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+# Add the keyring module to path
+sys.path.insert(0, '/workspace/jaraco__keyring__25.4')
+
+from keyring.cli import CommandLineTool
+from keyring.credentials import AnonymousCredential, SimpleCredential, EnvironCredential
+
+
+def capture_output(func, *args, **kwargs):
+    """Capture stdout from a function call"""
+    f = io.StringIO()
+    with redirect_stdout(f):
+        func(*args, **kwargs)
+    return f.getvalue()
+
+
+def test_emit_plain_with_anonymous_credential():
+    """Test _emit_plain with AnonymousCredential"""
+    print("Testing _emit_plain with AnonymousCredential...")
+    cli = CommandLineTool()
+    credential = AnonymousCredential("secret_password")
+    
+    output = capture_output(cli._emit_plain, credential)
+    expected = "secret_password\n"
+    
+    if output == expected:
+        print("✓ PASS: Correct output for AnonymousCredential")
+        return True
+    else:
+        print(f"✗ FAIL: Expected {repr(expected)}, got {repr(output)}")
+        return False
+
+
+def test_emit_plain_with_simple_credential():
+    """Test _emit_plain with SimpleCredential"""
+    print("Testing _emit_plain with SimpleCredential...")
+    cli = CommandLineTool()
+    credential = SimpleCredential("testuser", "secret_password")
+    
+    output = capture_output(cli._emit_plain, credential)
+    expected = "testuser\nsecret_password\n"
+    
+    if output == expected:
+        print("✓ PASS: Correct output for SimpleCredential")
+        return True
+    else:
+        print(f"✗ FAIL: Expected {repr(expected)}, got {repr(output)}")
+        return False
+
+
+def test_emit_plain_with_simple_credential_no_username():
+    """Test _emit_plain with SimpleCredential that has empty username"""
+    print("Testing _emit_plain with SimpleCredential (empty username)...")
+    cli = CommandLineTool()
+    credential = SimpleCredential("", "secret_password")
+    
+    output = capture_output(cli._emit_plain, credential)
+    expected = "\nsecret_password\n"  # Empty username still prints newline
+    
+    if output == expected:
+        print("✓ PASS: Correct output for SimpleCredential with empty username")
+        return True
+    else:
+        print(f"✗ FAIL: Expected {repr(expected)}, got {repr(output)}")
+        return False
+
+
+def test_emit_plain_with_none_username():
+    """Test _emit_plain behavior with credential that returns None for username"""
+    print("Testing _emit_plain with custom credential returning None username...")
+    
+    class CustomCredential:
+        @property
+        def username(self):
+            return None
+            
+        @property
+        def password(self):
+            return "secret_password"
+    
+    cli = CommandLineTool()
+    credential = CustomCredential()
+    
+    output = capture_output(cli._emit_plain, credential)
+    expected = "secret_password\n"  # Should not print None/empty username
+    
+    if output == expected:
+        print("✓ PASS: Correct output for credential with None username")
+        return True
+    else:
+        print(f"✗ FAIL: Expected {repr(expected)}, got {repr(output)}")
+        return False
+
+
+def test_full_cli_flow():
+    """Test the complete CLI flow that was broken"""
+    print("Testing complete CLI get flow...")
+    
+    with patch('keyring.cli.get_password') as mock_get_password:
+        mock_get_password.return_value = "stored_password"
+        
+        cli = CommandLineTool()
+        cli.service = "test_service"
+        cli.username = "test_user"
+        cli.get_mode = "password"
+        cli.output_format = "plain"
+        
+        output = capture_output(cli.do_get)
+        expected = "stored_password\n"
+        
+        if output == expected:
+            print("✓ PASS: Complete CLI flow works correctly")
+            return True
+        else:
+            print(f"✗ FAIL: Expected {repr(expected)}, got {repr(output)}")
+            return False
+
+
+def test_json_emitter_still_works():
+    """Ensure the JSON emitter wasn't broken by our changes"""
+    print("Testing JSON emitter still works...")
+    
+    cli = CommandLineTool()
+    credential = SimpleCredential("testuser", "secret_password")
+    
+    output = capture_output(cli._emit_json, credential)
+    # Should contain both username and password in JSON format
+    if '"username": "testuser"' in output and '"password": "secret_password"' in output:
+        print("✓ PASS: JSON emitter works correctly")
+        return True
+    else:
+        print(f"✗ FAIL: JSON output incorrect: {repr(output)}")
+        return False
+
+
+def test_json_emitter_with_anonymous_fails_gracefully():
+    """Test that JSON emitter handles AnonymousCredential appropriately"""
+    print("Testing JSON emitter with AnonymousCredential...")
+    
+    cli = CommandLineTool()
+    credential = AnonymousCredential("secret_password")
+    
+    try:
+        output = capture_output(cli._emit_json, credential)
+        # This should raise ValueError since JSON format expects username
+        print("✗ FAIL: Expected ValueError for JSON with AnonymousCredential")
+        return False
+    except ValueError as e:
+        if "Anonymous credential has no username" in str(e):
+            print("✓ PASS: JSON emitter correctly raises error for AnonymousCredential")
+            return True
+        else:
+            print(f"✗ FAIL: Unexpected error: {e}")
+            return False
+
+
+if __name__ == "__main__":
+    print("Comprehensive Test Suite for Keyring CLI Fix")
+    print("=" * 50)
+    
+    tests = [
+        test_emit_plain_with_anonymous_credential,
+        test_emit_plain_with_simple_credential,
+        test_emit_plain_with_simple_credential_no_username,
+        test_emit_plain_with_none_username,
+        test_full_cli_flow,
+        test_json_emitter_still_works,
+        test_json_emitter_with_anonymous_fails_gracefully,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+            print()  # Blank line between tests
+        except Exception as e:
+            print(f"✗ FAIL: {test.__name__} raised exception: {e}")
+            print()
+    
+    print("=" * 50)
+    print(f"Results: {passed}/{total} tests passed")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        sys.exit(0)
+    else:
+        print("❌ Some tests failed!")
+        sys.exit(1)

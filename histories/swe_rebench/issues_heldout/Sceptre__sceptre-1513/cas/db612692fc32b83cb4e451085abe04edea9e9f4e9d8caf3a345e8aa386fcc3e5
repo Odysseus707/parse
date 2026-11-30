@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+
+"""
+Test edge cases for the hook status message fix.
+"""
+
+import datetime
+from unittest.mock import patch
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def test_edge_cases():
+    """Test various edge cases for the hook status message fix"""
+    
+    # Create a stack instance
+    stack = Stack(
+        name="test-stack",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="test-stack",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+    
+    actions = StackActions(stack)
+    
+    test_cases = [
+        {
+            "name": "Empty HookStatusReason",
+            "events": [{
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "TestResource",
+                "ResourceType": "AWS::Test::Resource",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "test::hook",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                "HookStatusReason": "",  # Empty reason
+                "HookFailureMode": "FAIL",
+            }]
+        },
+        {
+            "name": "Missing HookStatusReason",
+            "events": [{
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "TestResource",
+                "ResourceType": "AWS::Test::Resource",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "test::hook",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                # No HookStatusReason key
+                "HookFailureMode": "WARN",
+            }]
+        },
+        {
+            "name": "WARN mode instead of FAIL",
+            "events": [{
+                "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                "LogicalResourceId": "TestResource",
+                "ResourceType": "AWS::Test::Resource",
+                "ResourceStatus": "CREATE_IN_PROGRESS",
+                "HookType": "test::hook",
+                "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                "HookStatusReason": "Operation completed successfully",
+                "HookFailureMode": "WARN",  # Different mode
+            }]
+        },
+        {
+            "name": "Multiple hooks in one event stream",
+            "events": [
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Resource1",
+                    "ResourceType": "AWS::Test::Resource1",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "test::hook1",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Success message 1",
+                    "HookFailureMode": "FAIL",
+                },
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 25, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Resource2", 
+                    "ResourceType": "AWS::Test::Resource2",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "test::hook2",
+                    "HookStatus": "HOOK_COMPLETE_FAILED",
+                    "HookStatusReason": "Failure message 2",
+                    "HookFailureMode": "WARN",
+                }
+            ]
+        }
+    ]
+    
+    for test_case in test_cases:
+        print(f"\n=== Testing: {test_case['name']} ===")
+        
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {"StackEvents": test_case["events"]}
+            
+            # Capture log output
+            import logging
+            import io
+            
+            # Set up logging capture
+            log_stream = io.StringIO()
+            handler = logging.StreamHandler(log_stream)
+            logger = logging.getLogger('sceptre.plan.actions')
+            logger.setLevel(logging.INFO)
+            logger.addHandler(handler)
+            
+            # Call the method that logs events
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            # Get the logged output
+            log_output = log_stream.getvalue()
+            logger.removeHandler(handler)
+            
+            print(log_output)
+            
+            # Check for any remaining HookFailureMode values in the output
+            lines = log_output.strip().split('\n')
+            for line in lines:
+                # Count occurrences of failure modes vs legitimate status indicators
+                fail_count = line.count("FAIL")
+                warn_count = line.count("WARN")
+                hook_status_fail_count = line.count("HOOK_COMPLETE_FAILED")
+                hook_status_succeed_count = line.count("HOOK_COMPLETE_SUCCEEDED")
+                
+                # If we have more FAIL/WARN than legitimate status indicators, there's a problem
+                if fail_count > hook_status_fail_count or warn_count > 0:
+                    if "HOOK" in line:  # Only check hook-related lines
+                        print(f"⚠️  Potential issue: Extra failure mode detected")
+                        print(f"   FAIL count: {fail_count}, HOOK_COMPLETE_FAILED count: {hook_status_fail_count}")
+                        print(f"   WARN count: {warn_count}")
+
+
+if __name__ == "__main__":
+    print("Testing Edge Cases for Hook Status Message Fix")
+    print("=" * 50)
+    test_edge_cases()

@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the recursive requirements file fix.
+"""
+
+import tempfile
+import os
+from pathlib import Path
+
+# Add src to path so we can import pip modules
+import sys
+sys.path.insert(0, '/workspace/pypa__pip__24.2/src')
+
+from pip._internal.req.req_file import parse_requirements
+from pip._internal.network.session import PipSession
+from pip._internal.exceptions import RequirementsFileParseError
+
+
+def test_relative_paths():
+    """Test recursion detection with relative paths."""
+    print("Testing relative paths...")
+    
+    # Create a temporary directory with two files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file_1 = os.path.join(temp_dir, 'requirements.txt')
+        req_file_2 = os.path.join(temp_dir, 'sub', 'requirements.txt')
+        
+        # Create subdirectory
+        os.makedirs(os.path.join(temp_dir, 'sub'))
+        
+        # Write content to make them reference each other
+        with open(req_file_1, 'w') as f:
+            f.write('-r sub/requirements.txt\n')
+            
+        with open(req_file_2, 'w') as f:
+            f.write('-r ../requirements.txt\n')  # Relative path back to parent
+            
+        try:
+            # Try to parse the first requirements file
+            session = PipSession()
+            parsed_reqs = list(parse_requirements(req_file_1, session))
+            print("ERROR: Should have failed but didn't!")
+            return False
+        except RequirementsFileParseError as e:
+            print(f"SUCCESS: Got expected RequirementsFileParseError: {e}")
+            return True
+        except Exception as e:
+            print(f"Got unexpected error: {type(e).__name__}: {e}")
+            return False
+
+
+def test_absolute_vs_relative_paths():
+    """Test that absolute and relative paths to same file are detected as cycles."""
+    print("\nTesting absolute vs relative paths...")
+    
+    # Create a temporary directory with file
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file = os.path.join(temp_dir, 'requirements.txt')
+        
+        # Write content with both relative and absolute reference
+        with open(req_file, 'w') as f:
+            f.write(f'-r {os.path.basename(req_file)}\n')  # Relative reference to self
+            
+        try:
+            # Try to parse the requirements file
+            session = PipSession()
+            parsed_reqs = list(parse_requirements(req_file, session))
+            print("ERROR: Should have failed but didn't!")
+            return False
+        except RequirementsFileParseError as e:
+            print(f"SUCCESS: Got expected RequirementsFileParseError: {e}")
+            return True
+        except Exception as e:
+            print(f"Got unexpected error: {type(e).__name__}: {e}")
+            return False
+
+
+def test_symlink_cycles():
+    """Test recursion detection with symbolic links (if supported)."""
+    print("\nTesting symbolic link cycles...")
+    
+    # Create a temporary directory with files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        req_file_1 = os.path.join(temp_dir, 'requirements1.txt')
+        req_file_2 = os.path.join(temp_dir, 'requirements2.txt')
+        symlink_file = os.path.join(temp_dir, 'symlink.txt')
+        
+        # Write content
+        with open(req_file_1, 'w') as f:
+            f.write('-r requirements2.txt\n')
+            
+        with open(req_file_2, 'w') as f:
+            f.write('-r symlink.txt\n')  # This will point back to req1
+            
+        # Create symbolic link (if supported)
+        try:
+            os.symlink('requirements1.txt', symlink_file)
+        except (OSError, NotImplementedError):
+            print("Symbolic links not supported on this system, skipping test")
+            return True
+            
+        try:
+            # Try to parse the first requirements file
+            session = PipSession()
+            parsed_reqs = list(parse_requirements(req_file_1, session))
+            print("ERROR: Should have failed but didn't!")
+            return False
+        except RequirementsFileParseError as e:
+            print(f"SUCCESS: Got expected RequirementsFileParseError: {e}")
+            return True
+        except Exception as e:
+            print(f"Got unexpected error: {type(e).__name__}: {e}")
+            return False
+
+
+def test_constraints_recursion():
+    """Test recursion detection with constraints files."""
+    print("\nTesting constraints file recursion...")
+    
+    # Create temporary files
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f1:
+        req_file = f1.name
+        
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False) as f2:
+        constraint_file = f2.name
+    
+    # Write content - requirements file includes constraints, constraints reference requirements
+    with open(req_file, 'w') as f:
+        f.write(f'-c {constraint_file}\n')
+        
+    with open(constraint_file, 'w') as f:
+        f.write(f'-r {req_file}\n')  # Cycle back to requirements
+    
+    try:
+        # Try to parse the requirements file
+        session = PipSession()
+        parsed_reqs = list(parse_requirements(req_file, session))
+        print("ERROR: Should have failed but didn't!")
+        return False
+    except RequirementsFileParseError as e:
+        print(f"SUCCESS: Got expected RequirementsFileParseError: {e}")
+        return True
+    except Exception as e:
+        print(f"Got unexpected error: {type(e).__name__}: {e}")
+        return False
+    finally:
+        # Clean up
+        try:
+            os.unlink(req_file)
+            os.unlink(constraint_file)
+        except:
+            pass
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for recursive requirements file fix...\n")
+    
+    success_count = 0
+    total_tests = 4
+    
+    if test_relative_paths():
+        success_count += 1
+        
+    if test_absolute_vs_relative_paths():
+        success_count += 1
+        
+    if test_symlink_cycles():
+        success_count += 1
+        
+    if test_constraints_recursion():
+        success_count += 1
+    
+    print(f"\nResults: {success_count}/{total_tests} edge case tests passed")
+    
+    if success_count == total_tests:
+        print("All edge case tests passed!")
+    else:
+        print("Some edge case tests failed.")

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test script to verify the GitLab plugin fix works correctly.
+Tests both the fix for non-existent groups and ensures existing functionality still works.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from unittest.mock import Mock, patch
+import pytest
+
+import _repobee.ext.gitlab as gitlab_ext
+from _repobee import exception
+
+# Mock classes to simulate gitlab behavior
+class MockGroup:
+    def __init__(self, id, name, path):
+        self.id = id
+        self.name = name
+        self.path = path
+
+class MockGitlab:
+    def __init__(self, url, private_token, ssl_verify=True):
+        self.url = url
+        self.private_token = private_token
+        self.ssl_verify = ssl_verify
+        self.user = Mock()
+        self.user.username = "testuser"
+        self._groups_data = {}  # Store groups by id
+        
+    def auth(self):
+        pass
+        
+    @property
+    def groups(self):
+        mock_groups = Mock()
+        mock_groups.list = self._list_groups
+        mock_groups.get = self._get_group
+        return mock_groups
+    
+    def _list_groups(self, search=None, id=None):
+        """Mock the groups.list method"""
+        if search is None:
+            # Return all groups
+            return list(self._groups_data.values())
+        
+        # Filter by search term (simplified)
+        results = []
+        for group in self._groups_data.values():
+            if search in group.name or search in group.path:
+                results.append(group)
+        return results
+    
+    def _get_group(self, group_id):
+        """Mock the groups.get method"""
+        if group_id in self._groups_data:
+            return self._groups_data[group_id]
+        else:
+            from gitlab.exceptions import GitlabGetError
+            raise GitlabGetError(response_code=404, error_message="Group Not Found")
+    
+    def add_group(self, group):
+        """Helper to add a group to our mock"""
+        self._groups_data[group.id] = group
+
+def test_nonexistent_group_raises_notfounderror():
+    """Test that non-existent group raises proper NotFoundError."""
+    print("Testing non-existent group handling...")
+    
+    with patch('gitlab.Gitlab', MockGitlab):
+        try:
+            api = gitlab_ext.GitLabAPI("https://fake-gitlab.com", "fake-token", "nonexistent-group")
+            print("FAIL: Expected NotFoundError but none occurred!")
+            return False
+        except exception.NotFoundError as e:
+            if "Could not find organization 'nonexistent-group'" in str(e):
+                print("PASS: Proper NotFoundError with correct message")
+                return True
+            else:
+                print(f"FAIL: NotFoundError but wrong message: {e}")
+                return False
+        except Exception as e:
+            print(f"FAIL: Wrong exception type {type(e).__name__}: {e}")
+            return False
+
+def test_existing_group_works():
+    """Test that existing group works normally."""
+    print("Testing existing group handling...")
+    
+    def mock_gitlab_with_group(url, token, ssl_verify):
+        mock = MockGitlab(url, token, ssl_verify)
+        # Add an existing group
+        existing_group = MockGroup(id=1, name="existing-group", path="existing-group")
+        mock.add_group(existing_group)
+        return mock
+    
+    with patch('gitlab.Gitlab', mock_gitlab_with_group):
+        try:
+            api = gitlab_ext.GitLabAPI("https://fake-gitlab.com", "fake-token", "existing-group")
+            print("PASS: Existing group works correctly")
+            return True
+        except Exception as e:
+            print(f"FAIL: Existing group failed: {type(e).__name__}: {e}")
+            return False
+
+def test_similar_named_group_filtered_correctly():
+    """Test that groups with similar names are filtered correctly."""
+    print("Testing similar named group filtering...")
+    
+    def mock_gitlab_with_similar_groups(url, token, ssl_verify):
+        mock = MockGitlab(url, token, ssl_verify)
+        # Add groups with similar names
+        mock.add_group(MockGroup(id=1, name="group", path="group"))           # Exact match
+        mock.add_group(MockGroup(id=2, name="my-group", path="my-group"))     # Partial match
+        mock.add_group(MockGroup(id=3, name="group-extra", path="group-extra")) # Partial match
+        return mock
+    
+    with patch('gitlab.Gitlab', mock_gitlab_with_similar_groups):
+        try:
+            # Should find the exact match
+            api = gitlab_ext.GitLabAPI("https://fake-gitlab.com", "fake-token", "group")
+            print("PASS: Correct group selected from similar names")
+            return True
+        except Exception as e:
+            print(f"FAIL: Similar name filtering failed: {type(e).__name__}: {e}")
+            return False
+
+if __name__ == "__main__":
+    print("Running comprehensive GitLab plugin fix tests...\n")
+    
+    tests = [
+        test_nonexistent_group_raises_notfounderror,
+        test_existing_group_works,
+        test_similar_named_group_filtered_correctly,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+            print()
+        except Exception as e:
+            print(f"FAIL: Test {test.__name__} crashed: {e}\n")
+    
+    print(f"Results: {passed}/{total} tests passed")
+    
+    if passed == total:
+        print("All tests PASSED! Fix is working correctly.")
+        sys.exit(0)
+    else:
+        print("Some tests FAILED! Fix needs more work.")
+        sys.exit(1)

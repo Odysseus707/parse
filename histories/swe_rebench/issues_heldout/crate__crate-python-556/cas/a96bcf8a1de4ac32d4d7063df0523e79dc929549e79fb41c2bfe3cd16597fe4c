@@ -1,0 +1,141 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test for server_default functionality.
+"""
+
+import sqlalchemy as sa
+from sqlalchemy.schema import CreateTable
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+def test_various_defaults():
+    """Test various types of server defaults."""
+    
+    Base = declarative_base()
+    
+    class TestTable(Base):
+        __tablename__ = 'comprehensive_test'
+        id = sa.Column(sa.Integer, primary_key=True)
+        
+        # Text-based defaults
+        timestamp = sa.Column(sa.DateTime, server_default=sa.text("NOW()"))
+        numeric_val = sa.Column(sa.Float, server_default=sa.text("42.42"))
+        
+        # String literal defaults
+        status = sa.Column(sa.String, server_default=sa.text("'active'"))
+        
+        # Function call defaults
+        created_at = sa.Column(sa.DateTime, server_default=sa.func.current_timestamp())
+        
+        # Regular column without default (should not have DEFAULT clause)
+        name = sa.Column(sa.String)
+        
+        # Nullable column without default
+        description = sa.Column(sa.String, nullable=True)
+        
+    # Compile the statement
+    table = TestTable.__table__
+    create_stmt = CreateTable(table)
+    
+    from crate.client.sqlalchemy.dialect import CrateDialect
+    dialect = CrateDialect()
+    compiled = create_stmt.compile(dialect=dialect)
+    
+    sql_output = compiled.string
+    print("=== Generated SQL ===")
+    print(sql_output)
+    
+    print("\n=== Analysis ===")
+    
+    # Check that columns with server_default have DEFAULT clauses
+    checks = [
+        ("timestamp TIMESTAMP DEFAULT NOW()", "NOW() default"),
+        ("numeric_val FLOAT DEFAULT 42.42", "Numeric default"),  
+        ("status STRING DEFAULT 'active'", "String literal default"),
+        ("created_at TIMESTAMP DEFAULT current_timestamp()", "Function default"),
+    ]
+    
+    success_count = 0
+    for expected, description in checks:
+        if expected in sql_output:
+            print(f"✓ {description} - Found: {expected}")
+            success_count += 1
+        else:
+            print(f"✗ {description} - Missing: {expected}")
+    
+    # Check that columns without server_default don't have DEFAULT clauses
+    no_default_checks = [
+        "id INT NOT NULL",
+        "name STRING",
+        "description STRING"  
+    ]
+    
+    for col_def in no_default_checks:
+        # Make sure these don't have DEFAULT after them (except for id which has PRIMARY KEY)
+        if col_def != "id INT NOT NULL":
+            if "DEFAULT" in sql_output.split(col_def)[1].split(',')[0]:
+                print(f"✗ Unexpected DEFAULT in {col_def}")
+            else:
+                print(f"✓ No unexpected DEFAULT in {col_def}")
+                success_count += 1
+        else:
+            # For id, check that it doesn't have DEFAULT before PRIMARY KEY
+            id_part = sql_output.split("id INT NOT NULL")[1].split(',')[0]
+            if "DEFAULT" in id_part and "PRIMARY KEY" not in id_part:
+                print(f"✗ Unexpected DEFAULT in {col_def}")
+            else:
+                print(f"✓ No unexpected DEFAULT in {col_def}")
+                success_count += 1
+    
+    total_checks = len(checks) + len(no_default_checks)
+    print(f"\n=== Summary ===")
+    print(f"Passed: {success_count}/{total_checks} checks")
+    
+    return success_count == total_checks
+
+def test_edge_cases():
+    """Test edge cases."""
+    
+    print("\n=== Edge Cases ===")
+    
+    Base = declarative_base()
+    
+    # Test with computed column and server_default
+    class EdgeCaseTable(Base):
+        __tablename__ = 'edge_case_test'
+        id = sa.Column(sa.Integer, primary_key=True)
+        computed_val = sa.Column(sa.Integer, sa.Computed("id * 2"))
+        defaulted_val = sa.Column(sa.String, server_default=sa.text("'default'"))
+        
+    table = EdgeCaseTable.__table__
+    create_stmt = CreateTable(table)
+    
+    from crate.client.sqlalchemy.dialect import CrateDialect
+    dialect = CrateDialect()
+    compiled = create_stmt.compile(dialect=dialect)
+    
+    sql_output = compiled.string
+    print("Edge case SQL:")
+    print(sql_output)
+    
+    # Both GENERATED ALWAYS AS and DEFAULT should be present
+    has_generated = "GENERATED ALWAYS AS" in sql_output
+    has_default = "DEFAULT" in sql_output
+    
+    print(f"Has GENERATED: {has_generated}")
+    print(f"Has DEFAULT: {has_default}")
+    
+    return has_generated and has_default
+
+if __name__ == "__main__":
+    success1 = test_various_defaults()
+    success2 = test_edge_cases()
+    
+    if success1 and success2:
+        print("\n🎉 All tests passed!")
+    else:
+        print("\n❌ Some tests failed!")

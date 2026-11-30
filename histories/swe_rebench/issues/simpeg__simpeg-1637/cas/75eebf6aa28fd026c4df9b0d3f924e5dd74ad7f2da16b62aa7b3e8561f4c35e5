@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""
+Script to debug the Is construction in _compute_hankel_coefficients.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_is_construction():
+    """Debug the Is construction"""
+    print("Debugging Is construction for multiple receivers...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382, 1822, 7970], dtype=float)  # Reduced for simplicity
+
+    # Multiple receiver locations
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # (2, 3) shape
+    
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Conductivity model
+    thicknesses = np.array([40.0, 40.0])
+    conductivity_model = np.array([1e-3, 1e-3, 1e-3])
+
+    # Define a mapping for conductivities
+    n_layer = len(conductivity_model)
+    conductivity_map = maps.IdentityMap(nP=n_layer)
+
+    # Define the 1D simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=conductivity_map
+    )
+
+    # Manually trace the coefficient computation to see Is construction
+    survey = simulation.survey
+    C0s = []
+    C1s = []
+    lambs = []
+    Is = []
+    n_w_past = 0
+    i_count = 0
+    
+    print(f"Number of sources: {len(survey.source_list)}")
+    print(f"Frequencies: {survey.frequencies}")
+    
+    for i_src, src in enumerate(survey.source_list):
+        print(f"\nSource {i_src}: frequency={src.frequency}")
+        
+        class_name = type(src).__name__
+        is_circular_loop = class_name == "CircularLoop"
+        is_mag_dipole = class_name == "MagDipole"
+        is_wire_loop = class_name == "LineCurrent"
+        
+        print(f"  Source type: {class_name}")
+        print(f"  Number of receivers: {len(src.receiver_list)}")
+
+        if simulation.hMap is not None:
+            h = 0  # source height above topo
+        else:
+            h = src.location[2] - simulation.topo[-1]
+
+        if is_circular_loop or is_mag_dipole:
+            src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+
+        for i_rx, rx in enumerate(src.receiver_list):
+            print(f"  Receiver {i_rx}: locations shape={rx.locations.shape}")
+            
+            rx_x, rx_y, rx_z = rx.orientation
+
+            # Compute receiver height
+            if rx.use_source_receiver_offset:
+                dxyz = rx.locations
+                z = h + rx.locations[:, 2]
+            else:
+                dxyz = rx.locations - src.location
+                z = h + rx.locations[:, 2] - src.location[2]
+
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"    Offsets: {offsets}")
+
+            if is_circular_loop:
+                offsets = src.radius * np.ones(rx.locations.shape[0])
+
+            # computations for hankel transform...
+            lambd = simulation._fhtfilt.base / offsets[:, None]
+            print(f"    Lambda shape: {lambd.shape}")
+
+            # calculate the source-rx coefficients for the hankel transform
+            C0 = 0.0
+            C1 = 0.0
+            
+            if is_mag_dipole:
+                n_w = 1
+                if src_z != 0.0 and rx_z != 0.0:
+                    C0 += src_z * rx_z * lambd**2
+                    
+            # divide by offsets to pre-do that part from the dft (1 less item to store)
+            C0s.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+            C1s.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+            lambs.append(lambd)
+            
+            n_w = rx.locations.shape[0]  # This should be 2 for our case
+            n_w_past += n_w
+            print(f"    n_w: {n_w}, n_w_past: {n_w_past}")
+            
+            Is.append(np.ones(n_w, dtype=int) * i_count)
+            print(f"    Is append: {np.ones(n_w, dtype=int) * i_count}")
+            i_count += 1
+            
+            print(f"    i_count after increment: {i_count}")
+
+    print(f"\nFinal results:")
+    print(f"C0s length: {len(C0s)}")
+    print(f"Is list: {Is}")
+    Is_final = np.hstack(Is)
+    print(f"Is hstacked: {Is_final}")
+    print(f"Is size: {Is_final.size}")
+    print(f"Is max: {Is_final.max()}")
+    
+    n_row = Is_final.size
+    n_col = Is_final.max() + 1
+    Js = np.arange(n_row)
+    data = np.ones(n_row, dtype=int)
+    print(f"n_row: {n_row}, n_col: {n_col}")
+    print(f"Js: {Js}")
+    print(f"data: {data}")
+    
+    W_debug = np.zeros((n_col, n_row))
+    for i, j, d in zip(Is_final, Js, data):
+        W_debug[i, j] = d
+        
+    print(f"W matrix shape: {W_debug.shape}")
+    print(f"W matrix:\n{W_debug}")
+
+if __name__ == "__main__":
+    debug_is_construction()

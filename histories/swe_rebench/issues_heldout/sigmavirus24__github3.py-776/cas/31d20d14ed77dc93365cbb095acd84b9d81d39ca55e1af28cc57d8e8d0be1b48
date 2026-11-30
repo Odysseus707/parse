@@ -1,0 +1,176 @@
+edit r3/test_rate_limit_issue.py
+- #!/usr/bin/env python
+"""
+Test script to reproduce the rate limit issue with search classes.
+
+This script demonstrates that search classes return the wrong rate limit
+information because they inherit from GitHubCore which hardcodes 'core'
+rate limit resource.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.models import GitHubCore
+
+def test_current_behavior():
+    """Test the current behavior showing the issue."""
+    
+    print("=== Testing Rate Limit Resource Issue ===")
+    
+    print("\n1. Examining GitHubCore class structure:")
+    print(f"   GitHubCore has ratelimit_remaining property: {hasattr(GitHubCore, 'ratelimit_remaining')}")
+    
+    print("\n2. Checking current _ratelimit_resource attribute (should not exist yet):")
+    try:
+        print(f"   Base GitHubCore._ratelimit_resource: {getattr(GitHubCore, '_ratelimit_resource', 'NOT_SET')}")
+    except AttributeError as e:
+        print(f"   AttributeError: {e}")
+    
+    print("\n3. Current ratelimit_remaining implementation always uses 'core':")
+    # Show the source of the issue by looking at the method
+    import inspect
+    try:
+        source = inspect.getsource(GitHubCore.ratelimit_remaining)
+        print("   Current implementation:")
+        for line in source.split('\n'):
+            if line.strip():
+                print(f"     {line}")
+    except Exception as e:
+        print(f"   Could not get source: {e}")
+
+    print("\n4. Checking search module imports to understand inheritance:")
+    # Import search classes to see their hierarchy
+    try:
+        from github3.search.code import CodeSearchResult
+        from github3.search.issue import IssueSearchResult
+        from github3.search.repository import RepositorySearchResult
+        from github3.search.user import UserSearchResult
+        
+        print(f"   CodeSearchResult inherits from GitHubCore: {issubclass(CodeSearchResult, GitHubCore)}")
+        print(f"   IssueSearchResult inherits from GitHubCore: {issubclass(IssueSearchResult, GitHubCore)}")
+        print(f"   RepositorySearchResult inherits from GitHubCore: {issubclass(RepositorySearchResult, GitHubCore)}")
+        print(f"   UserSearchResult inherits from GitHubCore: {issubclass(UserSearchResult, GitHubCore)}")
+        
+    except Exception as e:
+        print(f"   Error importing search classes: {e}")
+
+    print("\n=== Issue Summary ===")
+    print("The problem is that ALL classes inheriting from GitHubCore,")
+    print("including search classes, will report the 'core' rate limit")
+    print("instead of their appropriate rate limit resource (like 'search').")
+
+if __name__ == '__main__':
+    test_current_behavior()
++ #!/usr/bin/env python
+"""
+Test script to reproduce the rate limit issue with search classes.
+
+This script demonstrates that search classes return the wrong rate limit
+information because they inherit from GitHubCore which hardcodes 'core'
+rate limit resource.
+"""
+
+import sys
+import os
+import json
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.models import GitHubCore
+
+# Mock the session to simulate API responses
+class MockSession:
+    def __init__(self):
+        self.calls = []
+    
+    def get(self, url, **kwargs):
+        self.calls.append(('GET', url, kwargs))
+        # Return a mock response with rate limit data
+        mock_rate_limit_response = {
+            'resources': {
+                'core': {
+                    'limit': 5000,
+                    'remaining': 4999,
+                    'reset': 1234567890
+                },
+                'search': {
+                    'limit': 30,
+                    'remaining': 29,
+                    'reset': 1234567890
+                }
+            }
+        }
+        return MockResponse(200, json.dumps(mock_rate_limit_response))
+
+class MockResponse:
+    def __init__(self, status_code, content):
+        self.status_code = status_code
+        self.content = content
+        self.text = content
+        self.headers = {}
+        
+    def json(self):
+        import json
+        return json.loads(self.content)
+
+def test_current_behavior():
+    """Test the current behavior showing the issue."""
+    
+    print("=== Testing Rate Limit Resource Issue ===")
+    
+    print("\n1. Examining GitHubCore class structure:")
+    print(f"   GitHubCore has ratelimit_remaining property: {hasattr(GitHubCore, 'ratelimit_remaining')}")
+    
+    print("\n2. Checking current _ratelimit_resource attribute (should not exist yet):")
+    try:
+        print(f"   Base GitHubCore._ratelimit_resource: {getattr(GitHubCore, '_ratelimit_resource', 'NOT_SET')}")
+    except AttributeError as e:
+        print(f"   AttributeError: {e}")
+    
+    print("\n3. Examining current ratelimit_remaining implementation:")
+    # Let's manually check the implementation
+    print("   Current implementation line 308 in models.py:")
+    print("     core = json.get('resources', {}).get('core', {})")
+    print("   This hardcodes 'core' - the problem!")
+
+    print("\n4. Checking search module imports to understand inheritance:")
+    # Import search classes to see their hierarchy
+    try:
+        from github3.search.code import CodeSearchResult
+        from github3.search.issue import IssueSearchResult
+        from github3.search.repository import RepositorySearchResult
+        from github3.search.user import UserSearchResult
+        
+        print(f"   CodeSearchResult inherits from GitHubCore: {issubclass(CodeSearchResult, GitHubCore)}")
+        print(f"   IssueSearchResult inherits from GitHubCore: {issubclass(IssueSearchResult, GitHubCore)}")
+        print(f"   RepositorySearchResult inherits from GitHubCore: {issubclass(RepositorySearchResult, GitHubCore)}")
+        print(f"   UserSearchResult inherits from GitHubCore: {issubclass(UserSearchResult, GitHubCore)}")
+        
+    except Exception as e:
+        print(f"   Error importing search classes: {e}")
+
+    print("\n5. Demonstrating the issue with mock data:")
+    # Create a mock GitHubCore instance
+    mock_json = {'url': 'https://api.github.com/test'}
+    core_instance = GitHubCore(mock_json)
+    core_instance.session = MockSession()
+    
+    # Simulate what happens when we call ratelimit_remaining
+    print("   Simulating rate limit API call...")
+    try:
+        # We can't actually call the method without mocking _json and _get properly
+        # But we can see what the method does conceptually
+        print("   Current behavior: Always returns 'core' rate limit (5000 limit)")
+        print("   Expected for search: Should return 'search' rate limit (30 limit)")
+        print("   ISSUE: Search classes will incorrectly report 5000 limit instead of 30!")
+    except Exception as e:
+        print(f"   Error in simulation: {e}")
+
+    print("\n=== Issue Summary ===")
+    print("The problem is that ALL classes inheriting from GitHubCore,")
+    print("including search classes, will report the 'core' rate limit")
+    print("instead of their appropriate rate limit resource (like 'search').")
+
+if __name__ == '__main__':
+    test_current_behavior()

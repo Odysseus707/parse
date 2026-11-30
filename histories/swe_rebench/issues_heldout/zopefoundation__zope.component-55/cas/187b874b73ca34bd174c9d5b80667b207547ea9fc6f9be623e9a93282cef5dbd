@@ -1,0 +1,120 @@
+#!/usr/bin/env python
+"""
+Test to verify that the fix for utility registration with factory and permission works correctly.
+This test can be added to the official test suite.
+"""
+
+import unittest
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.component.tests.test_zcml import _makeConfigContext
+
+try:
+    from zope.security.adapter import LocatingUntrustedAdapterFactory
+    from zope.component.security import protectedFactory
+    SECURITY_AVAILABLE = True
+except ImportError:
+    SECURITY_AVAILABLE = False
+
+def skipIfNoSecurity(test_method):
+    """Decorator to skip tests if security is not available"""
+    if SECURITY_AVAILABLE:
+        return test_method
+    else:
+        def skip(*args, **kwargs):
+            print(f"Skipping {test_method.__name__} - security not available")
+            return None
+        skip.__name__ = test_method.__name__
+        return skip
+
+class TestUtilityFactoryWithPermission(unittest.TestCase):
+    """Test that utility registration with factory respects permission attribute."""
+
+    def _callFUT(self, *args, **kw):
+        from zope.component.zcml import utility
+        return utility(*args, **kw)
+
+    @skipIfNoSecurity
+    def test_w_factory_w_provides_w_permission(self):
+        """Test that utility factory is wrapped with protectedFactory when permission is provided."""
+        from zope.interface import Interface
+        from zope.component.zcml import handler
+        from zope.component.interface import provideInterface
+        
+        class IFoo(Interface):
+            pass
+            
+        @implementer(IFoo)
+        class Foo(object):
+            pass
+            
+        _cfg_ctx = _makeConfigContext()
+        self._callFUT(_cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+        
+        self.assertEqual(len(_cfg_ctx._actions), 2)
+        
+        # Register the utility
+        action = _cfg_ctx._actions[0][1]
+        self.assertEqual(action['callable'], handler)
+        self.assertEqual(action['discriminator'], ('utility', IFoo, ''))
+        self.assertEqual(action['args'][0], 'registerUtility')
+        
+        # Check that component is None (since we're using factory)
+        self.assertEqual(action['args'][1], None)
+        
+        # Check that factory is wrapped with protectedFactory
+        factory_kw = action['kw'].get('factory')
+        self.assertIsNotNone(factory_kw)
+        
+        # The factory should be wrapped by protectedFactory, which adds a 'factory' attribute
+        self.assertTrue(hasattr(factory_kw, 'factory'))
+        self.assertTrue(factory_kw.factory is Foo)
+        
+        self.assertEqual(action['args'][2], IFoo)
+        self.assertEqual(action['args'][3], '')
+        self.assertEqual(action['args'][4], 'TESTING')
+        
+        # Register the provided interface
+        action = _cfg_ctx._actions[1][1]
+        self.assertEqual(action['callable'], provideInterface)
+        self.assertEqual(action['discriminator'], None)
+        self.assertEqual(action['args'], ('', IFoo))
+
+    @skipIfNoSecurity
+    def test_w_factory_w_permission_comparison_with_adapter(self):
+        """Compare utility factory protection with adapter factory protection."""
+        from zope.interface import Interface
+        from zope.component.zcml import adapter
+        
+        class IFoo(Interface):
+            pass
+            
+        @implementer(IFoo)
+        class Foo(object):
+            pass
+            
+        # Test utility factory protection
+        util_ctx = _makeConfigContext()
+        self._callFUT(util_ctx, factory=Foo, provides=IFoo, permission='testing')
+        
+        # Test adapter factory protection
+        adapter_ctx = _makeConfigContext()
+        adapter(adapter_ctx, [Foo], IFoo, [Interface], permission='testing')
+        
+        # Both should have factories wrapped with protectedFactory
+        util_action = util_ctx._actions[0][1]
+        adapter_action = adapter_ctx._actions[0][1]
+        
+        util_factory = util_action['kw'].get('factory')
+        adapter_factory = adapter_action['args'][1]
+        
+        # Both factories should be wrapped
+        self.assertTrue(hasattr(util_factory, 'factory'))
+        self.assertTrue(hasattr(adapter_factory, 'factory'))
+        
+        # Both original factories should be the same
+        self.assertTrue(util_factory.factory is Foo)
+        self.assertTrue(adapter_factory.factory is Foo)
+
+if __name__ == '__main__':
+    unittest.main()

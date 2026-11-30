@@ -1,0 +1,153 @@
+#!/usr/bin/env python
+"""
+Test to reproduce the specific browsable API include validation bug.
+Using the existing test infrastructure.
+"""
+
+import os
+import sys
+import django
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+def test_serializer_validation_directly():
+    """Test the core issue: serializer validation with invalid include"""
+    print("Testing serializer validation directly...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.exceptions import ParseError
+    
+    # Create a serializer WITHOUT included_serializers (key to the bug)
+    class NoIncludeSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+        # Note: No included_serializers defined!
+    
+    # Create request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'invalid_field'})
+    request = Request(django_request)
+    
+    # Try to instantiate the serializer - this should trigger validation
+    try:
+        serializer = NoIncludeSerializer(context={'request': request, 'view': None})
+        print("   ✓ Serializer creation succeeded")
+        return False
+    except ParseError as e:
+        print(f"   ✗ Serializer creation failed with ParseError: {e}")
+        # This is expected behavior - the validation is working
+        return False
+    except Exception as e:
+        print(f"   ✗ Serializer creation failed with unexpected error: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True
+
+def test_serializer_with_included_serializers():
+    """Test serializer WITH included_serializers but invalid path"""
+    print("\nTesting serializer with included_serializers but invalid path...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.exceptions import ParseError
+    
+    # Create a serializer WITH included_serializers
+    class WithIncludeSerializer(serializers.ModelSerializer):
+        included_serializers = {
+            'valid_field': 'self'  # Self-reference for testing
+        }
+        
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    # Create request with INVALID include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'invalid_field'})
+    request = Request(django_request)
+    
+    # Try to instantiate the serializer - this should trigger validation and fail
+    try:
+        serializer = WithIncludeSerializer(context={'request': request, 'view': None})
+        print("   ✓ Serializer creation succeeded (unexpected)")
+        return False
+    except ParseError as e:
+        print(f"   ✓ Serializer creation failed with expected ParseError: {e}")
+        # This is the expected behavior
+        return False
+    except Exception as e:
+        print(f"   ✗ Serializer creation failed with unexpected error: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True
+
+def test_renderer_get_includes_form():
+    """Test the renderer's get_includes_form method which may trigger the issue"""
+    print("\nTesting renderer get_includes_form method...")
+    
+    from django.test import RequestFactory
+    from rest_framework.request import Request
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer
+    
+    # Create a view-like class
+    class TestView:
+        def get_serializer_class(self):
+            class TestSerializer(serializers.ModelSerializer):
+                # No included_serializers - this is key to reproducing the issue
+                class Meta:
+                    model = BasicModel
+                    fields = ('id', 'text')
+            return TestSerializer
+    
+    # Create request with invalid include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'invalid_field'})
+    request = Request(django_request)
+    
+    # Create view instance
+    view = TestView()
+    view.kwargs = {}  # No related_field
+    
+    # Try to get includes form - this may trigger the validation
+    try:
+        renderer = BrowsableAPIRenderer()
+        includes_form = renderer.get_includes_form(view)
+        print("   ✓ get_includes_form succeeded")
+        return False
+    except Exception as e:
+        print(f"   ✗ get_includes_form failed with: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        # Check if it's the specific error we're looking for
+        if "include parameter" in str(e):
+            return True  # This is the bug!
+        return False
+
+if __name__ == '__main__':
+    print("Testing specific browsable API include validation bug...\n")
+    
+    bug1 = test_serializer_validation_directly()
+    bug2 = test_serializer_with_included_serializers()  
+    bug3 = test_renderer_get_includes_form()
+    
+    if bug3:  # The renderer issue is the key one
+        print("\n✓ Successfully identified the renderer issue!")
+    else:
+        print("\n? Could not reproduce the specific renderer issue")
+    
+    print("\nDone!")

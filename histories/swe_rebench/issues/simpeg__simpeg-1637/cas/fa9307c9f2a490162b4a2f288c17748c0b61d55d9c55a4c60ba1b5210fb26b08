@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the dimensions in the problematic matrix multiplication.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+
+def debug_dimensions():
+    """Debug the dimensions that cause the issue."""
+    print("Debugging dimensions in Simulation1DLayered...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382, 1822, 7970, 35920, 130100], dtype=float)
+
+    # Multiple receivers that should trigger the bug
+    receiver_locations = np.array([
+        [10.0, 0.0, 30.0], 
+        [11.0, 0.0, 30.0],
+        [12.0, 0.0, 30.0],
+        [13.0, 0.0, 30.0],
+        [14.0, 0.0, 30.0]
+    ])  # Shape (5, 3) - more receivers to make the issue more obvious
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    # Add real component receivers for each location
+    for loc in receiver_locations:
+        receiver_list.append(
+            fdem.receivers.PointMagneticFieldSecondary(
+                loc,
+                orientation=receiver_orientation,
+                data_type=data_type,
+                component="real",
+            )
+        )
+    # Add imaginary component receivers for each location
+    for loc in receiver_locations:
+        receiver_list.append(
+            fdem.receivers.PointMagneticFieldSecondary(
+                loc,
+                orientation=receiver_orientation,
+                data_type=data_type,
+                component="imag",
+            )
+        )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Create a mapping for conductivities of the layers
+    thicknesses = np.array([20.0, 40.0], dtype=float)
+    n_layer = len(thicknesses) + 1
+    
+    # Define a mapping from model parameters to conductivities
+    model_mapping = maps.IdentityMap(nP=n_layer)
+
+    # Conductivity model (1/Resistivity)
+    conductivity_model = np.array([0.01, 0.1, 1.0])
+
+    # Create the simulation (using default topo)
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=model_mapping
+    )
+
+    # Manually compute the fields to inspect dimensions
+    print("Computing coefficients...")
+    simulation._compute_coefficients()
+    
+    print(f"Number of receivers: {len(receiver_locations)}")
+    print(f"Total receiver components: {len(receiver_list)}")
+    print(f"Frequencies: {len(frequencies)}")
+    
+    # Check the shapes of the key matrices
+    print(f"_C0s shape: {simulation._C0s.shape}")
+    print(f"_C1s shape: {simulation._C1s.shape}")
+    print(f"_W shape: {simulation._W.shape}")
+    print(f"_lambs shape: {simulation._lambs.shape}")
+    print(f"_unique_lambs shape: {simulation._unique_lambs.shape}")
+    print(f"_inv_lambs shape: {simulation._inv_lambs.shape}")
+    print(f"_fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"_fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+    
+    # Now let's manually run through the fields computation up to the problematic line
+    print("\nRunning fields computation...")
+    simulation.model = conductivity_model
+
+    C0s = simulation._C0s
+    C1s = simulation._C1s
+    W = simulation._W
+
+    frequencies_array = np.array(survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+
+    from geoana.kernels.tranverse_electric_reflections import rTE_forward
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    print(f"rTE shape before indexing: {rTE.shape}")
+    rTE = rTE[i_freq]
+    print(f"rTE shape after i_freq indexing: {rTE.shape}")
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    print(f"rTE shape after take_along_axis: {rTE.shape}")
+    
+    print(f"C0s shape: {C0s.shape}")
+    print(f"rTE shape: {rTE.shape}")
+    print(f"(C0s * rTE) shape: {(C0s * rTE).shape}")
+    print(f"j0 shape: {simulation._fhtfilt.j0.shape}")
+    
+    # This is where the error should occur
+    try:
+        term1 = (C0s * rTE) @ simulation._fhtfilt.j0
+        print(f"term1 shape: {term1.shape}")
+        
+        term2 = (C1s * rTE) @ simulation._fhtfilt.j1
+        print(f"term2 shape: {term2.shape}")
+        
+        intermediate = term1 + term2
+        print(f"intermediate shape: {intermediate.shape}")
+        
+        v = W @ intermediate
+        print(f"v shape: {v.shape}")
+        print("SUCCESS: No dimension mismatch!")
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    return True
+
+
+if __name__ == "__main__":
+    debug_dimensions()

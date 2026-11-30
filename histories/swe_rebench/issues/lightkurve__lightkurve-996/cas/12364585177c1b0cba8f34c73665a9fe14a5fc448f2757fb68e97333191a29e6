@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+Test just the conversion logic without complex objects
+"""
+
+import traceback
+import warnings
+import numpy as np
+from astropy import units as u
+from astropy.table import vstack, Table
+from astropy.units import Quantity
+
+try:
+    from lightkurve.lightcurve import QColumn
+    
+    print("Testing conversion logic in isolation")
+    
+    # Create the exact problematic scenario using plain Tables
+    # This simulates what happens inside the stitch operation
+    
+    # Table 1: with Quantity columns
+    t1 = Table()
+    t1['time'] = np.linspace(0, 10, 5)
+    t1['flux'] = u.Quantity([1.0, 1.1, 0.9, 1.05, 0.95], 'electron/s')
+    t1['flux_err'] = u.Quantity([0.01, 0.01, 0.01, 0.01, 0.01], 'electron/s')
+    
+    # Table 2: with QColumn columns  
+    t2 = Table()
+    t2['time'] = np.linspace(10.1, 20, 5)
+    t2['flux'] = QColumn([2.0, 2.1, 1.9, 2.05, 1.95], name='flux', unit=u.Unit('electron/s'))
+    t2['flux_err'] = QColumn([0.02, 0.02, 0.02, 0.02, 0.02], name='flux_err', unit=u.Unit('electron/s'))
+    
+    print("Before conversion:")
+    print("T1 flux type:", type(t1['flux']))
+    print("T2 flux type:", type(t2['flux']))
+    
+    # Test direct vstack (should fail)
+    print("\nTesting direct vstack (should fail)...")
+    try:
+        result_fail = vstack([t1, t2], join_type='inner', metadata_conflicts='silent')
+        print("UNEXPECTED: Direct vstack succeeded")
+    except Exception as e:
+        print(f"Expected failure: {e}")
+    
+    # Now apply our conversion logic
+    print("\nApplying conversion logic...")
+    normalized_tables = []
+    for table in [t1, t2]:
+        normalized_table = table.copy()
+        for colname in normalized_table.colnames:
+            col = normalized_table[colname]
+            # Convert QColumn to Quantity if the column has units
+            if isinstance(col, QColumn) and col.unit is not None:
+                quantity = Quantity(col.data, unit=col.unit, copy=False)
+                # Preserve metadata
+                quantity.info.name = col.name
+                quantity.info.description = col.description
+                quantity.info.format = col.format
+                quantity.info.meta = col.meta
+                normalized_table[colname] = quantity
+                print(f"Converted {colname} from {type(col).__name__} to {type(quantity).__name__}")
+        normalized_tables.append(normalized_table)
+    
+    print("\nAfter conversion:")
+    print("Normalized T1 flux type:", type(normalized_tables[0]['flux']))
+    print("Normalized T2 flux type:", type(normalized_tables[1]['flux']))
+    
+    # Test vstack with converted data (should succeed)
+    print("\nTesting vstack with converted data...")
+    try:
+        result_success = vstack(normalized_tables, join_type='inner', metadata_conflicts='silent')
+        print("SUCCESS: Converted vstack worked!")
+        print("Result flux type:", type(result_success['flux']))
+        print("Result length:", len(result_success))
+        print("Result flux units:", result_success['flux'].unit)
+    except Exception as e:
+        print(f"FAILED: Converted vstack failed: {e}")
+        traceback.print_exc()
+
+except Exception as e:
+    print(f"Error occurred: {e}")
+    traceback.print_exc()

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+
+import tornado.ioloop
+import tornado.web
+import tornado.testing
+import tornado.gen
+from tornado.concurrent import Future
+import asyncio
+
+class ComprehensiveFinishHandler(tornado.web.RequestHandler):
+    def initialize(self, test_obj):
+        self.test_obj = test_obj
+
+    async def get(self):
+        # Test the exact pattern from the issue
+        print('before')
+        await self.finish("Hello, world")
+        print('after')  # This should now print
+        self.test_obj.after_printed = True
+
+class EdgeCaseHandler(tornado.web.RequestHandler):
+    async def get(self):
+        # Test with larger content
+        large_content = "x" * 10000
+        await self.finish(large_content)
+        print('large content finish completed')
+
+class MultipleAwaitHandler(tornado.web.RequestHandler):
+    async def get(self):
+        # Test awaiting the future explicitly
+        finish_future = self.finish("test")
+        await finish_future
+        print('explicit await worked')
+
+class ComprehensiveTest(tornado.testing.AsyncHTTPTestCase):
+    def setUp(self):
+        super().setUp()
+        self.after_printed = False
+
+    def get_app(self):
+        return tornado.web.Application([
+            (r"/", ComprehensiveFinishHandler, dict(test_obj=self)),
+            (r"/large", EdgeCaseHandler),
+            (r"/explicit", MultipleAwaitHandler),
+        ])
+
+    def test_exact_issue_reproduction(self):
+        """Test the exact case from the issue report"""
+        response = self.fetch("/")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, b"Hello, world")
+        # The key test: 'after' should have been printed
+        self.assertTrue(self.after_printed, "'after' was not printed - await never returned!")
+
+    def test_large_content(self):
+        """Test with larger content"""
+        response = self.fetch("/large")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(len(response.body), 10000)
+
+    def test_explicit_await(self):
+        """Test explicit future awaiting"""
+        response = self.fetch("/explicit")
+        self.assertEqual(response.code, 200)
+        self.assertEqual(response.body, b"test")
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

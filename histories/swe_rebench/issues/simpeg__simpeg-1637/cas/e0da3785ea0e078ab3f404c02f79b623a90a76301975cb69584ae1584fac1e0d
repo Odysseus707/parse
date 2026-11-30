@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Debug the Is indices construction.
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+# Monkey patch to add debug prints
+original_compute = None
+
+def debug_compute_hankel_coefficients(self):
+    survey = self.survey
+    C0s = []
+    C1s = []
+    lambs = []
+    Is = []
+    n_w_past = 0
+    i_count = 0
+    
+    print("=== DEBUGGING HANKEL COEFFICIENT COMPUTATION ===")
+    
+    for src_i, src in enumerate(survey.source_list):
+        print(f"\nSource {src_i}: frequency={src.frequency}")
+        class_name = type(src).__name__
+        is_circular_loop = class_name == "CircularLoop"
+        is_mag_dipole = class_name == "MagDipole"
+        is_wire_loop = class_name == "LineCurrent"
+
+        h = src.location[2] - self.topo[-1]
+
+        if is_circular_loop or is_mag_dipole:
+            src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+            
+        for rx_i, rx in enumerate(src.receiver_list):
+            print(f"  Receiver {rx_i}: locations.shape={rx.locations.shape}")
+            
+            rx_x, rx_y, rx_z = rx.orientation
+
+            # Compute receiver height
+            dxyz = rx.locations - src.location
+            z = h + rx.locations[:, 2] - src.location[2]
+
+            offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+            print(f"    Offsets shape: {offsets.shape}")
+
+            # computations for hankel transform...
+            lambd = self._fhtfilt.base / offsets[:, None]
+            print(f"    Lambda shape: {lambd.shape}")
+
+            # calculate the source-rx coefficients for the hankel transform
+            C0 = 0.0
+            C1 = 0.0
+            
+            if is_mag_dipole:
+                n_w = rx.locations.shape[0]
+                print(f"    n_w = {n_w} (from rx.locations.shape[0])")
+                
+                # Simplified mag dipole calculation for debugging
+                if src_x != 0.0 and rx_x != 0.0:
+                    C0 += (src_x * rx_x * (dxyz[:, 0] ** 2 / offsets**2)[:, None] * lambd**2)
+
+            print(f"    Appending Is with {n_w} entries of value {i_count}")
+            Is.append(np.ones(n_w, dtype=int) * i_count)
+            old_i_count = i_count
+            i_count += n_w
+            print(f"    i_count: {old_i_count} -> {i_count}")
+            
+            C0s.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+            C1s.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+            lambs.append(lambd)
+
+    # Store these on the simulation for faster future executions
+    print(f"\n=== FINAL INDICES ===")
+    self._lambs = np.vstack(lambs)
+    Is_concat = np.hstack(Is)
+    print(f"Is concatenated: {Is_concat}")
+    print(f"Is unique values: {np.unique(Is_concat)}")
+    print(f"Is max: {Is_concat.max()}")
+    
+    self._unique_lambs, inv_lambs = np.unique(self._lambs, return_inverse=True)
+    self._inv_lambs = inv_lambs.reshape(self._lambs.shape)
+    self._C0s = np.vstack(C0s)
+    self._C1s = np.vstack(C1s)
+    
+    n_row = Is_concat.size
+    n_col = Is_concat.max() + 1
+    Js = np.arange(n_row)
+    data = np.ones(n_row, dtype=int)
+    print(f"Matrix shape will be: ({n_col}, {n_row})")
+    
+    self._W = sp.coo_matrix((data, (Is_concat, Js)), shape=(n_col, n_row))
+    self._W = self._W.tocsr()
+
+# Replace the method temporarily
+from simpeg.electromagnetics.base_1d import BaseEM1DSimulation
+import scipy.sparse as sp
+
+original_compute = BaseEM1DSimulation._compute_hankel_coefficients
+BaseEM1DSimulation._compute_hankel_coefficients = debug_compute_hankel_coefficients
+
+try:
+    # Test case
+    receiver_locations_multi = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])
+    receiver_list_multi = [
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations_multi, orientation="z", data_type="ppm", component="real",
+        )
+    ]
+
+    frequencies = np.array([382, 1822], dtype=float)
+    source_list_multi = [
+        fdem.sources.MagDipole(
+            receiver_list=receiver_list_multi, frequency=freq,
+            location=np.array([0.0, 0.0, 30.0]), orientation="z", moment=1.0,
+        ) for freq in frequencies
+    ]
+
+    survey_multi = fdem.survey.Survey(source_list_multi)
+    simulation_multi = fdem.Simulation1DLayered(
+        survey=survey_multi, thicknesses=np.array([20.0, 40.0]), sigmaMap=maps.IdentityMap(nP=3),
+    )
+
+    # Trigger coefficient computation
+    simulation_multi._compute_coefficients()
+    print(f"\nFinal results:")
+    print(f"C0s shape: {simulation_multi._C0s.shape}")
+    print(f"W shape: {simulation_multi._W.shape}")
+
+finally:
+    # Restore original method
+    BaseEM1DSimulation._compute_hankel_coefficients = original_compute

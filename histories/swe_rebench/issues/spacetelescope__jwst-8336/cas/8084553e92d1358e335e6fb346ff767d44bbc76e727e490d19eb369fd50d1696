@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for CHARGELOSS propagation covering various edge cases.
+"""
+
+import numpy as np
+from stdatamodels.jwst.datamodels import RampModel
+from stdatamodels.jwst.datamodels import dqflags
+from jwst.charge_migration.charge_migration import charge_migration
+
+def create_test_ramp(ngroups=6, nints=1, nrows=1, ncols=1):
+    """Create a test ramp."""
+    data = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.float32)
+    gdq = np.zeros(shape=(nints, ngroups, nrows, ncols), dtype=np.uint8)
+    
+    ramp_model = RampModel(data=data, groupdq=gdq)
+    ramp_model.meta.instrument.name = 'NIRISS'
+    ramp_model.meta.instrument.detector = 'NIS'
+    ramp_model.meta.subarray.name = 'FULL'
+    ramp_model.meta.subarray.xstart = 1
+    ramp_model.meta.subarray.ystart = 1
+    ramp_model.meta.subarray.xsize = ncols
+    ramp_model.meta.subarray.ysize = nrows
+    ramp_model.meta.exposure.ngroups = ngroups
+    ramp_model.meta.exposure.nframes = 1
+    ramp_model.meta.exposure.groupgap = 0
+    ramp_model.meta.exposure.drop_frames1 = 0
+    ramp_model.meta.exposure.type = 'NIS_IMAGE'
+    
+    return ramp_model
+
+def test_basic_propagation():
+    """Test basic CHARGELOSS propagation."""
+    print("=== Test 1: Basic CHARGELOSS propagation ===")
+    
+    ramp_model = create_test_ramp()
+    signal_threshold = 20000.0
+    
+    # Group 2 exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 25000.0
+    # Groups 3+ are below but should get CHARGELOSS
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Check results
+    has_chargeloss = [bool(result.groupdq[0, i, 0, 0] & CHLO) for i in range(6)]
+    expected = [False, False, True, True, True, True]
+    
+    print(f"Results: {has_chargeloss}")
+    print(f"Expected: {expected}")
+    
+    success = has_chargeloss == expected
+    print(f"{'✅ PASS' if success else '❌ FAIL'}\n")
+    return success
+
+def test_multiple_integrations():
+    """Test propagation works across multiple integrations."""
+    print("=== Test 2: Multiple integrations ===")
+    
+    ramp_model = create_test_ramp(ngroups=5, nints=2)
+    signal_threshold = 15000.0
+    
+    # Integration 0: Group 2 exceeds threshold
+    ramp_model.data[0, 2, 0, 0] = 20000.0
+    
+    # Integration 1: Group 1 exceeds threshold  
+    ramp_model.data[1, 1, 0, 0] = 18000.0
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Check integration 0
+    int0_chargeloss = [bool(result.groupdq[0, i, 0, 0] & CHLO) for i in range(5)]
+    expected_int0 = [False, False, True, True, True]
+    
+    # Check integration 1
+    int1_chargeloss = [bool(result.groupdq[1, i, 0, 0] & CHLO) for i in range(5)]
+    expected_int1 = [False, True, True, True, True]
+    
+    print(f"Integration 0: {int0_chargeloss} (expected: {expected_int0})")
+    print(f"Integration 1: {int1_chargeloss} (expected: {expected_int1})")
+    
+    success = (int0_chargeloss == expected_int0) and (int1_chargeloss == expected_int1)
+    print(f"{'✅ PASS' if success else '❌ FAIL'}\n")
+    return success
+
+def test_already_flagged_groups():
+    """Test that already flagged groups are handled correctly."""
+    print("=== Test 3: Already flagged groups ===")
+    
+    ramp_model = create_test_ramp()
+    signal_threshold = 20000.0
+    
+    # Group 1 already flagged as DNU (should not get CHARGELOSS even if exceeds threshold)
+    DNU = dqflags.group["DO_NOT_USE"]
+    ramp_model.groupdq[0, 1, 0, 0] = DNU
+    
+    # Group 1 exceeds threshold but is already DNU
+    ramp_model.data[0, 1, 0, 0] = 25000.0
+    
+    # Group 3 exceeds threshold and should get CHARGELOSS
+    ramp_model.data[0, 3, 0, 0] = 22000.0
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Check results
+    group1_has_chargeloss = bool(result.groupdq[0, 1, 0, 0] & CHLO)
+    group3_has_chargeloss = bool(result.groupdq[0, 3, 0, 0] & CHLO)
+    group4_has_chargeloss = bool(result.groupdq[0, 4, 0, 0] & CHLO)
+    
+    print(f"Group 1 (DNU, exceeds threshold): CHARGELOSS = {group1_has_chargeloss} (should be False)")
+    print(f"Group 3 (exceeds threshold): CHARGELOSS = {group3_has_chargeloss} (should be True)")  
+    print(f"Group 4 (should inherit): CHARGELOSS = {group4_has_chargeloss} (should be True)")
+    
+    success = (not group1_has_chargeloss) and group3_has_chargeloss and group4_has_chargeloss
+    print(f"{'✅ PASS' if success else '❌ FAIL'}\n")
+    return success
+
+def test_first_group_chargeloss():
+    """Test when the first group has CHARGELOSS."""
+    print("=== Test 4: First group has CHARGELOSS ===")
+    
+    ramp_model = create_test_ramp(ngroups=4)
+    signal_threshold = 10000.0
+    
+    # Group 0 exceeds threshold
+    ramp_model.data[0, 0, 0, 0] = 15000.0
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # All groups should have CHARGELOSS
+    all_have_chargeloss = [bool(result.groupdq[0, i, 0, 0] & CHLO) for i in range(4)]
+    expected = [True, True, True, True]
+    
+    print(f"All groups: {all_have_chargeloss} (expected: {expected})")
+    
+    success = all_have_chargeloss == expected
+    print(f"{'✅ PASS' if success else '❌ FAIL'}\n")
+    return success
+
+def test_last_group_chargeloss():
+    """Test when the last group has CHARGELOSS."""
+    print("=== Test 5: Last group has CHARGELOSS ===")
+    
+    ramp_model = create_test_ramp(ngroups=4)
+    signal_threshold = 10000.0
+    
+    # Group 3 (last) exceeds threshold
+    ramp_model.data[0, 3, 0, 0] = 15000.0
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # Only last group should have CHARGELOSS (no subsequent groups to propagate to)
+    has_chargeloss = [bool(result.groupdq[0, i, 0, 0] & CHLO) for i in range(4)]
+    expected = [False, False, False, True]
+    
+    print(f"Groups: {has_chargeloss} (expected: {expected})")
+    
+    success = has_chargeloss == expected
+    print(f"{'✅ PASS' if success else '❌ FAIL'}\n")
+    return success
+
+def test_no_chargeloss():
+    """Test when no groups exceed threshold."""
+    print("=== Test 6: No groups exceed threshold ===")
+    
+    ramp_model = create_test_ramp()
+    signal_threshold = 30000.0
+    
+    # All groups below threshold
+    ramp_model.data[0, :, 0, 0] = np.array([10000.0, 15000.0, 20000.0, 25000.0, 18000.0, 22000.0])
+    
+    result = charge_migration(ramp_model, signal_threshold)
+    
+    CHLO = dqflags.group["CHARGELOSS"]
+    
+    # No groups should have CHARGELOSS
+    has_chargeloss = [bool(result.groupdq[0, i, 0, 0] & CHLO) for i in range(6)]
+    expected = [False, False, False, False, False, False]
+    
+    print(f"Groups: {has_chargeloss} (expected: {expected})")
+    
+    success = has_chargeloss == expected
+    print(f"{'✅ PASS' if success else '❌ FAIL'}\n")
+    return success
+
+def run_all_tests():
+    """Run all test cases."""
+    print("Running comprehensive CHARGELOSS propagation tests...\n")
+    
+    tests = [
+        test_basic_propagation,
+        test_multiple_integrations,
+        test_already_flagged_groups,
+        test_first_group_chargeloss,
+        test_last_group_chargeloss,
+        test_no_chargeloss
+    ]
+    
+    results = []
+    for test_func in tests:
+        try:
+            result = test_func()
+            results.append(result)
+        except Exception as e:
+            print(f"❌ Test {test_func.__name__} failed with exception: {e}\n")
+            results.append(False)
+    
+    passed = sum(results)
+    total = len(results)
+    
+    print(f"=== SUMMARY ===")
+    print(f"Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        return True
+    else:
+        print("❌ Some tests failed!")
+        return False
+
+if __name__ == "__main__":
+    run_all_tests()

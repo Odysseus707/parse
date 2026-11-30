@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the Content-Type fix works for DTML files.
+"""
+
+import sys
+import os
+
+# Add the src directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from App.Management import Tabs, Navigation
+from App.special_dtml import DTMLFile
+from ZPublisher.HTTPResponse import HTTPResponse
+from ZPublisher.HTTPRequest import HTTPRequest
+from io import StringIO, BytesIO
+
+
+def create_complete_mock_environment():
+    """Create a more complete mock environment with necessary variables."""
+    # Create response and request
+    response = HTTPResponse()
+    environ = {
+        'SERVER_NAME': 'localhost',
+        'SERVER_PORT': '8080',
+        'REQUEST_METHOD': 'GET',
+        'SCRIPT_NAME': '',
+        'PATH_INFO': '/',
+        'HTTP_HOST': 'localhost:8080',
+    }
+    stdin = BytesIO(b'')
+    request = HTTPRequest(stdin, environ, response)
+    request.RESPONSE = response
+    
+    return request, response
+
+
+def test_dtmlfile_direct_render():
+    """Test rendering a simple DTML file to verify Content-Type is set."""
+    print("Testing direct DTMLFile rendering...")
+    
+    # Create a simple test - create a minimal DTMLFile-like object
+    from App.special_dtml import ClassicHTMLFile
+    from Shared.DC.Scripts.Bindings import Bindings
+    from Acquisition import Explicit
+    
+    class TestDTMLFile(Bindings, Explicit, ClassicHTMLFile):
+        """Minimal DTMLFile for testing."""
+        def __init__(self):
+            self.raw = "<html><body>Test Content</body></html>"
+            self._v_cooked = True
+            self.globals = {}
+            self._vars = {}
+            
+        def cook(self):
+            """Mock cooking."""
+            from DocumentTemplate.DT_String import String
+            self._v_blocks = [String(self.raw)]
+            self._v_cooked = True
+            
+        def _cook_check(self):
+            """Mock cook check."""
+            if not hasattr(self, '_v_cooked'):
+                self.cook()
+                
+        def ZDocumentTemplate_beforeRender(self, ns, marker):
+            return marker
+            
+        def ZDocumentTemplate_afterRender(self, ns, result):
+            pass
+    
+    # Create test instance
+    test_dtml = TestDTMLFile()
+    test_dtml.cook()  # Pre-cook the template
+    
+    # Create mock environment
+    request, response = create_complete_mock_environment()
+    
+    # Create bound_data like what Bindings would create
+    bound_data = {
+        'REQUEST': request,
+        'context': test_dtml,
+        'container': test_dtml,
+        'caller_namespace': None,
+        'keyword_args': {},
+        'trueself': test_dtml,
+        'self': test_dtml,
+    }
+    
+    print(f"Initial Content-Type: {response.getHeader('Content-Type')}")
+    
+    # Call _exec method directly
+    try:
+        result = test_dtml._exec(bound_data, (), {})
+        print(f"✓ DTMLFile rendered successfully")
+        print(f"Result: {result[:50]}..." if len(str(result)) > 50 else result)
+        
+        # Check Content-Type
+        content_type = response.getHeader('Content-Type')
+        print(f"Final Content-Type: {content_type}")
+        
+        if content_type and 'text/html' in content_type:
+            print("✓ PASS: Content-Type correctly set to text/html")
+            return True
+        else:
+            print("✗ FAIL: Content-Type not set to text/html")
+            return False
+            
+    except Exception as e:
+        print(f"Error during DTML execution: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_inheritance_chain():
+    """Test that the fix applies to inherited classes like those in Management.py."""
+    print("\nTesting inheritance chain...")
+    
+    # Check that Tabs.manage_tabs and Navigation.manage are DTMLFiles
+    tabs = Tabs()
+    nav = Navigation()
+    
+    print(f"Tabs.manage_tabs type: {type(tabs.manage_tabs)}")
+    print(f"Navigation.manage type: {type(nav.manage)}")
+    
+    # Check if they inherit from DTMLFile
+    from App.special_dtml import DTMLFile
+    tabs_inherits = isinstance(tabs.manage_tabs, DTMLFile)
+    nav_inherits = isinstance(nav.manage, DTMLFile)
+    
+    print(f"Tabs.manage_tabs inherits from DTMLFile: {tabs_inherits}")
+    print(f"Navigation.manage inherits from DTMLFile: {nav_inherits}")
+    
+    # Check if the _exec method has our fix
+    import inspect
+    try:
+        tabs_source = inspect.getsource(tabs.manage_tabs._exec)
+        nav_source = inspect.getsource(nav.manage._exec)
+        
+        fix_present_tabs = 'Content-Type' in tabs_source and 'text/html' in tabs_source
+        fix_present_nav = 'Content-Type' in nav_source and 'text/html' in nav_source
+        
+        print(f"Content-Type fix in Tabs.manage_tabs._exec: {fix_present_tabs}")
+        print(f"Content-Type fix in Navigation.manage._exec: {fix_present_nav}")
+        
+        return fix_present_tabs and fix_present_nav
+    except Exception as e:
+        print(f"Error inspecting source: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    print("Comprehensive test of DTML Content-Type fix...\n")
+    
+    # Test direct rendering
+    result1 = test_dtmlfile_direct_render()
+    
+    # Test inheritance
+    result2 = test_inheritance_chain()
+    
+    print(f"\nDirect rendering test: {'PASS' if result1 else 'FAIL'}")
+    print(f"Inheritance test: {'PASS' if result2 else 'FAIL'}")
+    
+    if result1 and result2:
+        print("\n✓ All tests passed - Fix is working correctly!")
+        sys.exit(0)
+    else:
+        print("\n✗ Some tests failed")
+        sys.exit(1)

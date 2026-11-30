@@ -1,0 +1,230 @@
+edit r8/reproduce_issue.py
+- #!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the HTTP 
+transport when the collector function throws an exception.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.error import ConnectionLost
+from treq.client import _BufferedResponse
+from treq import collect
+
+
+class FailingCollector:
+    """A collector that fails after receiving some data."""
+    
+    def __init__(self, fail_after_chunks=1):
+        self.chunks_received = 0
+        self.fail_after_chunks = fail_after_chunks
+        
+    def __call__(self, data):
+        self.chunks_received += 1
+        print(f"Collector received chunk {self.chunks_received}: {data}")
+        if self.chunks_received >= self.fail_after_chunks:
+            raise ValueError("Intentional failure in collector")
+
+
+def test_collect_with_failing_collector():
+    """Test that shows the current behavior when collector fails."""
+    
+    print("=== Testing collect() with failing collector ===")
+    
+    # Mock response setup
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create failing collector
+    failing_collector = FailingCollector(fail_after_chunks=2)
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    print("Sending data chunks...")
+    
+    try:
+        # Send first chunk - should succeed
+        protocol.dataReceived(b'chunk1')
+        print("Sent chunk1 successfully")
+        
+        # Send second chunk - should trigger failure
+        protocol.dataReceived(b'chunk2') 
+        print("Sent chunk2 - this should have failed!")
+        
+        # Send third chunk - should this be processed?
+        protocol.dataReceived(b'chunk3')
+        print("Sent chunk3 - this should not have been processed!")
+        
+        # Finish normally
+        protocol.connectionLost(Failure(ResponseDone()))
+        
+    except Exception as e:
+        print(f"Exception caught in dataReceived: {e}")
+        print(f"Exception type: {type(e)}")
+        
+        # Check if transport was closed
+        if hasattr(protocol, 'transport') and protocol.transport:
+            print("Protocol has transport attribute")
+            if hasattr(protocol.transport, 'loseConnection'):
+                print("Transport has loseConnection method")
+        else:
+            print("Protocol has no transport or transport is None")
+    
+    # Check the deferred result
+    if d.called:
+        print("Deferred was called")
+        if d.result and isinstance(d.result, Failure):
+            print(f"Deferred failed with: {d.result.value}")
+        else:
+            print(f"Deferred succeeded with: {d.result}")
+    else:
+        print("Deferred was not called")
+    
+    print(f"Chunks received by collector: {failing_collector.chunks_received}")
+
+
+if __name__ == "__main__":
+    test_collect_with_failing_collector()
++ #!/usr/bin/env python3
+"""
+Script to reproduce the issue where treq.collect() doesn't close the HTTP 
+transport when the collector function throws an exception.
+"""
+
+import sys
+from unittest import mock
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.error import ConnectionLost
+from treq.client import _BufferedResponse
+from treq import collect
+
+
+class FailingCollector:
+    """A collector that fails after receiving some data."""
+    
+    def __init__(self, fail_after_chunks=1):
+        self.chunks_received = 0
+        self.fail_after_chunks = fail_after_chunks
+        
+    def __call__(self, data):
+        self.chunks_received += 1
+        print(f"Collector received chunk {self.chunks_received}: {data}")
+        if self.chunks_received >= self.fail_after_chunks:
+            raise ValueError("Intentional failure in collector")
+
+
+class MockTransport:
+    """Mock transport to track if loseConnection is called."""
+    
+    def __init__(self):
+        self.lose_connection_called = False
+        self.write_calls = []
+        
+    def loseConnection(self):
+        print("Transport.loseConnection() called!")
+        self.lose_connection_called = True
+        
+    def write(self, data):
+        self.write_calls.append(data)
+
+
+def test_collect_with_failing_collector():
+    """Test that shows the current behavior when collector fails."""
+    
+    print("=== Testing collect() with failing collector ===")
+    
+    # Mock response setup
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up mock transport
+        protocol.transport = MockTransport()
+    
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create failing collector
+    failing_collector = FailingCollector(fail_after_chunks=2)
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    print("Sending data chunks...")
+    
+    try:
+        # Send first chunk - should succeed
+        protocol.dataReceived(b'chunk1')
+        print("Sent chunk1 successfully")
+        
+        # Send second chunk - should trigger failure
+        protocol.dataReceived(b'chunk2') 
+        print("Sent chunk2 - this should have failed!")
+        
+        # Send third chunk - should this be processed?
+        protocol.dataReceived(b'chunk3')
+        print("Sent chunk3 - this should not have been processed!")
+        
+        # Finish normally
+        protocol.connectionLost(Failure(ResponseDone()))
+        
+    except Exception as e:
+        print(f"Exception caught in dataReceived: {e}")
+        print(f"Exception type: {type(e)}")
+        
+        # Check if transport was closed
+        if hasattr(protocol, 'transport') and protocol.transport:
+            print("Protocol has transport attribute")
+            if hasattr(protocol.transport, 'loseConnection'):
+                print("Transport has loseConnection method")
+                if protocol.transport.lose_connection_called:
+                    print("✓ Transport.loseConnection() was called")
+                else:
+                    print("✗ Transport.loseConnection() was NOT called")
+            else:
+                print("Transport does not have loseConnection method")
+        else:
+            print("Protocol has no transport or transport is None")
+    
+    # Check the deferred result
+    if d.called:
+        print("Deferred was called")
+        if d.result and isinstance(d.result, Failure):
+            print(f"Deferred failed with: {d.result.value}")
+        else:
+            print(f"Deferred succeeded with: {d.result}")
+    else:
+        print("Deferred was not called")
+    
+    print(f"Chunks received by collector: {failing_collector.chunks_received}")
+
+
+def test_collect_with_failing_collector_fixed():
+    """Test the same scenario but with our proposed fix."""
+    
+    print("\n=== Testing collect() with failing collector (with potential fix) ===")
+    
+    # We'll test this after implementing the fix
+
+
+if __name__ == "__main__":
+    test_collect_with_failing_collector()

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""
+Final verification that the original issue is resolved.
+
+This test demonstrates the exact scenario described in the issue:
+"When dealing with one contrast, input images are usually 3D however 
+the template is initialized as a 1 sample 4D image which raises an error 
+when comparing the shapes during preprocessing."
+"""
+
+import numpy as np
+import nibabel
+from nilearn.image import concat_imgs
+from fmralign.template_alignment import TemplateAlignment
+from fmralign.preprocessing import ParcellationMasker
+from fmralign.tests.utils import random_niimg
+
+
+def demonstrate_issue_resolution():
+    """Demonstrate that the issue described in the bug report is now resolved."""
+    print("=" * 80)
+    print("DEMONSTRATING RESOLUTION OF 3D/4D SHAPE INCONSISTENCY ISSUE")
+    print("=" * 80)
+    
+    # Create test data as described in the issue
+    print("\n1. Creating test scenario:")
+    print("   - 3D input images (single contrast)")
+    print("   - Template initialized as 1-sample 4D image")
+    print("   - Checking for shape comparison errors during preprocessing")
+    
+    # Create 3D images (representing single contrasts)
+    im_3d, mask_img = random_niimg((8, 8, 8))  # 3D image
+    im_3d_2 = nibabel.Nifti1Image(2 * im_3d.get_fdata(), im_3d.affine)  # Another 3D
+    print(f"   ✓ Created 3D images with shape: {im_3d.shape}")
+    
+    # Create 4D template (1 sample) - this is what gets created internally
+    im_4d_1sample = concat_imgs([im_3d])  # 4D with 1 timepoint: (8, 8, 8, 1)
+    print(f"   ✓ Created 4D template with shape: {im_4d_1sample.shape}")
+    
+    print("\n2. Testing the problematic scenario that used to fail:")
+    
+    # BEFORE FIX: This would fail with "fmralign does not support images of different shapes"
+    # because 3D (8,8,8) != 4D (8,8,8,1)
+    try:
+        print("   Testing ParcellationMasker with mixed 3D and 4D images...")
+        pm = ParcellationMasker(mask=mask_img)
+        pm.fit([im_3d, im_4d_1sample])  # This used to raise NotImplementedError
+        print("   ✅ SUCCESS: Mixed 3D/4D images now work correctly!")
+    except NotImplementedError as e:
+        print(f"   ❌ FAILED: {e}")
+        return False
+    except Exception as e:
+        print(f"   ❌ UNEXPECTED ERROR: {e}")
+        return False
+    
+    print("\n3. Testing full TemplateAlignment workflow with 3D inputs:")
+    
+    # Test the complete workflow that was problematic
+    try:
+        # Subject data as list of lists (3D images) - typical fMRI scenario
+        subject1_data = [im_3d, im_3d_2]  # Two contrasts, both 3D
+        subject2_data = [nibabel.Nifti1Image(3 * im_3d.get_fdata(), im_3d.affine),
+                         nibabel.Nifti1Image(4 * im_3d.get_fdata(), im_3d.affine)]
+        
+        print(f"   Subject 1 data: list of {len(subject1_data)} 3D images")
+        print(f"   Subject 2 data: list of {len(subject2_data)} 3D images")
+        
+        # Fit template alignment - this internally creates 4D templates
+        algo = TemplateAlignment(mask=mask_img, n_iter=1)
+        algo.fit([subject1_data, subject2_data])
+        print(f"   ✅ TemplateAlignment.fit() succeeded")
+        print(f"   Template shape: {algo.template.shape}")
+        
+        # Transform new data - this is where the secondary error used to occur
+        new_subject_data = [im_3d]  # Single contrast 3D image
+        result = algo.transform([new_subject_data], train_index=[0], test_index=[0])
+        print(f"   ✅ TemplateAlignment.transform() succeeded")
+        print(f"   Result shape: {result[0].shape}")
+        
+    except Exception as e:
+        print(f"   ❌ FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    
+    print("\n4. Verification that shapes are now handled consistently:")
+    
+    # Show that the normalization works correctly
+    shapes_before = [im_3d.shape, im_4d_1sample.shape]
+    print(f"   Input shapes: {shapes_before}")
+    
+    # Internally, 3D images should be normalized to 4D
+    # Let's verify this by checking that they can be processed together
+    try:
+        pm_check = ParcellationMasker(mask=mask_img)
+        pm_check.fit([im_3d, im_4d_1sample])
+        print("   ✅ Shape normalization confirmed working")
+    except Exception as e:
+        print(f"   ❌ Shape normalization failed: {e}")
+        return False
+    
+    print("\n" + "=" * 80)
+    print("🎉 ISSUE RESOLUTION CONFIRMED!")
+    print("✅ 3D inputs and 4D templates now work together seamlessly")
+    print("✅ No more shape comparison errors during preprocessing")
+    print("✅ TemplateAlignment works with both 3D and 4D workflows")
+    print("=" * 80)
+    
+    return True
+
+
+if __name__ == "__main__":
+    success = demonstrate_issue_resolution()
+    if success:
+        print("\n🎯 The reported bug has been successfully fixed!")
+    else:
+        print("\n💥 The fix did not work as expected.")
+        exit(1)

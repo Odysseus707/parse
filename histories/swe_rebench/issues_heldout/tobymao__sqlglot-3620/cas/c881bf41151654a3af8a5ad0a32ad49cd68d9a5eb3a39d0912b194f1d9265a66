@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Test to verify CREATE VIEW with column masking policies works correctly.
+This test can be integrated into the main test suite.
+"""
+
+import unittest
+import sqlglot
+from sqlglot import exp
+
+
+class TestViewMaskingPolicy(unittest.TestCase):
+    
+    def test_create_view_with_masking_policy(self):
+        """Test CREATE VIEW with column masking policy parsing."""
+        query = """
+        create or replace view DB.SCHEMA.USERS_VW(
+         ID,
+         FIRST_NAME MASKING POLICY DB.SCHEMA.PII
+        ) as
+        select $1::int as id, $2::varchar as first_name
+        from @datalake/users.csv
+        ( FILE_FORMAT => 'csv_for_doublequote')
+        """
+        
+        result = sqlglot.parse(query, sqlglot.Dialects.SNOWFLAKE)
+        self.assertEqual(len(result), 1)
+        
+        create_stmt = result[0]
+        self.assertIsInstance(create_stmt, exp.Create)
+        self.assertEqual(create_stmt.kind, "VIEW")
+        
+        # Check schema structure
+        schema = create_stmt.this
+        self.assertIsInstance(schema, exp.Schema)
+        self.assertEqual(len(schema.expressions), 2)
+        
+        # First column: simple identifier
+        id_col = schema.expressions[0]
+        self.assertIsInstance(id_col, exp.Identifier)
+        self.assertEqual(id_col.this, "ID")
+        
+        # Second column: column definition with masking policy
+        first_name_col = schema.expressions[1]
+        self.assertIsInstance(first_name_col, exp.ColumnDef)
+        self.assertEqual(first_name_col.this.this, "FIRST_NAME")
+        self.assertEqual(len(first_name_col.constraints), 1)
+        
+        # Check masking policy constraint
+        constraint = first_name_col.constraints[0]
+        self.assertIsInstance(constraint, exp.ColumnConstraint)
+        self.assertIsInstance(constraint.kind, exp.MaskingPolicyColumnConstraint)
+        
+        # Check policy name (qualified)
+        policy_name = constraint.kind.this
+        self.assertIsInstance(policy_name, exp.Table)
+        self.assertEqual(policy_name.this.this, "PII")
+        self.assertEqual(policy_name.db.this, "SCHEMA")
+        self.assertEqual(policy_name.catalog.this, "DB")
+
+    def test_create_view_multiple_masking_policies(self):
+        """Test CREATE VIEW with multiple columns having masking policies."""
+        query = """
+        create or replace view test_view(
+         ID MASKING POLICY id_policy,
+         NAME MASKING POLICY DB.SCHEMA.name_policy,
+         EMAIL PROJECTION POLICY proj_policy
+        ) as select 1 as id, 'name' as name, 'email' as email
+        """
+        
+        result = sqlglot.parse(query, sqlglot.Dialects.SNOWFLAKE)
+        self.assertEqual(len(result), 1)
+        
+        create_stmt = result[0]
+        schema = create_stmt.this
+        self.assertEqual(len(schema.expressions), 3)
+        
+        # Check first column with simple policy
+        id_col = schema.expressions[0]
+        self.assertIsInstance(id_col, exp.ColumnDef)
+        constraint = id_col.constraints[0]
+        self.assertIsInstance(constraint.kind, exp.MaskingPolicyColumnConstraint)
+        self.assertEqual(constraint.kind.this.this, "id_policy")
+        
+        # Check second column with qualified policy
+        name_col = schema.expressions[1]
+        self.assertIsInstance(name_col, exp.ColumnDef)
+        constraint = name_col.constraints[0]
+        self.assertIsInstance(constraint.kind, exp.MaskingPolicyColumnConstraint)
+        policy_name = constraint.kind.this
+        self.assertEqual(policy_name.this.this, "name_policy")
+        self.assertEqual(policy_name.db.this, "SCHEMA")
+        self.assertEqual(policy_name.catalog.this, "DB")
+        
+        # Check third column with projection policy
+        email_col = schema.expressions[2]
+        self.assertIsInstance(email_col, exp.ColumnDef)
+        constraint = email_col.constraints[0]
+        self.assertIsInstance(constraint.kind, exp.ProjectionPolicyColumnConstraint)
+        self.assertEqual(constraint.kind.this.this, "proj_policy")
+
+
+if __name__ == "__main__":
+    unittest.main()

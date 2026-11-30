@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to validate the fix addresses the original issue.
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+from tests import key
+
+
+def test_original_issue_resolved():
+    """Test that the original issue is resolved"""
+    
+    print("=== Validating Original Issue Resolution ===")
+    
+    # Test with 1 level nesting (reasonable for testing)
+    levels_config = {"test/": [1]}  # 1 level = 256 directories
+    
+    print("\n--- Scenario 1: Fast Interactive Store Creation ---")
+    # This simulates the interactive store creation scenario mentioned in the issue
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "interactive_store")
+        backend.precreate_dirs = False  # Fast creation preferred for interactive use
+        
+        store = Store(backend=backend, levels=levels_config)
+        
+        # Should be very fast (no pre-creation of 256 directories)
+        start_time = time.time()
+        store.create()
+        create_time = time.time() - start_time
+        
+        print(f"Interactive store creation time: {create_time:.6f} seconds")
+        assert create_time < 0.01  # Should be nearly instant
+        print("✓ Interactive creation is fast")
+        
+        # First few operations pay small penalty but work
+        with store:
+            start_time = time.time()
+            store.store(f"test/{key(1)}", b"first backup")
+            store.store(f"test/{key(2)}", b"second backup")
+            first_ops_time = time.time() - start_time
+            print(f"First operations time: {first_ops_time:.6f} seconds")
+            print("✓ First operations work with fallback")
+            
+            # Subsequent operations should be fast (directories already exist)
+            start_time = time.time()
+            store.store(f"test/{key(3)}", b"third backup")
+            store.store(f"test/{key(4)}", b"fourth backup")
+            subsequent_ops_time = time.time() - start_time
+            print(f"Subsequent operations time: {subsequent_ops_time:.6f} seconds")
+            print("✓ Subsequent operations are fast")
+        
+        store.destroy()
+
+    print("\n--- Scenario 2: Scheduled Backup Performance ---")
+    # This simulates scheduled backups where store already exists
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "scheduled_store")
+        backend.precreate_dirs = True  # For scheduled backups, can afford slow creation
+        
+        store = Store(backend=backend, levels=levels_config)
+        store.create()  # Takes time but only done once
+        
+        with store:
+            # All operations should be fast (directories pre-exist)
+            start_time = time.time()
+            for i in range(10):
+                store.store(f"test/{key(100+i)}", f"scheduled backup {i}".encode())
+            scheduled_ops_time = time.time() - start_time
+            print(f"Scheduled backup operations time: {scheduled_ops_time:.6f} seconds")
+            print("✓ Scheduled backup operations are fast")
+        
+        store.destroy()
+
+    print("\n--- Scenario 3: Fault Tolerance ---")
+    # Test that the system is resilient to directory loss
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        backend = PosixFS(Path(tmp_dir) / "fault_tolerant_store")
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels=levels_config)
+        store.create()
+        
+        with store:
+            # Store some data normally
+            store.store(f"test/{key(200)}", b"existing data")
+            
+            # Simulate directory "loss" by manually removing a directory
+            store_path = Path(tmp_dir) / "fault_tolerant_store"
+            test_path = store_path / "test"
+            # Remove one of the subdirectories (if it exists)
+            subdirs = list(test_path.iterdir()) if test_path.exists() else []
+            if subdirs:
+                subdir_to_remove = subdirs[0]
+                if subdir_to_remove.is_dir():
+                    import shutil
+                    shutil.rmtree(subdir_to_remove)
+                    print(f"Simulated directory loss: removed {subdir_to_remove}")
+            
+            # Next operation should still work (fallback creates directory)
+            try:
+                store.store(f"test/{key(201)}", b"data after directory loss")
+                print("✓ System recovered from directory loss")
+            except Exception as e:
+                print(f"✗ Failed to recover from directory loss: {e}")
+                raise
+        
+        store.destroy()
+
+    print("\n--- Summary ---")
+    print("✓ Fast interactive store creation (no pre-creation overhead)")
+    print("✓ Reasonably fast first operations (fallback mechanism)")  
+    print("✓ Fast subsequent operations (directories already exist)")
+    print("✓ Fault tolerance (recovers from missing directories)")
+    print("✓ Backward compatibility (precreate_dirs=True still works)")
+    print("\n🎉 Original issue has been successfully resolved!")
+
+
+if __name__ == "__main__":
+    test_original_issue_resolved()

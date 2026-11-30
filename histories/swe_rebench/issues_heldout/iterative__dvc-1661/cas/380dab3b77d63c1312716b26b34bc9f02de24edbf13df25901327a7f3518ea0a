@@ -1,0 +1,109 @@
+#!/usr/bin/env python
+
+"""
+Debug script to trace exactly where MD5 recomputation happens.
+"""
+
+import os
+import tempfile
+import shutil
+import sys
+from unittest.mock import patch
+
+# Add the dvc module to the path  
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+from dvc.main import main
+from dvc.remote.local import RemoteLOCAL
+
+
+def debug_trace():
+    """Debug trace to see exactly what's happening."""
+    print("Creating test repository...")
+    
+    # Create temp directory
+    test_dir = tempfile.mkdtemp(prefix='dvc_test_')
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(test_dir)
+        print(f"Working in: {test_dir}")
+        
+        # Initialize git repo
+        os.system('git init >/dev/null 2>&1')
+        os.system('git config user.name "Test User" >/dev/null 2>&1')
+        os.system('git config user.email "test@example.com" >/dev/null 2>&1')
+        
+        # Initialize DVC repo
+        print("Initializing DVC repo...")
+        ret = main(['init', '--no-scm'])
+        if ret != 0:
+            raise Exception("Failed to initialize DVC repo")
+            
+        # Create a large directory with many files
+        data_dir = 'large_dataset'
+        os.makedirs(data_dir)
+        
+        print("Creating files in directory...")
+        # Create 120 files (> LARGE_DIR_SIZE=100)
+        for i in range(120):
+            with open(os.path.join(data_dir, f'file_{i}.txt'), 'w') as f:
+                f.write(f'Content of file {i}\n')
+        
+        print(f"Created directory with {len(os.listdir(data_dir))} files")
+        
+        # Add the directory to DVC - this should compute MD5
+        print("\nAdding directory to DVC (first time)...")
+        ret = main(['add', data_dir])
+        if ret != 0:
+            raise Exception("Failed to add directory")
+            
+        print("First add completed.")
+        
+        # Add debug prints to see what's happening
+        original_collect_dir_cache = RemoteLOCAL.collect_dir_cache
+        call_count = {'count': 0}
+        
+        def debug_collect_dir_cache(self, dname):
+            call_count['count'] += 1
+            print(f"DEBUG: collect_dir_cache called #{call_count['count']} for {dname}")
+            import traceback
+            traceback.print_stack(limit=5)
+            print("---")
+            return original_collect_dir_cache(self, dname)
+            
+        # Mock to trace calls
+        print("\nRunning status with tracing...")
+        with patch.object(RemoteLOCAL, 'collect_dir_cache', side_effect=debug_collect_dir_cache):
+            # First run normally
+            print("=== First status run ===")
+            ret = main(['status'])
+            if ret != 0:
+                raise Exception("Failed to run status")
+            print(f"First status completed. collect_dir_cache called {call_count['count']} times.")
+            
+            # Reset counter
+            call_count['count'] = 0
+            
+            # Now simulate cache metadata change
+            print("\n=== Second status with cache metadata change ===")
+            with patch.object(RemoteLOCAL, '_cache_metadata_changed', return_value=True):
+                ret = main(['status'])
+                if ret != 0:
+                    raise Exception("Failed to run status")
+            print(f"Second status completed. collect_dir_cache called {call_count['count']} times.")
+            
+        return call_count['count'] > 0
+        
+    except Exception as e:
+        print(f"Error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    debug_trace()

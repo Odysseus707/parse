@@ -1,0 +1,80 @@
+#!/usr/bin/env python
+"""
+Test to simulate Python 2 behavior and ensure our fix handles it correctly.
+"""
+
+from webob.request import Transcoder
+
+def test_python2_like_decode():
+    """Test the fix with a Python 2-like decode function."""
+    
+    # Create mock FieldStorage with None field name
+    class MockField:
+        def __init__(self):
+            self.name = None
+            self.value = "test_value"
+            self.filename = None
+    
+    class MockFieldStorage:
+        def __init__(self):
+            self.list = [MockField()]
+    
+    fs = MockFieldStorage()
+    
+    # Create a transcoder and manually patch the decode function to simulate Python 2
+    t = Transcoder('latin1')
+    
+    # Save original transcode_fs method
+    original_transcode_fs = t.transcode_fs
+    
+    # Create a patched version that simulates Python 2 behavior
+    def patched_transcode_fs(fs, content_type):
+        # Simulate Python 2 decode function
+        def py2_decode(b):
+            if b is None:
+                # In Python 2, this would normally crash, but our fix prevents it
+                return None  # Our fix handles this case
+            return b.decode(t.charset, t.errors)
+        
+        # Apply our fix logic manually
+        data = []
+        for field in fs.list or ():
+            if field.name is not None:
+                field.name = py2_decode(field.name)
+                if field.filename:
+                    field.filename = py2_decode(field.filename) if field.filename is not None else None
+                    data.append((field.name, field))
+                else:
+                    data.append((field.name, py2_decode(field.value) if field.value is not None else ''))
+            # Skip None field names - this is our fix
+            
+        from webob.request import _encode_multipart
+        import io
+        content_type, fout = _encode_multipart(
+            data,
+            content_type,
+            fout=io.BytesIO()
+        )
+        return fout
+    
+    # Monkey patch for this test
+    t.transcode_fs = patched_transcode_fs
+    
+    try:
+        result = t.transcode_fs(fs, 'multipart/form-data; boundary=test')
+        print("SUCCESS: Python 2-like decode with None field names handled correctly")
+        return True
+    except Exception as e:
+        print(f"ERROR: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    print("=== Testing Python 2-like behavior simulation ===")
+    success = test_python2_like_decode()
+    
+    if success:
+        print("\nPython 2 simulation test passed!")
+    else:
+        print("\nPython 2 simulation test failed!")

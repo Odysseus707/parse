@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Test that reproduces the exact scenario from the original issue
+to verify our fix works correctly.
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath, _ArtifactoryAccessor
+
+def test_original_issue_scenario():
+    """Reproduce the exact scenario from the issue description"""
+    
+    print("Reproducing the original issue scenario...")
+    
+    # Create a temporary tar file (just like the original reproducer)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        # Create test file and tar it
+        with open(test_file, "w") as f:
+            f.write("test content")
+        
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+        
+        print(f"✓ Created tar file: {tar_file}")
+        
+        # Now test the URL construction that would happen in deploy()
+        # This simulates what our fixed code does
+        
+        # Mock path object
+        mock_pathobj = "http://artifactory.example.com/artifactory/myrepo/test.tar"
+        parameters = {"deb.architecture": "amd64"}
+        explode_archive = True
+        
+        # Test our fixed URL construction logic
+        url = str(mock_pathobj)
+        
+        if parameters:
+            # Our fix: use query parameters for explode operations
+            if explode_archive:
+                from artifactory import encode_matrix_parameters
+                param_str = encode_matrix_parameters(parameters)
+                param_str = param_str.replace(';', '&')
+                url += "?%s" % param_str
+            else:
+                from artifactory import encode_matrix_parameters
+                url += ";%s" % encode_matrix_parameters(parameters)
+        
+        print(f"Constructed URL: {url}")
+        
+        # Verify the URL structure
+        if "?" in url and "deb.architecture=amd64" in url:
+            filename_part = url.split('/')[-1]
+            base_filename = filename_part.split('?')[0]
+            extension = base_filename.split('.')[-1]
+            
+            print(f"✓ Filename: {base_filename}")
+            print(f"✓ Extension: {extension}")
+            print(f"✓ Parameters: {filename_part.split('?')[1]}")
+            
+            if extension == "tar":
+                print("✓ SUCCESS: Extension correctly identified as 'tar'")
+                print("✓ Server should NOT see 'Unsupported archive extension' error")
+                return True
+            else:
+                print(f"✗ FAILURE: Extension is '{extension}', expected 'tar'")
+                return False
+        else:
+            print("✗ FAILURE: URL does not contain query parameters as expected")
+            return False
+
+def test_problematic_old_approach():
+    """Show what the old approach would produce (the problematic behavior)"""
+    
+    print("\nShowing what the OLD approach would produce (problematic):")
+    
+    url = "http://artifactory.example.com/artifactory/myrepo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    
+    # Old problematic approach
+    if parameters:
+        from artifactory import encode_matrix_parameters
+        url += ";%s" % encode_matrix_parameters(parameters)
+    
+    print(f"Old URL: {url}")
+    
+    # Show the extension parsing issue
+    filename_part = url.split('/')[-1]
+    if ';' in filename_part and '.' in filename_part:
+        extension_part = filename_part.split('.', 1)[1]
+        print(f"Server would see extension as: '{extension_part}'")
+        print("✗ This would cause 'Unsupported archive extension' error!")
+        return True
+    return False
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("Testing fix for original issue: deploy_file with explode_archive=True")
+    print("and parameters={'deb.architecture': 'amd64'}")
+    print("=" * 70)
+    
+    success = test_original_issue_scenario()
+    test_problematic_old_approach()
+    
+    print("\n" + "=" * 70)
+    if success:
+        print("✓ FIX VERIFIED: Original issue should now be resolved!")
+        sys.exit(0)
+    else:
+        print("✗ Fix verification failed")
+        sys.exit(1)

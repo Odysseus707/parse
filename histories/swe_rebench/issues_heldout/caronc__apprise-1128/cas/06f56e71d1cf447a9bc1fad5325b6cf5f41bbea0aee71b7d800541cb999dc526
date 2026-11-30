@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""
+Edge case testing for the Matrix transaction ID fix.
+"""
+
+import sys
+import os
+
+# Add the apprise module to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, Mock
+import requests
+import json
+from apprise import Apprise
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_apprise_integration():
+    """Test that the fix works through the Apprise interface too."""
+    
+    print("=== Testing Apprise Integration ===\n")
+    
+    # Mock response data
+    mock_response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',  
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    # Create mock response
+    mock_response = Mock()
+    mock_response.content = json.dumps(mock_response_data).encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track URLs
+    called_urls = []
+    
+    def track_put_requests(url, *args, **kwargs):
+        if '/send/m.room.message/' in url:
+            called_urls.append(url)
+        return mock_response
+        
+    def track_post_requests(url, *args, **kwargs):
+        return mock_response
+        
+    def track_get_requests(url, *args, **kwargs):
+        return mock_response
+    
+    with patch('requests.put', side_effect=track_put_requests), \
+         patch('requests.post', side_effect=track_post_requests), \
+         patch('requests.get', side_effect=track_get_requests):
+        
+        # Test using Apprise URL parsing (like CLI would)
+        apobj = Apprise()
+        result = apobj.add('matrix://user:pass@localhost:8080/#testroom?version=3')
+        
+        if not result:
+            print("❌ Failed to add Matrix URL")
+            return False
+            
+        print("Added Matrix URL successfully")
+        
+        # Send multiple notifications
+        results = []
+        for i in range(3):
+            result = apobj.notify(body=f"Notification #{i+1}")
+            results.append(result)
+            print(f"Notification {i+1}: {'✓ Success' if result else '✗ Failed'}")
+        
+        # Check transaction IDs
+        txn_ids = []
+        for url in called_urls:
+            if '/send/m.room.message/' in url:
+                txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+                txn_ids.append(int(txn_id))
+        
+        print(f"Transaction IDs used: {txn_ids}")
+        
+        expected = [0, 1, 2]
+        if txn_ids == expected:
+            print("✅ Apprise integration works correctly with unique transaction IDs")
+            return True
+        else:
+            print(f"❌ Expected {expected}, got {txn_ids}")
+            return False
+
+
+def test_single_instance_many_messages():
+    """Test the exact problematic scenario: one instance, many messages."""
+    
+    print("\n=== Testing High Volume Single Session ===\n")
+    
+    mock_response_data = {
+        'room_id': '!room123:example.com',
+        'room_alias': '#alerts:example.com',  
+        'joined_rooms': ['!room123:example.com'],
+        'access_token': 'secret_token_12345',
+        'home_server': 'matrix.example.com',
+        'user_id': '@monitor:example.com'
+    }
+    
+    mock_response = Mock()
+    mock_response.content = json.dumps(mock_response_data).encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    message_calls = []
+    
+    def track_requests(url, *args, **kwargs):
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            message_calls.append({'url': url, 'txn_id': txn_id})
+        return mock_response
+    
+    with patch('requests.put', side_effect=track_requests), \
+         patch('requests.post', side_effect=track_requests), \
+         patch('requests.get', side_effect=track_requests):
+        
+        # Simulate a long-running monitoring application
+        notifier = NotifyMatrix(
+            host='matrix.example.com',
+            user='monitor_bot',
+            password='secure_password',
+            targets=['#system-alerts', '#application-logs']
+        )
+        
+        # Send 10 messages in rapid succession (the problematic scenario)
+        success_count = 0
+        for i in range(10):
+            result = notifier.send(
+                title=f"Alert {i+1}",
+                body=f"This is alert message number {i+1} from our monitoring system"
+            )
+            if result:
+                success_count += 1
+                
+        print(f"Sent 10 messages: {success_count}/10 successful")
+        
+        # Analyze transaction IDs
+        txn_ids = [int(call['txn_id']) for call in message_calls]
+        unique_ids = set(txn_ids)
+        
+        print(f"Total message calls: {len(message_calls)}")
+        print(f"Unique transaction IDs: {len(unique_ids)}")
+        print(f"Transaction ID range: {min(txn_ids)} to {max(txn_ids)}")
+        
+        # Should have 10 rooms × 10 messages = 100 unique transaction IDs
+        # Actually, looking at code, it's per-room processing, so 2 rooms × 10 messages = 20 calls
+        all_unique = len(unique_ids) == len(txn_ids)
+        sequential = txn_ids == list(range(len(txn_ids)))
+        
+        if success_count == 10 and all_unique and sequential:
+            print("✅ High-volume scenario handled correctly")
+            return True
+        else:
+            print("❌ Issues detected in high-volume scenario")
+            return False
+
+
+if __name__ == "__main__":
+    test1 = test_apprise_integration()
+    test2 = test_single_instance_many_messages()
+    
+    overall = test1 and test2
+    print(f"\n=== Edge Case Tests: {'✅ ALL PASSED' if overall else '❌ SOME FAILED'} ===")
+    sys.exit(0 if overall else 1)

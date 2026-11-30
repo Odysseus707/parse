@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""
+Comprehensive final test covering all scenarios
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+from treq import collect as treq_collect
+
+
+def test_scenario_1_direct_bodycollector():
+    """Test 1: Direct _BodyCollector usage"""
+    print("Test 1: Direct _BodyCollector with failing collector")
+    
+    finished = Deferred()
+    calls = []
+    
+    def failing_collector(data):
+        calls.append(data)
+        raise ValueError("Test failure")
+    
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Setup transport
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock()
+    transport.loseConnection = mock.Mock()
+    collector.transport = transport
+    
+    # Should close transport and raise exception
+    try:
+        collector.dataReceived(b'test')
+        assert False, "Should have raised exception"
+    except ValueError as e:
+        assert str(e) == "Test failure"
+    
+    # Verify transport closed
+    assert transport.abortConnection.called
+    assert not transport.loseConnection.called  # abortConnection preferred
+    assert calls == [b'test']
+    print("✅ PASS")
+
+
+def test_scenario_2_successful_collection():
+    """Test 2: Successful collection doesn't close transport"""
+    print("Test 2: Successful collection doesn't close transport")
+    
+    response = mock.Mock()
+    protocol = None
+
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    buffered_response = _BufferedResponse(response)
+
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock()
+    transport.loseConnection = mock.Mock()
+
+    data_collected = []
+    def working_collector(data):
+        data_collected.append(data)
+
+    d = collect(buffered_response, working_collector)
+    protocol.transport = transport
+    if hasattr(protocol, 'original'):
+        protocol.original.transport = transport
+
+    protocol.dataReceived(b'chunk1')
+    protocol.dataReceived(b'chunk2')
+    protocol.connectionLost(Failure(ResponseDone()))
+
+    # Verify normal operation
+    assert data_collected == [b'chunk1', b'chunk2']
+    assert not transport.abortConnection.called
+    assert not transport.loseConnection.called
+    print("✅ PASS")
+
+
+def test_scenario_3_treq_module_collect():
+    """Test 3: Using treq.collect function directly"""
+    print("Test 3: Using treq.collect function")
+    
+    response = mock.Mock()
+    protocol = None
+
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock()
+    transport.loseConnection = mock.Mock()
+
+    def failing_collector(data):
+        raise RuntimeError("Deliberate failure")
+
+    d = treq_collect(response, failing_collector)
+    protocol.transport = transport
+    protocol.original.transport = transport
+
+    try:
+        protocol.dataReceived(b'test data')
+        assert False, "Should have raised exception"
+    except RuntimeError:
+        pass
+
+    # Verify transport closed
+    assert transport.abortConnection.called or transport.loseConnection.called
+    print("✅ PASS")
+
+
+def test_scenario_4_loseconnection_fallback():
+    """Test 4: Fallback to loseConnection when abortConnection not available"""
+    print("Test 4: loseConnection fallback")
+    
+    finished = Deferred()
+    
+    def failing_collector(data):
+        raise Exception("Failure")
+    
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Transport with only loseConnection
+    transport = mock.Mock()
+    del transport.abortConnection  # Remove abortConnection
+    transport.loseConnection = mock.Mock()
+    collector.transport = transport
+    
+    try:
+        collector.dataReceived(b'test')
+        assert False, "Should have raised exception"
+    except Exception:
+        pass
+    
+    # Verify loseConnection was called
+    assert transport.loseConnection.called
+    print("✅ PASS")
+
+
+def test_scenario_5_no_transport():
+    """Test 5: Handle case where transport is None"""
+    print("Test 5: No transport available")
+    
+    finished = Deferred()
+    
+    def failing_collector(data):
+        raise Exception("Failure")
+    
+    collector = _BodyCollector(finished, failing_collector)
+    collector.transport = None  # No transport
+    
+    try:
+        collector.dataReceived(b'test')
+        assert False, "Should have raised exception"
+    except Exception:
+        pass
+    
+    # Should not crash even with None transport
+    print("✅ PASS")
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("COMPREHENSIVE FINAL VERIFICATION")
+    print("=" * 60)
+    
+    test_scenario_1_direct_bodycollector()
+    test_scenario_2_successful_collection()
+    test_scenario_3_treq_module_collect()
+    test_scenario_4_loseconnection_fallback()
+    test_scenario_5_no_transport()
+    
+    print("=" * 60)
+    print("🎉 ALL TESTS PASSED - IMPLEMENTATION IS CORRECT")
+    print("=" * 60)

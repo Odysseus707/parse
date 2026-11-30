@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix works correctly.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import inlineCallbacks, succeed
+from twisted.trial.unittest import TestCase
+from twisted.web.client import ResponseDone
+from twisted.internet.error import ConnectionClosed
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+class MockTransport:
+    """Mock transport to track if it gets closed."""
+    def __init__(self):
+        self.loseConnection_called = False
+    
+    def loseConnection(self):
+        self.loseConnection_called = True
+        print("Transport loseConnection() called")
+
+
+def test_collector_exception_fix():
+    """
+    Test that when collector throws an exception, transport is closed and deferred fails.
+    """
+    print("Testing collector exception handling with fix...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    response.length = 100  # Non-zero length
+    
+    # Track protocol instance
+    protocol_instance = None
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        # Give it a mock transport
+        protocol.transport = MockTransport()
+        
+    response.deliverBody.side_effect = deliverBody
+    
+    # Wrap in buffered response like the tests do
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        raise ValueError("Collector failed intentionally")
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    # Track results
+    results = []
+    failures = []
+    d.addCallback(results.append)
+    d.addErrback(failures.append)
+    
+    # Simulate receiving data
+    try:
+        protocol_instance.dataReceived(b"some data")
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except ValueError as e:
+        print(f"Caught expected exception: {e}")
+        
+        # Check if transport was closed
+        if hasattr(protocol_instance, 'transport') and protocol_instance.transport:
+            transport = protocol_instance.transport
+            print(f"Transport loseConnection called: {transport.loseConnection_called}")
+            
+            # Check if deferred failed properly
+            print(f"Deferred results: {results}")
+            print(f"Deferred failures: {[str(f)} for f in failures]")
+            
+            if transport.loseConnection_called and len(failures) > 0:
+                print("SUCCESS: Transport was closed and deferred failed properly")
+                return True
+            elif not transport.loseConnection_called:
+                print("FAILURE: Transport was not closed")
+                return False
+            elif len(failures) == 0:
+                print("FAILURE: Deferred was not failed")
+                return False
+            else:
+                print("PARTIAL SUCCESS")
+                return False
+        else:
+            print("No transport found - but exception was properly raised")
+            # Even without transport, we should have failed the deferred
+            return len(failures) > 0
+            
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+        return False
+
+
+def test_normal_collection_still_works():
+    """Test normal collection still works after the fix."""
+    print("\nTesting normal collection still works...")
+    
+    response = mock.Mock()
+    response.length = 100
+    
+    data_received = []
+    protocol_instance = None
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        protocol.transport = mock.Mock()  # Give it a transport
+        
+    response.deliverBody.side_effect = deliverBody
+    buffered_response = _BufferedResponse(response)
+    
+    d = collect(buffered_response, data_received.append)
+    
+    # Track completion
+    results = []
+    failures = []
+    d.addCallback(results.append)
+    d.addErrback(failures.append)
+    
+    # Simulate normal data flow
+    protocol_instance.dataReceived(b"chunk1")
+    protocol_instance.dataReceived(b"chunk2")
+    protocol_instance.connectionLost(Failure(ResponseDone()))
+    
+    print(f"Data received: {data_received}")
+    print(f"Results: {results}")
+    print(f"Failures: {failures}")
+    
+    success = (len(results) == 1 and len(failures) == 0 and 
+              data_received == [b"chunk1", b"chunk2"])
+    
+    if success:
+        print("SUCCESS: Normal collection works correctly")
+    else:
+        print("FAILURE: Normal collection broken")
+        
+    return success
+
+
+def test_multiple_data_chunks_with_exception():
+    """Test that after exception, no more data is processed."""
+    print("\nTesting behavior after collector exception...")
+    
+    response = mock.Mock()
+    response.length = 100
+    
+    data_received = []
+    protocol_instance = None
+    
+    def deliverBody(protocol):
+        nonlocal protocol_instance
+        protocol_instance = protocol
+        protocol.transport = MockTransport()
+        
+    response.deliverBody.side_effect = deliverBody
+    buffered_response = _BufferedResponse(response)
+    
+    # Create collector that fails on second call
+    call_count = 0
+    def selective_collector(data):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            raise RuntimeError("Failed on second call")
+        data_received.append(data)
+    
+    d = collect(buffered_response, selective_collector)
+    
+    # Track completion
+    results = []
+    failures = []
+    d.addCallback(results.append)
+    d.addErrback(failures.append)
+    
+    # First call should work
+    try:
+        protocol_instance.dataReceived(b"first")
+        print("First dataReceived succeeded")
+    except Exception as e:
+        print(f"First dataReceived failed unexpectedly: {e}")
+        return False
+    
+    # Second call should fail
+    try:
+        protocol_instance.dataReceived(b"second")
+        print("Second dataReceived should have failed!")
+        return False
+    except RuntimeError as e:
+        print(f"Second dataReceived failed as expected: {e}")
+    except Exception as e:
+        print(f"Second dataReceived failed with unexpected error: {e}")
+        return False
+    
+    # Check state
+    print(f"Data received: {data_received}")
+    print(f"Call count: {call_count}")
+    print(f"Failures: {len(failures)}")
+    
+    # Transport should be closed
+    transport_closed = (hasattr(protocol_instance, 'transport') and 
+                       protocol_instance.transport.loseConnection_called)
+    print(f"Transport closed: {transport_closed}")
+    
+    return transport_closed and len(failures) > 0
+
+
+if __name__ == "__main__":
+    print("Testing treq.collect() fix...")
+    
+    # Test the fix
+    fix_works = test_collector_exception_fix()
+    
+    # Test normal behavior still works  
+    normal_works = test_normal_collection_still_works()
+    
+    # Test edge case
+    edge_case_works = test_multiple_data_chunks_with_exception()
+    
+    print(f"\nResults:")
+    print(f"Fix works (transport closed on collector exception): {fix_works}")
+    print(f"Normal collection still works: {normal_works}")
+    print(f"Edge case handled correctly: {edge_case_works}")
+    
+    if fix_works and normal_works and edge_case_works:
+        print("\nALL TESTS PASSED: Fix is working correctly!")
+    else:
+        print("\nSOME TESTS FAILED: Fix needs adjustment")

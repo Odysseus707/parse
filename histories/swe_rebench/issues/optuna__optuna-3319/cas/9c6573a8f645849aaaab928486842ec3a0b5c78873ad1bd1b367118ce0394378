@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test demonstrating that the fix resolves the exact issue from the problem description.
+"""
+
+import optuna
+import warnings
+
+def test_exact_issue_scenario():
+    """Test the exact scenario from the issue description."""
+    
+    # Capture warnings
+    captured_warnings = []
+    def capture_warn(message, category, filename, lineno, file=None, line=None):
+        captured_warnings.append(str(message))
+    
+    # Replace warning handler
+    original_warn = warnings.showwarning
+    warnings.showwarning = capture_warn
+    
+    try:
+        # Exact test case from issue description
+        class MWE:
+            def __call__(self, trial):
+                num = trial.suggest_int("num", 0, 15, step=1)
+                denom = trial.suggest_int("denom", 1, 2, step=1)
+                x = num / denom
+                return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        objective = MWE()
+
+        # Test with multiple seeds to ensure consistency
+        total_warnings = 0
+        for seed in range(10):  # Test multiple seeds
+            captured_warnings.clear()
+            
+            study = optuna.create_study(
+                sampler=optuna.samplers.CmaEsSampler(seed=seed)
+            )
+            study.optimize(objective, n_trials=100)  # Reduced for faster testing
+            
+            # Count warnings related to independent sampling
+            independent_warnings = [w for w in captured_warnings if "independently" in w]
+            total_warnings += len(independent_warnings)
+            
+            if len(independent_warnings) > 0:
+                print(f"Seed {seed}: {len(independent_warnings)} independent sampling warnings")
+                # Show first few warnings for inspection
+                for w in independent_warnings[:3]:
+                    print(f"  {w}")
+        
+        print(f"\nTotal independent sampling warnings across 10 seeds: {total_warnings}")
+        
+        if total_warnings == 0:
+            print("✅ SUCCESS: No independent sampling warnings! Fix is working perfectly.")
+            return True
+        else:
+            print(f"⚠️  WARNING: Still {total_warnings} independent sampling warnings detected.")
+            return False
+            
+    finally:
+        # Restore original warning handler
+        warnings.showwarning = original_warn
+
+def test_integer_bounds_edge_cases():
+    """Test edge cases with integer bounds to ensure robustness."""
+    
+    def objective(trial):
+        # Test parameters that were problematic in the issue
+        base_filter_size_ln2 = trial.suggest_int('base_filter_size_ln2', 3, 6, step=1)
+        block_size = trial.suggest_int('block_size', 1, 2, step=1)
+        num_blocks = trial.suggest_int('num_blocks', 2, 5, step=1)
+        num_downsampling_steps = trial.suggest_int('num_downsampling_steps', 3, 7, step=1)
+        bottleneck_size = trial.suggest_int('bottleneck_size', 10, 150, step=10)
+        number_of_epochs = trial.suggest_int('number_of_epochs', 500, 1000, step=100)
+        
+        # Simple objective that encourages exploration of full parameter space
+        return (
+            (base_filter_size_ln2 - 4.5)**2 +
+            (block_size - 1.5)**2 +
+            (num_blocks - 3.5)**2 +
+            (num_downsampling_steps - 5)**2 +
+            ((bottleneck_size - 80)/70)**2 +
+            ((number_of_epochs - 750)/250)**2
+        )
+    
+    # Capture warnings
+    captured_warnings = []
+    def capture_warn(message, category, filename, lineno, file=None, line=None):
+        if "independently" in str(message) and any(param in str(message) for param in 
+           ['base_filter_size_ln2', 'block_size', 'num_blocks', 'num_downsampling_steps', 
+            'bottleneck_size', 'number_of_epochs']):
+            captured_warnings.append(str(message))
+    
+    original_warn = warnings.showwarning
+    warnings.showwarning = capture_warn
+    
+    try:
+        study = optuna.create_study(sampler=optuna.samplers.CmaEsSampler(seed=42))
+        study.optimize(objective, n_trials=200)
+        
+        print(f"\nEdge case test - Integer parameter warnings: {len(captured_warnings)}")
+        
+        if captured_warnings:
+            print("Remaining integer warnings:")
+            for w in captured_warnings[:5]:  # Show first 5
+                print(f"  {w}")
+        else:
+            print("✅ No integer parameter warnings in edge case test!")
+            
+        return len(captured_warnings) == 0
+        
+    finally:
+        warnings.showwarning = original_warn
+
+if __name__ == "__main__":
+    print("Running comprehensive tests for CmaEsSampler bounds fix...")
+    print("=" * 60)
+    
+    success1 = test_exact_issue_scenario()
+    success2 = test_integer_bounds_edge_cases()
+    
+    print("\n" + "=" * 60)
+    if success1 and success2:
+        print("🎉 ALL TESTS PASSED! The fix successfully resolves the issue.")
+        print("   CmaEsSampler no longer incorrectly triggers independent sampling")
+        print("   for slightly out-of-bounds integer parameters.")
+    else:
+        print("❌ Some tests still show issues. Further investigation needed.")

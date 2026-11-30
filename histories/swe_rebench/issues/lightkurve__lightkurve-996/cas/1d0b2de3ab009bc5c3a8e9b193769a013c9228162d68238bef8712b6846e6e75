@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""
+Try to reproduce the conversion issue that leads to unmergeable object classes
+"""
+
+import traceback
+import warnings
+import numpy as np
+from astropy import units as u
+from astropy.table import Column, Table
+from astropy.timeseries import TimeSeries
+
+try:
+    import lightkurve as lk
+    from lightkurve.lightcurve import QColumn, QTimeSeries
+    
+    print("Lightkurve imported successfully")
+    
+    # Let's create two light curves with different column types
+    # One with Quantity columns, one with regular columns that get converted
+    
+    # First light curve: with proper Quantity objects
+    time1 = np.linspace(0, 10, 5)
+    flux1 = u.Quantity([1.0, 1.1, 0.9, 1.05, 0.95], 'electron/s')
+    flux_err1 = u.Quantity([0.01, 0.01, 0.01, 0.01, 0.01], 'electron/s')
+    
+    # Create a custom TimeSeries that mimics what might happen
+    lc1 = QTimeSeries()
+    lc1['time'] = time1
+    lc1['flux'] = flux1
+    lc1['flux_err'] = flux_err1
+    
+    print("LC1 column types:")
+    for colname in lc1.colnames:
+        print(f"  {colname}: {type(lc1[colname])}")
+    
+    # Second light curve: with regular columns that might get converted
+    time2 = np.linspace(10.1, 20, 5)
+    
+    # Create regular columns without units
+    flux2_col = Column([2.0, 2.1, 1.9, 2.05, 1.95], name='flux')
+    flux_err2_col = Column([0.02, 0.02, 0.02, 0.02, 0.02], name='flux_err')
+    
+    lc2 = QTimeSeries()
+    lc2['time'] = time2
+    lc2.add_column(flux2_col)
+    lc2.add_column(flux_err2_col)
+    
+    print("LC2 column types (before conversion check):")
+    for colname in lc2.colnames:
+        print(f"  {colname}: {type(lc2[colname])}")
+    
+    # Now manually trigger the conversion that happens in _convert_col_for_table
+    # This simulates what happens internally
+    print("\nManually converting columns...")
+    for colname in ['flux', 'flux_err']:
+        col = lc2[colname]
+        print(f"Checking {colname}: isinstance(Column)={isinstance(col, Column)}, "
+              f"has unit={getattr(col, 'unit', None) is not None}, "
+              f"has value={hasattr(col, 'value')}")
+        
+        if (isinstance(col, Column) and getattr(col, "unit", None) is None and (not hasattr(col, "value"))):
+            print(f"Would convert {colname} to QColumn")
+            qcol = QColumn(
+                data=col.data,
+                name=col.name,
+                dtype=col.dtype,
+                description=col.description,
+                format=col.format,
+                meta=col.meta,
+                copy=False,
+            )
+            qcol.info = col.info
+            qcol.info.indices = col.info.indices
+            lc2[colname] = qcol
+    
+    print("LC2 column types (after manual conversion):")
+    for colname in lc2.colnames:
+        print(f"  {colname}: {type(lc2[colname])}")
+    
+    # Now try to stack them - this should trigger the error
+    from astropy.table import vstack
+    
+    print("\nAttempting to stack...")
+    try:
+        result = vstack([lc1, lc2], join_type='inner', metadata_conflicts='silent')
+        print("Stacking succeeded!")
+        print(f"Result flux type: {type(result['flux'])}")
+    except Exception as e:
+        print(f"Stacking failed with error: {e}")
+        traceback.print_exc()
+        
+        # Let's examine what exactly is in the tables
+        print("\nDetailed examination:")
+        print("LC1 flux:", lc1['flux'])
+        print("LC1 flux type:", type(lc1['flux']))
+        print("LC1 flux has unit:", hasattr(lc1['flux'], 'unit'))
+        if hasattr(lc1['flux'], 'unit'):
+            print("LC1 flux unit:", lc1['flux'].unit)
+            
+        print("LC2 flux:", lc2['flux'])
+        print("LC2 flux type:", type(lc2['flux']))
+        print("LC2 flux has unit:", hasattr(lc2['flux'], 'unit'))
+        if hasattr(lc2['flux'], 'unit'):
+            print("LC2 flux unit:", lc2['flux'].unit)
+
+except Exception as e:
+    print(f"Error occurred: {e}")
+    traceback.print_exc()

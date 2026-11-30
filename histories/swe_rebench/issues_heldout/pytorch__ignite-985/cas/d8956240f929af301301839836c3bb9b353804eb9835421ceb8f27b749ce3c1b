@@ -1,0 +1,182 @@
+edit r14/reproduce_issue.py
+- #!/usr/bin/env python3
+"""
+Script to reproduce the epoch_length optional issue.
+"""
+
+import torch
+from ignite.engine import Engine
+
+
+def test_current_behavior():
+    """Test current behavior - should fail when epoch_length is not provided for finite data."""
+    print("=== Testing Current Behavior ===")
+    
+    # Define a simple processing function
+    def process_function(engine, batch):
+        return batch * 2
+    
+    engine = Engine(process_function)
+    
+    # Test 1: Finite data with explicit epoch_length - should work
+    print("Test 1: Finite data WITH explicit epoch_length")
+    try:
+        data = list(range(10))
+        state = engine.run(data, max_epochs=2, epoch_length=10)
+        print(f"SUCCESS: Completed {state.epoch} epochs, {state.iteration} iterations")
+    except Exception as e:
+        print(f"FAILED: {e}")
+    
+    # Test 2: Finite data WITHOUT epoch_length - currently fails but should work
+    print("\nTest 2: Finite data WITHOUT epoch_length (should work but currently fails)")
+    try:
+        data = list(range(10))
+        state = engine.run(data, max_epochs=2)  # epoch_length not provided
+        print(f"SUCCESS: Completed {state.epoch} epochs, {state.iteration} iterations")
+    except Exception as e:
+        print(f"FAILED: {e}")
+    
+    # Test 3: Iterator data without epoch_length - should still fail
+    print("\nTest 3: Iterator data WITHOUT epoch_length (should still fail)")
+    try:
+        data = iter(range(10))
+        state = engine.run(data, max_epochs=2)  # epoch_length not provided
+        print(f"SUCCESS: Completed {state.epoch} epochs, {state.iteration} iterations")
+    except Exception as e:
+        print(f"EXPECTED FAILURE: {e}")
+
+
+def test_state_dict_behavior():
+    """Test state_dict behavior with missing epoch_length."""
+    print("\n\n=== Testing State Dict Behavior ===")
+    
+    def process_function(engine, batch):
+        return batch * 2
+    
+    engine = Engine(process_function)
+    
+    # Run with finite data (should auto-set epoch_length)
+    data = list(range(5))
+    state = engine.run(data, max_epochs=2)
+    print(f"After run: epoch_length = {engine.state.epoch_length}")
+    
+    # Test state_dict serialization
+    print("Testing state_dict serialization...")
+    try:
+        state_dict = engine.state_dict()
+        print(f"state_dict keys: {list(state_dict.keys())}")
+        print(f"state_dict: {state_dict}")
+    except Exception as e:
+        print(f"FAILED: {e}")
+    
+    # Test state_dict deserialization
+    print("\nTesting state_dict deserialization...")
+    try:
+        new_engine = Engine(process_function)
+        new_engine.load_state_dict(state_dict)
+        print(f"Loaded state: epoch_length = {new_engine.state.epoch_length}")
+    except Exception as e:
+        print(f"FAILED: {e}")
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_state_dict_behavior()
++ #!/usr/bin/env python3
+"""
+Script to reproduce the epoch_length optional issue.
+"""
+
+import torch
+from ignite.engine import Engine
+
+
+def test_actual_issue():
+    """Test the actual issue - state_dict serialization/deserialization when epoch_length should be optional."""
+    print("=== Testing Actual Issue ===")
+    
+    # Define a simple processing function
+    def process_function(engine, batch):
+        return batch * 2
+    
+    # Test 1: What happens when we manually set epoch_length to None in state
+    print("Test 1: Manually setting epoch_length to None in state")
+    try:
+        engine = Engine(process_function)
+        data = list(range(10))
+        state = engine.run(data, max_epochs=2)
+        print(f"Normal run completed: epoch_length = {engine.state.epoch_length}")
+        
+        # Now manually set epoch_length to None
+        engine.state.epoch_length = None
+        
+        # Try to get state_dict - this should reveal the issue
+        state_dict = engine.state_dict()
+        print(f"state_dict with None epoch_length: {state_dict}")
+        
+    except Exception as e:
+        print(f"REVEALED ISSUE: {e}")
+    
+    # Test 2: What happens with load_state_dict when epoch_length is missing
+    print("\nTest 2: load_state_dict behavior")
+    try:
+        # Create a state dict without epoch_length
+        fake_state_dict = {"max_epochs": 2, "iteration": 5}
+        engine = Engine(process_function)
+        engine.load_state_dict(fake_state_dict)
+        print("load_state_dict succeeded")
+    except Exception as e:
+        print(f"EXPECTED ISSUE: {e}")
+        
+    # Test 3: The real scenario from the GitHub issue discussion
+    print("\nTest 3: Real scenario - resuming from state without explicit epoch_length")
+    try:
+        # Simulate what should happen: run some epochs, save state, 
+        # then resume without knowing epoch_length but with finite data
+        engine1 = Engine(process_function)
+        data = list(range(5))  # finite data
+        engine1.run(data, max_epochs=1)  # This should set epoch_length=5 automatically
+        print(f"Engine1 state: epoch={engine1.state.epoch}, epoch_length={engine1.state.epoch_length}")
+        
+        # Save state
+        state_dict = engine1.state_dict()
+        print(f"Saved state_dict: {state_dict}")
+        
+        # Try to resume with a new engine but without explicit epoch_length in state_dict
+        # This simulates the case where epoch_length might be missing or None
+        modified_state_dict = state_dict.copy()
+        # Remove epoch_length to simulate the issue
+        if 'epoch_length' in modified_state_dict:
+            del modified_state_dict['epoch_length']
+            
+        engine2 = Engine(process_function)
+        engine2.load_state_dict(modified_state_dict)  # This should fail
+        print("Resume succeeded unexpectedly")
+        
+    except Exception as e:
+        print(f"CONFIRMED ISSUE: {e}")
+
+
+def test_edge_cases():
+    """Test edge cases that should be handled."""
+    print("\n\n=== Testing Edge Cases ===")
+    
+    def process_function(engine, batch):
+        return batch * 2
+    
+    # Edge case 1: Empty state dict
+    print("Edge case 1: Empty state handling")
+    try:
+        engine = Engine(process_function)
+        sd = engine.state_dict()
+        print(f"Empty state dict: {sd}")
+        # Should be empty when no state
+        assert len(sd) == 0
+        print("Empty state dict handled correctly")
+    except Exception as e:
+        print(f"ISSUE: {e}")
+    
+
+if __name__ == "__main__":
+    test_actual_issue()
+    test_edge_cases()

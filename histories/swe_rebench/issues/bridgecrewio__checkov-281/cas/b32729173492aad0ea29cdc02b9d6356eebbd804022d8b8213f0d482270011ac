@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the S3 encryption check issue.
+This script demonstrates that CKV_AWS_19 only recognizes ServerSideEncryptionRule
+but not the proper ServerSideEncryptionConfiguration structure.
+"""
+
+import tempfile
+import os
+from checkov.cloudformation.runner import Runner
+from checkov.runner_filter import RunnerFilter
+from checkov.cloudformation.checks.resource.aws.S3Encryption import check
+
+def test_current_behavior():
+    """Test the current behavior with both structures."""
+    
+    # CloudFormation template with both structures
+    cfn_template = """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  ProperS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules:
+          - ApplyServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+  AnotherProperS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules:
+          - ApplyServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: some-key-id
+  ImproperS3Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionRule:
+        ServerSideEncryptionByDefault:
+          SSEAlgorithm: AES256
+"""
+
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False) as f:
+        f.write(cfn_template)
+        temp_file = f.name
+
+    try:
+        # Run the check
+        runner = Runner()
+        report = runner.run(
+            root_folder=None,
+            files=[temp_file],
+            runner_filter=RunnerFilter(checks=[check.id])
+        )
+        
+        summary = report.get_summary()
+        print(f"Summary: {summary}")
+        print(f"Expected: 3 passed, 0 failed")
+        print(f"Actual: {summary['passed']} passed, {summary['failed']} failed")
+        
+        # Print details
+        for record in report.failed_checks:
+            print(f"FAILED: {record.resource} - {record.file_path}:{record.file_line_range}")
+            
+        for record in report.passed_checks:
+            print(f"PASSED: {record.resource} - {record.file_path}:{record.file_line_range}")
+            
+        # The issue: only 1 passes instead of 3
+        assert summary['passed'] == 1, f"Expected 1 passed (current behavior), got {summary['passed']}"
+        assert summary['failed'] == 2, f"Expected 2 failed (missing proper structure), got {summary['failed']}"
+        
+        print("\n✓ Issue reproduced successfully!")
+        print("Only the improper structure passes, but both proper structures should also pass.")
+        
+        return True
+        
+    finally:
+        os.unlink(temp_file)
+
+if __name__ == "__main__":
+    test_current_behavior()

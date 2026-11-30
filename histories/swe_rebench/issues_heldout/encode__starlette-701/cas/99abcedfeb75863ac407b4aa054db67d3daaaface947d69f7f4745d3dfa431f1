@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with Mounts without a name stripping the path arg 
+from calls to child routes in url_path_for.
+"""
+
+import tempfile
+import os
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.staticfiles import StaticFiles
+from starlette.responses import PlainTextResponse
+
+
+def test_homepage(request):
+    return PlainTextResponse("Homepage")
+
+
+def test_user(request):
+    return PlainTextResponse("User page")
+
+
+def test_reproduce_issue():
+    """Reproduce the issue described in the GitHub issue."""
+    
+    # Create a temporary directory with a static file
+    tmpdir = tempfile.mkdtemp()
+    css_dir = os.path.join(tmpdir, "css")
+    os.makedirs(css_dir)
+    css_file = os.path.join(css_dir, "bootstrap.min.css")
+    with open(css_file, "w") as f:
+        f.write("/* Bootstrap CSS */\n")
+    
+    print(f"Created temp directory: {tmpdir}")
+    print(f"Created CSS file: {css_file}")
+    
+    # Create the app structure as described in the issue
+    app = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=StaticFiles(directory=tmpdir), name='static'),
+        ])),
+        Route('/', test_homepage, name='homepage'),
+        Route('/user/{username}', test_user, name='user'),
+    ])
+    
+    print("\n=== Testing url_path_for with unnamed parent mount ===")
+    
+    # This should work but currently fails
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: app.url_path_for('static', path='css/bootstrap.min.css') = {result}")
+    except Exception as e:
+        print(f"FAILED: app.url_path_for('static', path='css/bootstrap.min.css') raised {type(e).__name__}: {e}")
+    
+    # This should work (direct call on child mount)
+    try:
+        direct_result = app.routes[0].routes[0].url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: Direct call = {direct_result}")
+    except Exception as e:
+        print(f"FAILED: Direct call raised {type(e).__name__}: {e}")
+    
+    print("\n=== Testing url_path_for with named routes (should work) ===")
+    
+    # These should work normally
+    try:
+        homepage_result = app.url_path_for('homepage')
+        print(f"SUCCESS: app.url_path_for('homepage') = {homepage_result}")
+    except Exception as e:
+        print(f"FAILED: app.url_path_for('homepage') raised {type(e).__name__}: {e}")
+        
+    try:
+        user_result = app.url_path_for('user', username='john')
+        print(f"SUCCESS: app.url_path_for('user', username='john') = {user_result}")
+    except Exception as e:
+        print(f"FAILED: app.url_path_for('user', username='john') raised {type(e).__name__}: {e}")
+
+    # Clean up
+    os.unlink(css_file)
+    os.rmdir(css_dir)
+    os.rmdir(tmpdir)
+
+
+if __name__ == "__main__":
+    test_reproduce_issue()

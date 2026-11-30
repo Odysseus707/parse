@@ -1,0 +1,132 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Test to demonstrate the socket leak issue in OutboundSession.connect().
+
+This test shows that when send() raises an exception during connect(),
+the socket is not properly cleaned up, which leads to file descriptor leaks.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_socket_cleanup_in_connect_failure():
+    """
+    Test that demonstrates the socket cleanup issue in connect() method.
+    
+    According to the issue:
+    1. OutboundSession.connect() is called
+    2. It calls self.send('connect') 
+    3. send() calls self.sock.send(raw_msg) which raises an exception
+    4. The socket is not cleaned up, leading to CLOSE_WAIT state
+    """
+    print("Testing socket cleanup in connect() failure scenario")
+    
+    # Create a mock socket
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    mock_socket.makefile.return_value = mock_socket_file
+    
+    # Make socket.send raise an exception to simulate closed socket
+    mock_socket.send.side_effect = socket.error("Socket is closed")
+    
+    client_address = ('127.0.0.1', 12345)
+    
+    # Create a real OutboundSession (don't mock send to see actual behavior)
+    session = esl.OutboundSession(client_address, mock_socket)
+    
+    print(f"Initial socket state:")
+    print(f"  - sock: {session.sock}")
+    print(f"  - connected: {session.connected}")
+    print(f"  - _outbound_connected: {session._outbound_connected}")
+    
+    # Store references to check cleanup
+    original_sock = session.sock
+    original_sock_file = session.sock_file
+    
+    try:
+        # This should fail and potentially leak the socket
+        session.connect()
+        print("ERROR: connect() should have failed!")
+    except (socket.error, esl.OutboundSessionHasGoneAway) as e:
+        print(f"Expected exception caught: {type(e).__name__}: {e}")
+    except Exception as e:
+        print(f"Unexpected exception: {type(e).__name__}: {e}")
+    
+    print(f"After connect() attempt:")
+    print(f"  - connected: {session.connected}")
+    print(f"  - _outbound_connected: {session._outbound_connected}")
+    
+    # The issue: socket should be cleaned up even on exception
+    # Let's manually call stop() to see if cleanup happens
+    print("Calling stop() to force cleanup...")
+    try:
+        session.stop()
+        print("stop() completed successfully")
+    except Exception as e:
+        print(f"Exception during stop(): {type(e).__name__}: {e}")
+    
+    # Check if socket was closed
+    try:
+        mock_socket.close.assert_called()
+        print("✓ Socket close() was called")
+    except AssertionError:
+        print("✗ Socket close() was NOT called - THIS IS THE BUG!")
+    
+    try:
+        mock_socket_file.close.assert_called()
+        print("✓ Socket file close() was called") 
+    except AssertionError:
+        print("✗ Socket file close() was NOT called")
+
+
+def test_successful_connect():
+    """Test successful connect for comparison."""
+    print("\n" + "="*50)
+    print("Testing successful connect for comparison")
+    
+    # Create mock socket that works
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    mock_socket.makefile.return_value = mock_socket_file
+    
+    # Mock the async response
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'test': 'data'}
+    
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_socket)
+    
+    # Mock the send method to return successfully
+    with mock.patch.object(session, 'send', return_value=mock_response):
+        try:
+            session.connect()
+            print("Connect succeeded")
+            print(f"  - _outbound_connected: {session._outbound_connected}")
+            print(f"  - session_data: {session.session_data}")
+        except Exception as e:
+            print(f"Unexpected exception: {type(e).__name__}: {e}")
+    
+    # Test cleanup
+    session.stop()
+    try:
+        mock_socket.close.assert_called()
+        print("✓ Socket close() was called in successful case")
+    except AssertionError:
+        print("✗ Socket close() was NOT called in successful case")
+
+
+if __name__ == '__main__':
+    print("Demonstrating ESLProtocol.connect socket cleanup issue")
+    print("=" * 60)
+    
+    test_socket_cleanup_in_connect_failure()
+    test_successful_connect()
+    
+    print("\n" + "=" * 60)
+    print("CONCLUSION:")
+    print("The issue is that when send() fails during connect(), the socket")
+    print("resources are not cleaned up, potentially causing file descriptor leaks.")

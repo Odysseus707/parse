@@ -1,0 +1,105 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""Script to reproduce the rate limit issue with search classes."""
+
+import sys
+import os
+
+# Add the github3.py directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.search.code import CodeSearchResult
+from github3.search.issue import IssueSearchResult
+from github3.search.repository import RepositorySearchResult
+from github3.search.user import UserSearchResult
+from github3.models import GitHubCore
+
+
+def test_current_behavior():
+    """Test the current behavior to demonstrate the issue."""
+    
+    print("=== Testing Current Rate Limit Behavior ===")
+    
+    # Create mock JSON data that simulates a rate limit response
+    mock_rate_limit_response = {
+        'resources': {
+            'core': {'limit': 60, 'remaining': 45, 'reset': 1234567890},
+            'search': {'limit': 5, 'remaining': 3, 'reset': 1234567890}
+        },
+        'rate': {'limit': 60, 'remaining': 45, 'reset': 1234567890}
+    }
+    
+    # Mock session that returns our fake rate limit data
+    class MockResponse:
+        def __init__(self, json_data):
+            self.json_data = json_data
+            self.status_code = 200
+            self.content = True
+            
+        def json(self):
+            return self.json_data
+    
+    class MockSession:
+        def __init__(self, response_data):
+            self.response_data = response_data
+            
+        def get(self, *args, **kwargs):
+            return MockResponse(self.response_data)
+            
+    # Create a mock session with our rate limit data
+    mock_session = MockSession(mock_rate_limit_response)
+    
+    # Test GitHubCore directly
+    print("\n1. Testing GitHubCore (should return core rate limit):")
+    core_obj = GitHubCore({}, session=mock_session)
+    # Override the _get method to avoid actual HTTP requests
+    core_obj._get = lambda url: MockResponse(mock_rate_limit_response)
+    remaining = core_obj.ratelimit_remaining
+    print(f"   GitHubCore.ratelimit_remaining: {remaining}")
+    print(f"   Expected (core): 45")
+    print(f"   Correct: {remaining == 45}")
+    
+    # Test search classes
+    print("\n2. Testing search classes (should return search rate limit but currently return core):")
+    
+    # Mock data for search results
+    mock_search_data = {
+        'name': 'test.py',
+        'path': 'src/test.py',
+        'sha': 'abc123',
+        'url': 'https://api.github.com/repos/test/test/contents/src/test.py',
+        'git_url': 'https://api.github.com/repos/test/test/git/blobs/abc123',
+        'html_url': 'https://github.com/test/test/blob/master/src/test.py',
+        'repository': {},
+        'score': 1.0,
+        'text_matches': []
+    }
+    
+    search_obj = CodeSearchResult(mock_search_data, session=mock_session)
+    # Override the _get method to avoid actual HTTP requests
+    search_obj._get = lambda url: MockResponse(mock_rate_limit_response)
+    remaining = search_obj.ratelimit_remaining
+    print(f"   CodeSearchResult.ratelimit_remaining: {remaining}")
+    print(f"   Expected (search): 3")
+    print(f"   Actually returns (core): 45")
+    print(f"   Issue exists: {remaining != 3}")
+    
+    # Test other search classes
+    for cls_name, cls in [('IssueSearchResult', IssueSearchResult), 
+                          ('RepositorySearchResult', RepositorySearchResult),
+                          ('UserSearchResult', UserSearchResult)]:
+        try:
+            obj = cls({'score': 1.0}, session=mock_session)
+            obj._get = lambda url: MockResponse(mock_rate_limit_response)
+            remaining = obj.ratelimit_remaining
+            print(f"   {cls_name}.ratelimit_remaining: {remaining}")
+            print(f"   Expected (search): 3")
+            print(f"   Actually returns (core): 45")
+            print(f"   Issue exists: {remaining != 3}")
+        except Exception as e:
+            print(f"   {cls_name}: Error - {e}")
+
+
+if __name__ == '__main__':
+    test_current_behavior()

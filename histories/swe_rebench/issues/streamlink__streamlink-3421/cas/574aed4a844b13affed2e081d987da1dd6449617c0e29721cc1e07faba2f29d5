@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+
+"""
+Detailed reproduction script to simulate the exact Schoolism JSON parsing issue.
+"""
+
+import re
+from functools import partial
+from streamlink.utils import parse_json
+from streamlink.plugin import validate
+
+def simulate_problematic_response():
+    """Simulate what a newer Schoolism response might look like"""
+    
+    print("=== Simulating Realistic Schoolism Responses ===")
+    
+    # Current regex patterns from the plugin
+    playlist_re = re.compile(r"var allVideos\s*=\s*(\[.*\]);", re.DOTALL)
+    js_to_json = partial(re.compile(r'(?!<")(\w+):(?!/)').sub, r'"\1":')
+    fix_brackets = partial(re.compile(r',\s*\}').sub, r'}')
+    
+    # Schema similar to the plugin
+    playlist_schema = validate.Schema(
+        validate.transform(playlist_re.search),
+        validate.any(
+            None,
+            validate.all(
+                validate.get(1),
+                validate.transform(js_to_json),
+                validate.transform(fix_brackets),
+                validate.transform(parse_json),
+                [{
+                    "sources": validate.all([{
+                        validate.optional("playlistTitle"): validate.text,
+                        "title": validate.text,
+                        "src": validate.text,
+                        "type": validate.text,
+                    }])
+                }]
+            )
+        )
+    )
+    
+    # Potential problematic formats that newer streams might use
+    
+    test_cases = [
+        {
+            "name": "Unquoted values in object properties",
+            "data": '''var allVideos=[
+                {sources:[{type:"application/x-mpegurl",src:"https://example.com/stream.m3u8",title:"Test Video",playlistTitle:"Part 1",}],someNewField:unquotedValue},
+                {sources:[{type:"video/mp4",src:"https://example.com/video.mp4",title:"Test MP4",playlistTitle:"Part 2",}]}
+            ];'''
+        },
+        {
+            "name": "Mixed single and double quotes", 
+            "data": '''var allVideos=[
+                {sources:[{type:'application/x-mpegurl',src:"https://example.com/stream.m3u8",title:'Test Video',playlistTitle:"Part 1",}]},
+                {sources:[{type:"video/mp4",src:'https://example.com/video.mp4',title:"Test MP4",playlistTitle:'Part 2',}]}
+            ];'''
+        },
+        {
+            "name": "Special characters in URLs that might break parsing",
+            "data": '''var allVideos=[
+                {sources:[{type:"application/x-mpegurl",src:"https://example.com/stream.m3u8?token=abc,def&other=value",title:"Test Video",playlistTitle:"Part 1",}]},
+                {sources:[{type:"video/mp4",src:"https://example.com/video.mp4?param={value}",title:"Test MP4",playlistTitle:"Part 2",}]}
+            ];'''
+        },
+        {
+            "name": "Trailing commas in nested structures",
+            "data": '''var allVideos=[
+                {sources:[{type:"application/x-mpegurl",src:"https://example.com/stream.m3u8",title:"Test Video",playlistTitle:"Part 1",},],},
+                {sources:[{type:"video/mp4",src:"https://example.com/video.mp4",title:"Test MP4",playlistTitle:"Part 2",}]}
+            ];'''
+        },
+        {
+            "name": "Complex nested structure with new fields",
+            "data": '''var allVideos=[
+                {
+                    sources: [
+                        {
+                            type: "application/x-mpegurl",
+                            src: "https://example.com/stream.m3u8",
+                            title: "Modern Art Lesson 1",
+                            playlistTitle: "Part 1",
+                            quality: "HD",
+                            codec: "h264"
+                        }
+                    ],
+                    subtitles: [
+                        {
+                            default: true,
+                            kind: "subtitles",
+                            srclang: "en",
+                            label: "English",
+                            src: "https://example.com/subtitles.vtt"
+                        }
+                    ],
+                    metadata: {
+                        duration: 3600,
+                        size: "large",
+                        category: "modern-art"
+                    }
+                }
+            ];'''
+        }
+    ]
+    
+    for test_case in test_cases:
+        print(f"\n--- Testing: {test_case['name']} ---")
+        print("Input data:")
+        print(test_case['data'])
+        
+        try:
+            # Step by step processing to see where it fails
+            match = playlist_re.search(test_case['data'])
+            if not match:
+                print("FAIL: Could not extract playlist with regex")
+                continue
+                
+            extracted = match.group(1)
+            print(f"\nExtracted JSON-like string:")
+            print(extracted)
+            
+            # Apply js_to_json transformation
+            with_keys_quoted = js_to_json(extracted)
+            print(f"\nAfter js_to_json transformation:")
+            print(with_keys_quoted)
+            
+            # Apply fix_brackets transformation  
+            with_fixed_brackets = fix_brackets(with_keys_quoted)
+            print(f"\nAfter fix_brackets transformation:")
+            print(with_fixed_brackets)
+            
+            # Try final JSON parsing
+            parsed = parse_json(with_fixed_brackets)
+            print(f"\nSUCCESS: Final JSON parsing worked!")
+            print(f"Parsed data has {len(parsed)} entries")
+            
+        except Exception as e:
+            print(f"\nERROR: {e}")
+            print("This represents the type of failure seen in the issue")
+
+
+def test_enhanced_transformations():
+    """Test enhanced regex transformations that might fix the issue"""
+    
+    print("\n\n=== Testing Enhanced Transformations ===")
+    
+    # Original transformations
+    js_to_json_original = partial(re.compile(r'(?!<")(\w+):(?!/)').sub, r'"\1":')
+    fix_brackets_original = partial(re.compile(r',\s*\}').sub, r'}')
+    
+    # Enhanced transformations that might handle more cases
+    js_to_json_enhanced = partial(re.compile(r"""(?:(?<=\[|,|{)|(?<="{))\s*(\w+)\s*:""").sub, r'"\1":')
+    
+    # Try to handle unquoted values
+    handle_unquoted_values = partial(re.compile(r':\s*([a-zA-Z_$][\w$]*)\s*([,}])').sub, r': "\1"\2')
+    
+    # Handle single quotes
+    handle_single_quotes = partial(re.compile(r"'([^']*)'").sub, r'"\1"')
+    
+    test_string = '''{sources:[{type:'application/x-mpegurl',src:"https://example.com/stream.m3u8",title:TestVideo,playlistTitle:"Part 1",}],someField:unquotedValue}'''
+    
+    print(f"Original test string:")
+    print(test_string)
+    
+    # Step by step with original transformations
+    print(f"\n--- Original transformations ---")
+    step1 = js_to_json_original(test_string)
+    print(f"After js_to_json: {step1}")
+    
+    step2 = fix_brackets_original(step1)
+    print(f"After fix_brackets: {step2}")
+    
+    try:
+        result = parse_json(step2)
+        print(f"SUCCESS with original!")
+    except Exception as e:
+        print(f"FAILED with original: {e}")
+    
+    # Step by step with enhanced transformations
+    print(f"\n--- Enhanced transformations ---")
+    step1 = handle_single_quotes(test_string)
+    print(f"After handling single quotes: {step1}")
+    
+    step2 = js_to_json_original(step1)  # Still use original for keys
+    print(f"After js_to_json: {step2}")
+    
+    step3 = handle_unquoted_values(step2)
+    print(f"After handling unquoted values: {step3}")
+    
+    step4 = fix_brackets_original(step3)
+    print(f"After fix_brackets: {step4}")
+    
+    try:
+        result = parse_json(step4)
+        print(f"SUCCESS with enhanced approach!")
+        print(f"Result: {result}")
+    except Exception as e:
+        print(f"FAILED with enhanced: {e}")
+
+
+if __name__ == "__main__":
+    simulate_problematic_response()
+    test_enhanced_transformations()

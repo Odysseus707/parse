@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Specific test to verify cleanup behavior is working
+"""
+
+import sys
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from unittest.mock import MagicMock
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+from pathlib import Path
+import tempfile
+import shutil
+
+
+class CleanupTestCommand(CreateCommand):
+    platform = 'tester'
+    output_format = 'dummy'
+    
+    def __init__(self, base_path):
+        apps = {
+            'testapp': AppConfig(
+                app_name='testapp',
+                bundle='com.example',
+                version='1.0.0',
+                description='Test app',
+                sources=['src/testapp'],
+                requires=['requests>=2.0']  # Actual requirement
+            )
+        }
+        super().__init__(base_path=base_path, apps=apps)
+        self.subprocess = MagicMock()
+        self.shutil = shutil
+        
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.dummy.{packaging_format}'
+        
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+        
+    def app_packages_path(self, app):
+        return self.bundle_path(app) / 'app_packages'
+
+
+def test_cleanup_behavior():
+    """Test that cleanup actually happens"""
+    print("Testing cleanup behavior...")
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        command = CleanupTestCommand(base_path)
+        app = command.apps['testapp']
+        
+        # Create app_packages directory with old artifacts
+        app_packages_path = command.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        
+        # Add various types of old files that should be cleaned up
+        old_dist_info = app_packages_path / 'oldpackage-1.0.dist-info'
+        old_dist_info.mkdir()
+        (old_dist_info / 'METADATA').write_text('Name: oldpackage\nVersion: 1.0')
+        (old_dist_info / 'RECORD').write_text('')
+        
+        old_so_file = app_packages_path / 'module.so'
+        old_so_file.write_text('compiled module')
+        
+        old_py_file = app_packages_path / 'oldmodule.py'
+        old_py_file.write_text('# old python module')
+        
+        old_pyc_file = app_packages_path / 'oldmodule.pyc'
+        old_pyc_file.write_text('compiled python')
+        
+        old_egg_info = app_packages_path / 'anotherpackage.egg-info'
+        old_egg_info.mkdir()
+        (old_egg_info / 'PKG-INFO').write_text('Name: anotherpackage')
+        
+        print(f"Before install: {len(list(app_packages_path.iterdir()))} items")
+        for item in app_packages_path.iterdir():
+            print(f"  - {item.name}")
+        
+        # Install dependencies - this should clean up old files
+        command.install_app_dependencies(app)
+        
+        print(f"After install: {len(list(app_packages_path.iterdir()))} items")
+        for item in app_packages_path.iterdir():
+            print(f"  - {item.name}")
+        
+        # Verify cleanup happened
+        remaining_items = list(app_packages_path.iterdir())
+        
+        # The directory should exist and be empty or contain only new pip-installed content
+        # Since we mocked subprocess, no new files were actually added, so it should be empty
+        assert len(remaining_items) == 0, f"Expected empty directory, got {remaining_items}"
+        
+        # Verify rmtree was called
+        command.shutil.rmtree.assert_called_once_with(app_packages_path)
+        
+        # Verify mkdir was called  
+        assert app_packages_path.exists()
+        assert app_packages_path.is_dir()
+        
+        print("✅ Cleanup behavior verified!")
+
+
+def test_no_cleanup_when_no_deps():
+    """Test that no cleanup happens when there are no dependencies"""
+    print("Testing no cleanup for apps with no dependencies...")
+    
+    # Modify the app to have no requirements
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        
+        # Create command with an app that has no requirements
+        apps = {
+            'nodepsapp': AppConfig(
+                app_name='nodepsapp',
+                bundle='com.example',
+                version='1.0.0',
+                description='App with no deps',
+                sources=['src/nodepsapp'],
+                requires=[]  # Empty requirements
+            )
+        }
+        command = CleanupTestCommand.__bases__[0](base_path=base_path, apps=apps)  # Base CreateCommand
+        command.subprocess = MagicMock()
+        command.shutil = shutil
+        
+        # Override the path methods
+        def bundle_path(app):
+            return base_path / 'tester' / f'{app.app_name}.bundle'
+        def app_packages_path(app):
+            return bundle_path(app) / 'app_packages'
+            
+        command.bundle_path = bundle_path
+        command.app_packages_path = app_packages_path
+        
+        app = command.apps['nodepsapp']
+        
+        # Create app_packages directory with old content
+        app_packages_path = command.app_packages_path(app)
+        app_packages_path.mkdir(parents=True)
+        (app_packages_path / 'old_file.txt').write_text('should remain')
+        
+        # Install dependencies (should be no-op)
+        command.install_app_dependencies(app)
+        
+        # subprocess should NOT be called
+        command.subprocess.run.assert_not_called()
+        
+        # rmtree should NOT be called (no cleanup for empty requirements)
+        command.shutil.rmtree.assert_not_called()
+        
+        # Old file should still exist
+        assert (app_packages_path / 'old_file.txt').exists()
+        
+        print("✅ No cleanup when no dependencies verified!")
+
+
+if __name__ == '__main__':
+    test_cleanup_behavior()
+    test_no_cleanup_when_no_deps()
+    print("\n🎉 Cleanup verification tests passed!")

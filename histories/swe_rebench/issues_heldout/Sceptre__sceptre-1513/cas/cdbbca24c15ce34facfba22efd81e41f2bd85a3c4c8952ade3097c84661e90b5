@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the hook message fix.
+"""
+
+import datetime
+from unittest.mock import patch
+from dateutil.tz import tzutc
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+import logging
+import io
+
+
+def test_edge_cases():
+    """Test various edge cases for the hook message fix."""
+    
+    test_cases = [
+        {
+            "name": "HookStatusReason ending with same word as HookFailureMode",
+            "HookStatusReason": "Operation completed with WARN",
+            "HookFailureMode": "WARN",
+            "expected_separation": True
+        },
+        {
+            "name": "Empty HookStatusReason",
+            "HookStatusReason": "",
+            "HookFailureMode": "FAIL", 
+            "expected_separation": True
+        },
+        {
+            "name": "HookStatusReason equals HookFailureMode",
+            "HookStatusReason": "FAIL",
+            "HookFailureMode": "FAIL",
+            "expected_separation": True
+        },
+        {
+            "name": "Normal case - different reason and mode",
+            "HookStatusReason": "Validation passed",
+            "HookFailureMode": "WARN",
+            "expected_separation": True
+        }
+    ]
+    
+    for i, test_case in enumerate(test_cases):
+        print(f"\n--- Test Case {i+1}: {test_case['name']} ---")
+        
+        # Create a mock stack
+        stack = Stack(
+            name=f"test-stack-{i}",
+            project_code="test-project",
+            template_path="/tmp/template.yaml",
+            region="us-east-1",
+        )
+        
+        actions = StackActions(stack)
+        
+        # Set up logging capture
+        log_stream = io.StringIO()
+        handler = logging.StreamHandler(log_stream)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        # Remove existing handlers to avoid duplicates
+        for h in logger.handlers[:]:
+            logger.removeHandler(h)
+        logger.addHandler(handler)
+        
+        # Mock the describe_events 
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {
+                "StackEvents": [
+                    {
+                        "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                        "LogicalResourceId": "TestResource",
+                        "ResourceType": "AWS::Test::Resource",
+                        "ResourceStatus": "CREATE_IN_PROGRESS",
+                        "HookType": "test::hook::type",
+                        "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                        "HookStatusReason": test_case["HookStatusReason"],
+                        "HookFailureMode": test_case["HookFailureMode"],
+                    }
+                ]
+            }
+            
+            # Call _log_new_events
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            # Get the log output
+            log_contents = log_stream.getvalue()
+            print(f"Input: Reason='{test_case['HookStatusReason']}', Mode='{test_case['HookFailureMode']}'")
+            print(f"Output: {repr(log_contents.strip())}")
+            
+            # Check the results
+            if test_case["expected_separation"]:
+                # Should not have the confusing direct concatenation
+                direct_concat = f"{test_case['HookStatusReason']} {test_case['HookFailureMode']}"
+                if direct_concat in log_contents and test_case["HookStatusReason"]:  # Only check if reason is not empty
+                    print("❌ ISSUE: Direct concatenation still present")
+                else:
+                    print("✅ GOOD: No confusing direct concatenation")
+
+
+if __name__ == "__main__":
+    test_edge_cases()

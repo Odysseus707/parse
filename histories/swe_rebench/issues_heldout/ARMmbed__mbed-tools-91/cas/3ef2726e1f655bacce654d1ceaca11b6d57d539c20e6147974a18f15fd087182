@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the git error handling fix.
+
+This script tests various scenarios to ensure the fix works properly.
+"""
+
+import tempfile
+import shutil
+from pathlib import Path
+from unittest.mock import patch
+import git
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_clone_with_various_stderr_values():
+    """Test clone error handling with various stderr values."""
+    print("Testing clone error handling with various stderr values...")
+    
+    test_cases = [
+        (None, "None stderr"),
+        ("", "Empty string stderr"), 
+        ("Repository not found", "Populated stderr"),
+        ("Permission denied", "Different error message")
+    ]
+    
+    for stderr_value, description in test_cases:
+        print(f"  Testing {description}...")
+        
+        git_error = git.exc.GitCommandError("git clone https://example.com/repo", stderr=stderr_value)
+        
+        with patch("mbed_tools.project._internal.git_utils.git.Repo.clone_from") as mock_clone:
+            mock_clone.side_effect = git_error
+            
+            try:
+                git_utils.clone("https://example.com/repo", Path("/tmp/test"))
+                print(f"    ❌ Expected VersionControlError was not raised for {description}")
+                return False
+            except VersionControlError as e:
+                error_message = str(e)
+                print(f"    Caught VersionControlError: {error_message[:100]}{'...' if len(error_message) > 100 else ''}")
+                
+                # Should always contain the key parts
+                if "Cloning git repository from url" not in error_message:
+                    print(f"    ❌ Missing key phrase in error for {description}")
+                    return False
+                    
+                if "Error from VCS:" not in error_message:
+                    print(f"    ❌ Missing 'Error from VCS:' in error for {description}")
+                    return False
+                    
+                # For None/empty stderr, should fallback to str(err) which contains more info
+                if stderr_value in (None, ""):
+                    if "Cmd('git')" not in error_message:
+                        print(f"    ⚠️  Warning: Empty stderr case doesn't show extended error info for {description}")
+                else:
+                    # For populated stderr, should include that content
+                    if stderr_value not in error_message:
+                        print(f"    ⚠️  Warning: Populated stderr content not in error message for {description}")
+                        
+            except Exception as e:
+                print(f"    ❌ Unexpected exception for {description}: {e}")
+                return False
+                
+    print("  ✅ All clone test cases passed")
+    return True
+
+
+def test_checkout_with_various_stderr_values():
+    """Test checkout error handling with various stderr values."""
+    print("\nTesting checkout error handling with various stderr values...")
+    
+    test_cases = [
+        (None, "None stderr"),
+        ("", "Empty string stderr"), 
+        ("Reference not found", "Populated stderr"),
+        ("Permission denied", "Different error message")
+    ]
+    
+    # Mock repo object
+    mock_repo = git.Repo()
+    
+    for stderr_value, description in test_cases:
+        print(f"  Testing {description}...")
+        
+        git_error = git.exc.GitCommandError("git checkout bad-ref", stderr=stderr_value)
+        
+        with patch.object(mock_repo.git, 'checkout') as mock_checkout:
+            mock_checkout.side_effect = git_error
+            
+            try:
+                git_utils.checkout(mock_repo, "bad-ref")
+                print(f"    ❌ Expected VersionControlError was not raised for {description}")
+                return False
+            except VersionControlError as e:
+                error_message = str(e)
+                print(f"    Caught VersionControlError: {error_message[:100]}{'...' if len(error_message) > 100 else ''}")
+                
+                # Should always contain the key parts
+                if "Failed to check out revision" not in error_message:
+                    print(f"    ❌ Missing key phrase in error for {description}")
+                    return False
+                    
+                if "Error from VCS:" not in error_message:
+                    print(f"    ❌ Missing 'Error from VCS:' in error for {description}")
+                    return False
+                        
+            except Exception as e:
+                print(f"    ❌ Unexpected exception for {description}: {e}")
+                return False
+                
+    print("  ✅ All checkout test cases passed")
+    return True
+
+
+def test_init_with_various_stderr_values():
+    """Test init error handling with various stderr values."""
+    print("\nTesting init error handling with various stderr values...")
+    
+    test_cases = [
+        (None, "None stderr"),
+        ("", "Empty string stderr"), 
+        ("Permission denied", "Populated stderr"),
+        ("Path already exists", "Different error message")
+    ]
+    
+    for stderr_value, description in test_cases:
+        print(f"  Testing {description}...")
+        
+        git_error = git.exc.GitCommandError("git init /bad/path", stderr=stderr_value)
+        
+        with patch("mbed_tools.project._internal.git_utils.git.Repo.init") as mock_init:
+            mock_init.side_effect = git_error
+            
+            try:
+                git_utils.init(Path("/bad/path"))
+                print(f"    ❌ Expected VersionControlError was not raised for {description}")
+                return False
+            except VersionControlError as e:
+                error_message = str(e)
+                print(f"    Caught VersionControlError: {error_message[:100]}{'...' if len(error_message) > 100 else ''}")
+                
+                # Should always contain the key parts
+                if "Failed to initialise git repository" not in error_message:
+                    print(f"    ❌ Missing key phrase in error for {description}")
+                    return False
+                    
+                if "Error from VCS:" not in error_message:
+                    print(f"    ❌ Missing 'Error from VCS:' in error for {description}")
+                    return False
+                        
+            except Exception as e:
+                print(f"    ❌ Unexpected exception for {description}: {e}")
+                return False
+                
+    print("  ✅ All init test cases passed")
+    return True
+
+
+def test_before_and_after_comparison():
+    """Compare error messages before and after the fix to show improvement."""
+    print("\nComparing error messages before and after fix...")
+    
+    # Test the scenario from the original bug report
+    git_error = git.exc.GitCommandError("git clone https://github.com/ARMmbed/mbed-os/", stderr=None)
+    
+    with patch("mbed_tools.project._internal.git_utils.git.Repo.clone_from") as mock_clone:
+        mock_clone.side_effect = git_error
+        
+        try:
+            git_utils.clone("https://github.com/ARMmbed/mbed-os/", Path("/tmp/test"))
+        except VersionControlError as e:
+            error_message = str(e)
+            print(f"New error message: {error_message}")
+            
+            # Should be much more informative than the old bare "Error from VCS:"
+            if error_message.strip().endswith("Error from VCS:"):
+                print("❌ ERROR: Still getting bare 'Error from VCS:' message!")
+                return False
+            elif "Cmd('git')" in error_message and "cmdline:" in error_message:
+                print("✅ SUCCESS: Error message now includes command details")
+                return True
+            else:
+                print("⚠️  WARNING: Error message format unexpected but not bare")
+                return True  # Still better than before
+    
+    return False
+
+
+if __name__ == "__main__":
+    print("Comprehensive test for git error handling fix")
+    print("=" * 60)
+    
+    results = []
+    results.append(test_clone_with_various_stderr_values())
+    results.append(test_checkout_with_various_stderr_values()) 
+    results.append(test_init_with_various_stderr_values())
+    results.append(test_before_and_after_comparison())
+    
+    print("\n" + "=" * 60)
+    if all(results):
+        print("🎉 ALL TESTS PASSED: Fix is working correctly!")
+    else:
+        print("❌ SOME TESTS FAILED: Fix needs more work")
+        for i, result in enumerate(results):
+            status = "✅ PASS" if result else "❌ FAIL"
+            test_names = ["clone tests", "checkout tests", "init tests", "before/after comparison"]
+            print(f"  {test_names[i]}: {status}")

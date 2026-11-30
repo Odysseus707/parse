@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+
+"""
+Debug the actual values that cause the warning in the real case.
+"""
+
+import optuna
+from unittest.mock import patch
+
+
+def debug_trial_values():
+    """Capture the exact parameter values that trigger the warning."""
+    
+    # Monkey patch _is_relative_param to log values
+    original_is_relative_param = optuna.trial.Trial._is_relative_param
+    
+    def debug_is_relative_param(self, name, distribution):
+        if name in self.relative_params:
+            value = self.relative_params[name]
+            result = original_is_relative_param(self, name, distribution)
+            if not result:
+                print(f"DEBUG: Parameter '{name}' failed _contains check!")
+                print(f"  Value: {value}")
+                print(f"  Distribution: {distribution}")
+                print(f"  Low: {distribution.low}, High: {distribution.high}")
+                if hasattr(distribution, 'step') and distribution.step:
+                    print(f"  Step: {distribution.step}")
+                    k = (value - distribution.low) / distribution.step
+                    print(f"  k = (value - low) / step = {k}")
+                    print(f"  round(k) = {round(k)}")
+                    print(f"  abs(k - round(k)) = {abs(k - round(k))}")
+                print(f"  Bounds check: {(distribution.low - 1e-10) <= value <= (distribution.high + 1e-10)}")
+                print("---")
+            return result
+        return False
+    
+    optuna.trial.Trial._is_relative_param = debug_is_relative_param
+    
+    try:
+        class MWE:
+            def __call__(self, trial):
+                num = trial.suggest_int("num", 0, 15, step=1)
+                denom = trial.suggest_int("denom", 1, 2, step=1)
+                x = num / denom
+                return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+        optuna.logging.set_verbosity(optuna.logging.WARNING)
+        objective = MWE()
+
+        print("Running debug test for seed 28...")
+        study = optuna.create_study(
+            sampler=optuna.samplers.CmaEsSampler(seed=28, warn_independent_sampling=True)
+        )
+        study.optimize(objective, n_trials=40)  # Just go up to trial 37+
+        print(f"Best value: {study.best_value}")
+        
+    finally:
+        # Restore original method
+        optuna.trial.Trial._is_relative_param = original_is_relative_param
+
+
+if __name__ == "__main__":
+    debug_trial_values()

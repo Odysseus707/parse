@@ -1,0 +1,170 @@
+#!/usr/bin/env python
+
+"""
+Test script to verify the directory checksum caching fix.
+"""
+
+import os
+import tempfile
+import shutil
+import sys
+import time
+sys.path.insert(0, '/workspace/iterative__dvc__0.29')
+
+import dvc.main
+import logging
+
+class LogCapture:
+    def __init__(self):
+        self.messages = []
+        
+    def write(self, msg):
+        if msg.strip():
+            self.messages.append(msg.strip())
+            
+    def flush(self):
+        pass
+
+def setup_test_repo():
+    """Create a test DVC repository with a large directory."""
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    old_cwd = os.getcwd()
+    os.chdir(test_dir)
+    
+    try:
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        
+        ret = dvc.main.main(['init'])
+        if ret != 0:
+            raise Exception(f"DVC init failed with code {ret}")
+        
+        # Create a large directory with many files
+        data_dir = os.path.join(test_dir, "data")
+        images_dir = os.path.join(data_dir, "images")
+        os.makedirs(images_dir)
+        
+        # Create 150 small files (more than LARGE_DIR_SIZE=100)
+        for i in range(150):
+            file_path = os.path.join(images_dir, f"image_{i:03d}.txt")
+            with open(file_path, "w") as f:
+                f.write(f"This is test file number {i}\n" * 10)
+        
+        print(f"Created directory with 150 files")
+        
+        # Add the directory to DVC
+        ret = dvc.main.main(['add', data_dir])
+        if ret != 0:
+            raise Exception(f"DVC add failed with code {ret}")
+        
+        os.system("git add . >/dev/null 2>&1")
+        os.system("git commit -m 'Add data' >/dev/null 2>&1")
+        
+        return test_dir, old_cwd
+    except Exception as e:
+        os.chdir(old_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+        raise e
+
+def run_dvc_status_with_capture():
+    """Run dvc status and capture log messages."""
+    print("--- Running dvc status ---")
+    
+    # Capture logs
+    log_capture = LogCapture()
+    original_handlers = logging.root.handlers[:]
+    logging.root.handlers.clear()
+    
+    handler = logging.StreamHandler(log_capture)
+    handler.setFormatter(logging.Formatter('%(levelname)s:%(name)s:%(message)s'))
+    logging.root.addHandler(handler)
+    logging.root.setLevel(logging.INFO)
+    
+    try:
+        ret = dvc.main.main(['status'])
+        print(f"Return code: {ret}")
+        
+        # Look for our specific messages
+        checksum_msgs = [msg for msg in log_capture.messages 
+                        if "Computing checksum for directory" in msg]
+        md5_msgs = [msg for msg in log_capture.messages 
+                   if "Computing md5 for a large directory" in msg]
+        
+        print(f"Directory checksum messages: {len(checksum_msgs)}")
+        for msg in checksum_msgs:
+            print(f"  {msg}")
+            
+        print(f"Old MD5 messages: {len(md5_msgs)}")
+        for msg in md5_msgs:
+            print(f"  {msg}")
+            
+        has_any_computing_msg = len(checksum_msgs) > 0 or len(md5_msgs) > 0
+        
+        return has_any_computing_msg, checksum_msgs, md5_msgs
+        
+    finally:
+        logging.root.handlers.clear()
+        logging.root.handlers.extend(original_handlers)
+
+def test_caching_behavior():
+    """Test that directory checksum caching works properly."""
+    print("=== Testing Directory Checksum Caching ===")
+    test_dir, original_cwd = setup_test_repo()
+    
+    try:
+        # First run - should compute checksums
+        print("\n--- FIRST RUN ---")
+        first_has_msg, first_checksum_msgs, first_md5_msgs = run_dvc_status_with_capture()
+        
+        # Second run - should use cached checksums  
+        print("\n--- SECOND RUN (immediate) ---")
+        second_has_msg, second_checksum_msgs, second_md5_msgs = run_dvc_status_with_capture()
+        
+        # Third run - should also use cached checksums
+        print("\n--- THIRD RUN (immediate) ---")
+        third_has_msg, third_checksum_msgs, third_md5_msgs = run_dvc_status_with_capture()
+        
+        print(f"\nResults:")
+        print(f"  First run had computing messages: {first_has_msg}")
+        print(f"  Second run had computing messages: {second_has_msg}")  
+        print(f"  Third run had computing messages: {third_has_msg}")
+        
+        # Verify the fix works
+        success = True
+        if not first_has_msg:
+            print("❌ First run should have shown computing messages")
+            success = False
+            
+        if second_has_msg:
+            print("❌ Second run should NOT have shown computing messages (cached)")
+            success = False
+            
+        if third_has_msg:
+            print("❌ Third run should NOT have shown computing messages (cached)")  
+            success = False
+            
+        if first_md5_msgs:
+            print("❌ Should not see old MD5 messages anymore")
+            success = False
+            
+        if not first_checksum_msgs:
+            print("❌ Should see new checksum messages")
+            success = False
+            
+        if success:
+            print("\n✅ Directory checksum caching is working correctly!")
+            return True
+        else:
+            print("\n❌ Directory checksum caching is not working properly")
+            return False
+            
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    success = test_caching_behavior()
+    sys.exit(0 if success else 1)

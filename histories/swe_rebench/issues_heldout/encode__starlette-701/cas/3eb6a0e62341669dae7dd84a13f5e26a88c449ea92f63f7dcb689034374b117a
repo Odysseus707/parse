@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+
+"""
+Exact reproduction of the issue from the bug report.
+"""
+
+from starlette.applications import Starlette
+from starlette.routing import Mount, Router, Route
+from starlette.responses import PlainTextResponse
+
+
+# Simple response handler
+ok = PlainTextResponse('OK')
+
+
+def test_exact_issue():
+    """Reproduce the exact scenario from the issue."""
+    
+    print("Creating the exact app structure from the issue...")
+    
+    # This is the exact structure from the issue description:
+    app = Starlette(routes=[
+        Mount('/stuff', app=Router(routes=[
+            Mount('/static', app=ok, name='static'),  # Note: using simple app, not StaticFiles
+        ])),
+    ])
+    
+    print("App structure created.")
+    print("Trying: app.url_path_for('static', path='css/bootstrap.min.css')")
+    
+    # This should work but fails according to the issue
+    try:
+        result = app.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"SUCCESS: {result}")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}")
+        
+    # The workaround mentioned in the issue - this works
+    print("Trying workaround: app.routes[0].routes[0].routes[0].url_path_for(...)")
+    try:
+        # Note: Need to access correctly - Mount.app.routes, not Mount.routes
+        result = app.routes[0].app.routes[0].url_path_for('static', path='css/bootstrap.min.css')
+        print(f"Workaround SUCCESS: {result}")
+    except Exception as e:
+        print(f"Workaround FAILED: {type(e).__name__}: {e}")
+        
+    # Let's trace what happens step by step
+    print("\n=== Tracing the call chain ===")
+    
+    print("1. app.url_path_for('static', path='css/bootstrap.min.css')")
+    # This calls each route's url_path_for until one succeeds
+    
+    print("2. app.routes[0] is Mount('/stuff') with name=None")
+    outer_mount = app.routes[0]
+    print(f"   outer_mount.name = {outer_mount.name}")
+    print(f"   outer_mount.path = {outer_mount.path}")
+    print(f"   outer_mount.path_format = {outer_mount.path_format}")
+    
+    print("3. Calling outer_mount.url_path_for('static', path='css/bootstrap.min.css')")
+    try:
+        result = outer_mount.url_path_for('static', path='css/bootstrap.min.css')
+        print(f"   SUCCESS: {result}")
+    except Exception as e:
+        print(f"   FAILED: {type(e).__name__}: {e}")
+        print("   This is where the bug occurs - path parameter gets cleared!")
+        
+    print("\n=== What the fix should do ===")
+    print("The unnamed Mount should forward the path parameter to its children")
+    print("instead of clearing it on line 339 of routing.py")
+
+
+if __name__ == "__main__":
+    test_exact_issue()

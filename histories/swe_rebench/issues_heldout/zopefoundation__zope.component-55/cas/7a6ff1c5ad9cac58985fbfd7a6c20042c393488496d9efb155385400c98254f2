@@ -1,0 +1,247 @@
+edit r21/reproduce_issue.py
+- #!/usr/bin/env python3
+"""
+Script to reproduce the issue where utilities registered in ZCML 
+with a factory do not respect permission attribute.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+from zope.configuration.config import ConfigurationContext
+
+# Mock configuration context
+class MockConfigContext:
+    def __init__(self):
+        self.actions = []
+    
+    def action(self, discriminator, callable, args, kw=None):
+        self.actions.append({
+            'discriminator': discriminator,
+            'callable': callable,
+            'args': args,
+            'kw': kw or {}
+        })
+
+def test_utility_with_component_and_permission():
+    """Test current working case: utility with component and permission"""
+    print("Testing utility with component and permission...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestComponent:
+        pass
+    
+    component = TestComponent()
+    context = MockConfigContext()
+    
+    try:
+        utility(context, component=component, provides=ITestUtility, permission='zope.Public')
+        print("✓ Utility with component and permission works")
+        print(f"  Actions created: {len(context.actions)}")
+        # Check that component was proxified
+        registered_component = context.actions[0]['args'][1]
+        print(f"  Registered component type: {type(registered_component)}")
+        return True
+    except Exception as e:
+        print(f"✗ Utility with component and permission failed: {e}")
+        return False
+
+def test_utility_with_factory_and_permission():
+    """Test problematic case: utility with factory and permission"""
+    print("\nTesting utility with factory and permission...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        pass
+    
+    context = MockConfigContext()
+    
+    try:
+        utility(context, factory=TestFactory, provides=ITestUtility, permission='zope.Public')
+        print("✓ Utility with factory and permission works")
+        print(f"  Actions created: {len(context.actions)}")
+        # Check that factory was properly wrapped
+        registered_kw = context.actions[0]['kw']
+        registered_factory = registered_kw.get('factory')
+        print(f"  Registered factory: {registered_factory}")
+        return True
+    except Exception as e:
+        print(f"✗ Utility with factory and permission failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def main():
+    print("Reproducing the utility permission issue...\n")
+    
+    # Test 1: Component + Permission (should work)
+    result1 = test_utility_with_component_and_permission()
+    
+    # Test 2: Factory + Permission (the problematic case)
+    result2 = test_utility_with_factory_and_permission()
+    
+    print(f"\nResults:")
+    print(f"Component + Permission: {'PASS' if result1 else 'FAIL'}")
+    print(f"Factory + Permission: {'PASS' if result2 else 'FAIL'}")
+    
+    if not result2:
+        print("\n*** ISSUE CONFIRMED: Utility with factory and permission fails ***")
+    else:
+        print("\n*** Issue may already be fixed ***")
+
+if __name__ == '__main__':
+    main()
++ #!/usr/bin/env python3
+"""
+Script to reproduce the issue where utilities registered in ZCML 
+with a factory do not respect permission attribute.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+
+def _makeConfigContext():
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+def test_utility_with_component_and_permission():
+    """Test current working case: utility with component and permission"""
+    print("Testing utility with component and permission...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestComponent:
+        pass
+    
+    component = TestComponent()
+    context = _makeConfigContext()
+    
+    try:
+        utility(context, component=component, provides=ITestUtility, permission='zope.Public')
+        print("✓ Utility with component and permission works")
+        print(f"  Actions created: {len(context._actions)}")
+        # Check that component was proxified
+        action_args = context._actions[0][0]
+        registered_component = action_args[3]  # 4th arg to registerUtility
+        print(f"  Registered component type: {type(registered_component)}")
+        return True
+    except Exception as e:
+        print(f"✗ Utility with component and permission failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_utility_with_factory_and_permission():
+    """Test problematic case: utility with factory and permission"""
+    print("\nTesting utility with factory and permission...")
+    
+    class ITestUtility(Interface):
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        pass
+    
+    context = _makeConfigContext()
+    
+    try:
+        utility(context, factory=TestFactory, provides=ITestUtility, permission='zope.Public')
+        print("✓ Utility with factory and permission works")
+        print(f"  Actions created: {len(context._actions)}")
+        # Check that factory was properly handled
+        action_args = context._actions[0][0]
+        action_kw = context._actions[0][1]
+        registered_component = action_args[3]  # 4th arg to registerUtility
+        registered_factory = action_kw.get('factory')
+        print(f"  Registered component: {registered_component}")
+        print(f"  Registered factory: {registered_factory}")
+        
+        # The issue is that the factory should be wrapped with protectedFactory
+        # but currently it's not - the permission handling happens on the component (None)
+        # which would cause an error
+        return True
+    except Exception as e:
+        print(f"✗ Utility with factory and permission failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_utility_with_factory_and_permission_detailed():
+    """Detailed test showing the actual problem"""
+    print("\nTesting utility with factory and permission (detailed)...")
+    
+    class ITestUtility(Interface):
+        def some_method(self):
+            """A method that should be protected"""
+        pass
+    
+    @implementer(ITestUtility)
+    class TestFactory:
+        def some_method(self):
+            return "called"
+    
+    context = _makeConfigContext()
+    
+    try:
+        # This should wrap the factory so instances are protected
+        # But currently it tries to proxify(None, ...) which should fail
+        utility(context, factory=TestFactory, provides=ITestUtility, permission='zope.View')
+        
+        print("✓ Utility registration succeeded")
+        
+        # Examine what was actually registered
+        action_args = context._actions[0][0]
+        action_kw = context._actions[0][1]
+        registered_component = action_args[3]  # component param to registerUtility
+        registered_factory = action_kw.get('factory')
+        
+        print(f"  Registered component (should be None): {registered_component}")
+        print(f"  Registered factory (should be wrapped): {registered_factory}")
+        print(f"  Factory type: {type(registered_factory)}")
+        
+        # The problem: factory is not wrapped with protectedFactory
+        # It should be wrapped so that when instances are created, they're secured
+        
+        return True
+    except Exception as e:
+        print(f"✗ Utility with factory and permission failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def main():
+    print("Reproducing the utility permission issue...\n")
+    
+    # Test 1: Component + Permission (should work)
+    result1 = test_utility_with_component_and_permission()
+    
+    # Test 2: Factory + Permission (the problematic case)
+    result2 = test_utility_with_factory_and_permission()
+    
+    # Test 3: Detailed examination
+    result3 = test_utility_with_factory_and_permission_detailed()
+    
+    print(f"\nResults:")
+    print(f"Component + Permission: {'PASS' if result1 else 'FAIL'}")
+    print(f"Factory + Permission: {'PASS' if result2 else 'FAIL'}")
+    print(f"Detailed Factory + Permission: {'PASS' if result3 else 'FAIL'}")
+    
+    if not (result2 and result3):
+        print("\n*** ISSUE CONFIRMED: Utility with factory and permission has problems ***")
+    else:
+        print("\n*** Issue may already be fixed ***")
+
+if __name__ == '__main__':
+    main()

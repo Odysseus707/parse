@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+
+"""
+Test script to reproduce the session cookie path issue.
+This demonstrates that session cookies currently use hardcoded '/' path
+instead of respecting the ASGI root_path.
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+from starlette.routing import Route
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_app():
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def test_session_cookie_path_default():
+    """Test that session cookies use '/' path by default (current behavior)"""
+    print("=== Testing default session cookie path ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    client = TestClient(app)
+    
+    # Set a session
+    response = client.post("/update_session", json={"key": "value"})
+    print(f"Response status: {response.status_code}")
+    
+    # Check the Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        assert path == "/", f"Expected path '/', got '{path}'"
+        print("✓ Current behavior: cookie path is hardcoded to '/'")
+    else:
+        print("✗ No path found in cookie")
+
+
+def test_session_cookie_path_with_root_path():
+    """Test that session cookies should use root_path when application is submounted"""
+    print("\n=== Testing session cookie path with root_path ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    # Create client with root_path (simulating submounted app)
+    client = TestClient(app, root_path="/api/v1")
+    
+    # Set a session
+    response = client.post("/update_session", json={"key": "value"})
+    print(f"Response status: {response.status_code}")
+    
+    # Check the Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cookie path: {path}")
+        
+        # Current behavior: hardcoded to '/'
+        if path == "/":
+            print("✗ ISSUE: Cookie path is still hardcoded to '/' instead of '/api/v1'")
+            return False
+        elif path == "/api/v1":
+            print("✓ FIXED: Cookie path correctly uses root_path")
+            return True
+        else:
+            print(f"? Unexpected path: {path}")
+            return False
+    else:
+        print("✗ No path found in cookie")
+        return False
+
+
+def test_session_cookie_path_cleared_session():
+    """Test clearing session with root_path"""
+    print("\n=== Testing session clearing with root_path ===")
+    
+    app = create_app()
+    app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    client = TestClient(app, root_path="/api/v1")
+    
+    # Set a session first
+    response = client.post("/update_session", json={"key": "value"})
+    print(f"Set session response status: {response.status_code}")
+    
+    # Clear the session
+    response = client.post("/clear_session")
+    print(f"Clear session response status: {response.status_code}")
+    
+    # Check the Set-Cookie header for cleared session
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header (clear): {set_cookie}")
+    
+    # Extract path from cookie
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        path = path_match.group(1)
+        print(f"Cleared cookie path: {path}")
+        
+        if path == "/":
+            print("✗ ISSUE: Cleared cookie path is still hardcoded to '/'")
+            return False
+        elif path == "/api/v1":
+            print("✓ FIXED: Cleared cookie path correctly uses root_path")
+            return True
+        else:
+            print(f"? Unexpected cleared cookie path: {path}")
+            return False
+    else:
+        print("✗ No path found in cleared cookie header")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing session cookie path behavior...")
+    
+    # Test current behavior
+    test_session_cookie_path_default()
+    
+    # Test the issue
+    issue_present = not test_session_cookie_path_with_root_path()
+    
+    # Test clearing session
+    clear_issue_present = not test_session_cookie_path_cleared_session()
+    
+    if issue_present or clear_issue_present:
+        print("\n🔍 ISSUE CONFIRMED: Session cookies use hardcoded '/' instead of root_path")
+        exit(1)
+    else:
+        print("\n✅ ISSUE FIXED: Session cookies correctly use root_path")
+        exit(0)

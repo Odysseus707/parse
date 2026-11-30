@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""
+Script to test that the fix works correctly.
+This script verifies that old artifacts are cleaned up when install_app_dependencies is called.
+"""
+
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+import os
+import toml
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """Mock command to test the fix"""
+    
+    def __init__(self, base_path):
+        # Initialize with minimal apps dict
+        super().__init__(base_path=base_path, apps={})
+        
+        # Mock some required attributes
+        self.platform = 'tester'
+        self.output_format = 'dummy'
+        
+    def bundle_path(self, app):
+        return self.platform_path / '{app.app_name}.bundle'.format(app=app)
+        
+    def binary_path(self, app):
+        return self.platform_path / '{app.app_name}.binary'.format(app=app)
+        
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / '{app.app_name}.dummy.{packaging_format}'.format(
+            app=app,
+            packaging_format=packaging_format,
+        )
+
+
+def setup_bundle_structure(bundle_path):
+    """Setup the required bundle structure with briefcase.toml"""
+    # Create required directories
+    (bundle_path / 'path' / 'to' / 'app').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'app_packages').mkdir(parents=True, exist_ok=True)
+    (bundle_path / 'path' / 'to' / 'support').mkdir(parents=True, exist_ok=True)
+    
+    # Create briefcase.toml with path index
+    with (bundle_path / 'briefcase.toml').open('w') as f:
+        index = {
+            'paths': {
+                'app_path': 'path/to/app',
+                'app_packages_path': 'path/to/app_packages',
+                'support_path': 'path/to/support',
+            }
+        }
+        toml.dump(index, f)
+
+
+def create_mock_app_packages(app_packages_path):
+    """Create mock old artifacts that should be cleaned up"""
+    app_packages_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create some old dist-info directories
+    (app_packages_path / "requests-2.25.0.dist-info").mkdir()
+    (app_packages_path / "urllib3-1.26.0.dist-info").mkdir()
+    (app_packages_path / "deprecated-package-1.0.0.dist-info").mkdir()
+    
+    # Create some old .so files
+    (app_packages_path / "old_module.so").touch()
+    (app_packages_path / "another_old.so").touch()
+    (app_packages_path / "legacy_extension.so").touch()
+    
+    # Create some regular Python files
+    (app_packages_path / "some_module.py").write_text("# old module")
+    (app_packages_path / "deprecated_util.py").write_text("# deprecated utility")
+    
+    # Create subdirectories with files
+    old_subdir = app_packages_path / "old_package"
+    old_subdir.mkdir()
+    (old_subdir / "__init__.py").write_text("# old package init")
+    (old_subdir / "module.py").write_text("# old package module")
+    
+    print(f"Created mock old artifacts in {app_packages_path}")
+    print("Contents before update:")
+    for item in sorted(app_packages_path.iterdir()):
+        if item.is_dir():
+            print(f"  {item.name}/")
+        else:
+            print(f"  {item.name}")
+
+
+def main():
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in temporary directory: {temp_path}")
+        
+        # Create mock command
+        command = MockCreateCommand(base_path=temp_path)
+        
+        # Create a mock app
+        app = AppConfig(
+            app_name='my-app',
+            formal_name='My App',
+            bundle='com.example',
+            version='1.2.3',
+            description='This is a simple app',
+            sources=['src/my_app'],
+            requires=['requests']  # Simple dependency
+        )
+        
+        # Register the app
+        command.apps['my-app'] = app
+        
+        # Create the bundle directory structure
+        bundle_path = command.bundle_path(app)
+        setup_bundle_structure(bundle_path)
+        
+        # Get the app_packages path
+        app_packages_path = command.app_packages_path(app)
+        print(f"App packages path: {app_packages_path}")
+        
+        # Create mock old artifacts
+        create_mock_app_packages(app_packages_path)
+        
+        # Record initial count of artifacts
+        initial_dist_info = list(app_packages_path.glob("*.dist-info"))
+        initial_so_files = list(app_packages_path.glob("*.so"))
+        initial_total_items = len(list(app_packages_path.iterdir()))
+        
+        print(f"\nInitial state: {len(initial_dist_info)} dist-info dirs, "
+              f"{len(initial_so_files)} .so files, "
+              f"{initial_total_items} total items")
+        
+        # Test the fix - call install_app_dependencies
+        print("\n--- Calling install_app_dependencies (testing the fix) ---")
+        
+        # Since we're testing the fix logic, we need to mock the subprocess call
+        # to avoid actual pip installation
+        original_run = command.subprocess.run
+        def mock_run(*args, **kwargs):
+            # Extract the command to verify it's correct
+            cmd = args[0] if args else kwargs.get('cmd', [])
+            print(f"Would run command: {' '.join(str(x) for x in cmd[:5])}...")
+            
+            # Check that the target points to our app_packages_path
+            target_args = [arg for arg in cmd if arg.startswith('--target=')]
+            if target_args:
+                target_path = target_args[0].split('=', 1)[1]
+                expected_target = str(app_packages_path)
+                if target_path != expected_target:
+                    raise AssertionError(f"Target path mismatch: got {target_path}, expected {expected_target}")
+                print(f"✓ Target path is correct: {target_path}")
+            
+            # Don't actually run pip, just pretend it succeeded
+            print("Mock: pip install succeeded")
+            return type('MockResult', (), {'returncode': 0})()
+        
+        command.subprocess.run = mock_run
+        
+        try:
+            command.install_app_dependencies(app)
+            print("✓ install_app_dependencies completed successfully")
+        except Exception as e:
+            print(f"❌ Error during install_app_dependencies: {e}")
+            return False
+        finally:
+            # Restore original run method
+            command.subprocess.run = original_run
+            
+        # Check what's left after the fix
+        print("\nContents after install_app_dependencies:")
+        if app_packages_path.exists():
+            remaining_items = list(app_packages_path.iterdir())
+            for item in sorted(remaining_items):
+                if item.is_dir():
+                    print(f"  {item.name}/")
+                else:
+                    print(f"  {item.name}")
+                
+            # Count remaining dist-info directories and .so files
+            remaining_dist_info = list(app_packages_path.glob("*.dist-info"))
+            remaining_so_files = list(app_packages_path.glob("*.so"))
+            
+            print(f"\nRemaining: {len(remaining_dist_info)} dist-info directories")
+            print(f"Remaining: {len(remaining_so_files)} .so files")
+            print(f"Total items now: {len(remaining_items)}")
+            
+            # The fix should have cleared everything
+            if len(remaining_dist_info) == 0 and len(remaining_so_files) == 0:
+                print("\n✅ SUCCESS: All old artifacts were cleaned up!")
+                print("The fix is working correctly.")
+                return True
+            else:
+                print("\n❌ FAILURE: Some old artifacts remain!")
+                print("The fix is not working correctly.")
+                return False
+        else:
+            print("❌ App packages directory was deleted and not recreated")
+            return False
+
+
+if __name__ == "__main__":
+    success = main()
+    if success:
+        print("\n🎉 The fix has been verified successfully!")
+        sys.exit(0)
+    else:
+        print("\n💥 The fix verification failed!")
+        sys.exit(1)

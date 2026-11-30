@@ -1,0 +1,125 @@
+#!/usr/bin/env python
+"""
+Final verification that the fix actually secures factory-created utility instances.
+"""
+
+try:
+    from zope.security.proxy import Proxy
+    from zope.security.checker import CheckerPublic
+    from zope.component.security import protectedFactory
+    HAS_SECURITY = True
+except ImportError:
+    HAS_SECURITY = False
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility
+
+
+def _makeConfigContext():
+    """Create a test configuration context like in the test suite."""
+    class _Context(object):
+        info = 'TESTING'
+        def __init__(self):
+            self._actions = []
+        def action(self, *args, **kw):
+            self._actions.append((args, kw))
+    return _Context()
+
+
+def test_protected_factory_behavior():
+    """Test that protectedFactory actually secures instances."""
+    if not HAS_SECURITY:
+        print("Security not available, skipping test")
+        return True
+        
+    print("Testing protectedFactory behavior...")
+    
+    class IFoo(Interface):
+        def bar(self):
+            "bar method"
+            
+    @implementer(IFoo)
+    class Foo(object):
+        def bar(self):
+            return "called bar"
+    
+    # Wrap the factory with protectedFactory
+    wrapped_factory = protectedFactory(Foo, IFoo, 'testing')
+    
+    # Create an instance using the wrapped factory
+    instance = wrapped_factory()
+    
+    # Check if the instance is properly secured
+    print(f"Instance type: {type(instance)}")
+    has_security_checker = hasattr(instance, '__Security_checker__')
+    print(f"Instance has security checker: {has_security_checker}")
+    
+    if has_security_checker:
+        checker = instance.__Security_checker__
+        permissions = getattr(checker, 'get_permissions', {})
+        print(f"Permissions: {permissions}")
+        return 'bar' in permissions and permissions['bar'] == 'testing'
+    
+    return False
+
+
+def test_utility_factory_wrapping():
+    """Test that utility registration wraps factory when permission is provided."""
+    print("\nTesting utility factory wrapping...")
+    
+    class IFoo(Interface):
+        def bar(self):
+            "bar method"
+            
+    @implementer(IFoo)
+    class Foo(object):
+        def bar(self):
+            return "called bar"
+    
+    cfg_ctx = _makeConfigContext()
+    
+    # Register utility with factory and permission
+    utility(cfg_ctx, factory=Foo, provides=IFoo, permission='testing')
+    
+    # Extract the wrapped factory
+    action = cfg_ctx._actions[0][1]
+    wrapped_factory = action['kw'].get('factory')
+    
+    # Check if it's wrapped
+    is_wrapped = hasattr(wrapped_factory, 'factory') and callable(wrapped_factory)
+    print(f"Factory is wrapped: {is_wrapped}")
+    
+    if is_wrapped and HAS_SECURITY:
+        # Test that it actually secures instances
+        instance = wrapped_factory()
+        has_security = hasattr(instance, '__Security_checker__')
+        print(f"Created instance has security: {has_security}")
+        return is_wrapped and has_security
+    
+    return is_wrapped
+
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("FINAL VERIFICATION OF SECURITY FIX")
+    print("=" * 60)
+    
+    if HAS_SECURITY:
+        protected_factory_works = test_protected_factory_behavior()
+        utility_wrapping_works = test_utility_factory_wrapping()
+        
+        print("\n" + "=" * 60)
+        print("FINAL VERIFICATION RESULTS:")
+        print("=" * 60)
+        print(f"ProtectedFactory secures instances: {protected_factory_works}")
+        print(f"Utility wraps factory with permission: {utility_wrapping_works}")
+        
+        if protected_factory_works and utility_wrapping_works:
+            print("\n✓ FULL VERIFICATION PASSED")
+            print("  The fix correctly secures factory-created utility instances.")
+        else:
+            print("\n✗ VERIFICATION FAILED")
+    else:
+        utility_wrapping_works = test_utility_factory_wrapping()
+        print(f"\nUtility wraps factory with permission: {utility_wrapping_works}")
+        print("(Security framework not available for full testing)")

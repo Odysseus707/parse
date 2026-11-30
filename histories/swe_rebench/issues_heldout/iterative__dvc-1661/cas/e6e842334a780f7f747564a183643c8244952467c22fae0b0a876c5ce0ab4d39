@@ -1,0 +1,155 @@
+#!/usr/bin/env python
+
+"""
+Script to verify that the MD5 recomputation fix works correctly.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.repo import Repo as DvcRepo
+from dvc.main import main
+
+
+def test_fix_verification():
+    """Test that verifies the fix prevents unnecessary directory cache reloading."""
+    
+    # Create a temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_fix_test_")
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(test_dir)
+        
+        # Setup
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        main(["init"])
+        
+        # Create directory with files
+        os.makedirs("test_dir")
+        for i in range(5):
+            with open(os.path.join("test_dir", f"file_{i}.txt"), "w") as f:
+                f.write("content")
+                
+        main(["add", "test_dir"])
+        
+        # Load DVC repo
+        dvc_repo = DvcRepo(".")
+        local_remote = dvc_repo.cache.local
+        
+        # Get the directory MD5
+        import yaml
+        with open("test_dir.dvc", "r") as f:
+            dvc_data = yaml.safe_load(f)
+        dir_md5 = dvc_data["outs"][0]["md5"]
+        
+        print(f"Directory MD5: {dir_md5}")
+        
+        # Test the changed_cache method with state context
+        with dvc_repo.state:
+            # First check - should return False (cache is good)
+            cache_changed_initial = local_remote.changed_cache(dir_md5)
+            print(f"Initial cache changed check: {cache_changed_initial}")
+            
+            # Add a file to cache to simulate change
+            cache_dir = local_remote.cache_dir
+            test_file = os.path.join(cache_dir, "temp_test_file")
+            with open(test_file, "w") as f:
+                f.write("test")
+            
+            # Check cache changed again - should STILL return False 
+            # because we fixed the issue (directory cache file itself hasn't changed)
+            cache_changed_after = local_remote.changed_cache(dir_md5)
+            print(f"Cache changed after cache touch: {cache_changed_after}")
+            
+            # Clean up test file
+            os.remove(test_file)
+            
+            # Verify the fix worked
+            if cache_changed_initial == False and cache_changed_after == False:
+                print("✅ SUCCESS: Fix is working! Directory cache not unnecessarily reloaded.")
+                return True
+            else:
+                print("❌ FAILURE: Directory cache was unnecessarily reloaded.")
+                return False
+        
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_directory_with_large_files():
+    """Test with a larger directory to ensure we still get proper cache behavior."""
+    
+    test_dir = tempfile.mkdtemp(prefix="dvc_large_test_")
+    original_cwd = os.getcwd()
+    
+    try:
+        os.chdir(test_dir)
+        
+        # Setup
+        os.system("git init >/dev/null 2>&1")
+        os.system("git config user.name 'Test'")
+        os.system("git config user.email 'test@test.com'")
+        main(["init"])
+        
+        # Create directory with more files to better test caching
+        os.makedirs("large_test_dir")
+        for i in range(20):  # More files to make it interesting
+            with open(os.path.join("large_test_dir", f"data_file_{i}.bin"), "wb") as f:
+                f.write(os.urandom(100))  # Random binary data
+                
+        main(["add", "large_test_dir"])
+        
+        # Load DVC repo
+        dvc_repo = DvcRepo(".")
+        local_remote = dvc_repo.cache.local
+        
+        # Get the directory MD5
+        import yaml
+        with open("large_test_dir.dvc", "r") as f:
+            dvc_data = yaml.safe_load(f)
+        dir_md5 = dvc_data["outs"][0]["md5"]
+        
+        print(f"Large directory MD5: {dir_md5}")
+        
+        # Test multiple cache checks
+        with dvc_repo.state:
+            # Multiple calls should all return False (cache is good)
+            result1 = local_remote.changed_cache(dir_md5)
+            result2 = local_remote.changed_cache(dir_md5)
+            result3 = local_remote.changed_cache(dir_md5)
+            
+            print(f"Cache check 1: {result1}")
+            print(f"Cache check 2: {result2}") 
+            print(f"Cache check 3: {result3}")
+            
+            # All should be False
+            if result1 == False and result2 == False and result3 == False:
+                print("✅ Large directory cache working correctly.")
+                return True
+            else:
+                print("❌ Large directory cache issue detected.")
+                return False
+        
+    finally:
+        os.chdir(original_cwd)
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    print("Testing fix for MD5 recomputation issue...")
+    print("=" * 50)
+    
+    success1 = test_fix_verification()
+    print()
+    success2 = test_directory_with_large_files()
+    
+    print()
+    print("=" * 50)
+    if success1 and success2:
+        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
+    else:
+        print("💥 SOME TESTS FAILED! The fix needs more work.")

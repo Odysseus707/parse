@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify validation interval properties rigorously.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+
+
+def test_identical_data_gives_significance_one():
+    """Test that identical training/validation data gives significance ~1."""
+    print("=== Testing Property 1: Identical data → significance = 1 ===")
+    
+    lb = np.array([-2])
+    ub = np.array([6])
+    
+    # Create training problem (objective centered at 1)
+    problem_training = pypesto.Problem(
+        quadratic_objective(1),
+        lb, ub)
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    fval_opt = result_training.optimize_result.get_for_key('fval')[0]
+    print(f"Training optimum: x={x_opt[0]:.6f}, fval={fval_opt:.6f}")
+    
+    # Create full problem with identical data (same center)
+    problem_full_same = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            quadratic_objective(1),  # training
+            quadratic_objective(1)   # validation (identical)
+        ]),
+        lb, ub)
+    
+    # Get significance
+    significance = profile.validation_profile_significance(
+        problem_full_same, result_training)
+    
+    print(f"Significance (identical data): {significance:.12f}")
+    
+    # Should be very close to 1.0
+    assert abs(significance - 1.0) < 1e-10, f"Expected ~1.0, got {significance}"
+    print("✓ PASS: Identical data gives significance ≈ 1.0\n")
+
+
+def test_increasing_deviation_approaches_zero():
+    """Test that increasing deviation leads to significance approaching 0."""
+    print("=== Testing Property 2: Increasing deviation → significance → 0 ===")
+    
+    lb = np.array([-2])
+    ub = np.array([6])
+    
+    # Training data objective (centered at 0)
+    problem_training = pypesto.Problem(
+        quadratic_objective(0),
+        lb, ub)
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    x_opt = result_training.optimize_result.get_for_key('x')[0]
+    print(f"Training optimum: x={x_opt[0]:.6f}")
+    
+    # Test with increasing deviations
+    deviations = [0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+    significances = []
+    
+    for dev in deviations:
+        problem_full = pypesto.Problem(
+            pypesto.objective.AggregatedObjective([
+                quadratic_objective(0),      # training (centered at 0)
+                quadratic_objective(dev)     # validation (centered at dev)
+            ]),
+            lb, ub)
+        
+        significance = profile.validation_profile_significance(
+            problem_full, result_training)
+        significances.append(significance)
+        print(f"Deviation: {dev:5.2f}, Significance: {significance:.12f}")
+    
+    # Check that significance decreases monotonically (approximately)
+    for i in range(1, len(significances)):
+        if significances[i] > significances[i-1]:
+            print(f"Warning: Non-monotonic decrease at deviation {deviations[i]}")
+    
+    # Check final value is close to 0
+    final_sig = significances[-1]
+    assert final_sig < 1e-6, f"Expected final significance << 1, got {final_sig}"
+    print("✓ PASS: Large deviations give significance ≈ 0.0\n")
+
+
+def test_edge_cases():
+    """Test edge cases and numerical stability."""
+    print("=== Testing Edge Cases ===")
+    
+    lb = np.array([-2])
+    ub = np.array([6])
+    
+    # Very small difference case
+    problem_training = pypesto.Problem(
+        quadratic_objective(0),
+        lb, ub)
+    
+    result_training = optimize.minimize(problem_training, n_starts=2)
+    
+    # Tiny deviation
+    problem_full_tiny = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            quadratic_objective(0),
+            quadratic_objective(0.001)  # tiny deviation
+        ]),
+        lb, ub)
+    
+    significance_tiny = profile.validation_profile_significance(
+        problem_full_tiny, result_training)
+    print(f"Tiny deviation (0.001): significance = {significance_tiny:.12f}")
+    
+    # Should still be close to 1.0 but slightly less
+    assert 0.9 < significance_tiny <= 1.0, f"Unexpected significance: {significance_tiny}"
+    print("✓ PASS: Tiny deviations handled correctly\n")
+
+
+def quadratic_objective(center):
+    """Create a quadratic objective (x - center)^2."""
+    def fun(x):
+        return np.sum((x[0] - center)**2)
+    
+    def grad(x):
+        return 2 * (x[0] - center) * np.ones_like(x)
+    
+    return pypesto.Objective(fun=fun, grad=grad)
+
+
+def main():
+    """Run all tests."""
+    print("Running comprehensive validation interval property tests...\n")
+    
+    try:
+        test_identical_data_gives_significance_one()
+        test_increasing_deviation_approaches_zero() 
+        test_edge_cases()
+        print("🎉 All tests passed!")
+    except Exception as e:
+        print(f"❌ Test failed: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

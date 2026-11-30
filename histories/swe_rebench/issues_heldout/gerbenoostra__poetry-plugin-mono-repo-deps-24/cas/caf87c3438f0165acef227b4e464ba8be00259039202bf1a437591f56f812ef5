@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+Test the exact scenario from the issue description.
+"""
+
+import os
+import tempfile
+import tarfile
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def create_exact_issue_scenario():
+    """Create the exact scenario from the issue description."""
+    
+    # Create temporary directory for our test
+    test_dir = Path(tempfile.mkdtemp(prefix="exact_issue_test_"))
+    print(f"Creating exact issue scenario in: {test_dir}")
+    
+    # Create mpd-inspector (the dependency from the issue)
+    inspector_dir = test_dir / "mpd-inspector"
+    inspector_dir.mkdir()
+    inspector_pyproject = inspector_dir / "pyproject.toml"
+    inspector_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "mpd-inspector"
+version = "0.8.0"
+description = "MPD Inspector"
+authors = ["Inspector Author <inspector@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+""")
+    inspector_pkg = inspector_dir / "mpd_inspector"
+    inspector_pkg.mkdir()
+    (inspector_pkg / "__init__.py").write_text('__version__ = "0.8.0"\n')
+    
+    # Create media-muncher (the main project from the issue)
+    muncher_dir = test_dir / "media-muncher"
+    muncher_dir.mkdir()
+    
+    # Exact pyproject.toml from the issue
+    muncher_pyproject = muncher_dir / "pyproject.toml"
+    muncher_pyproject.write_text("""[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+packages = [{ include = "media_muncher" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+mpd-inspector = { path = "../mpd-inspector", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+""")
+    
+    # Create README.md
+    (muncher_dir / "README.md").write_text("# Media Muncher\n\nA media processing tool.")
+    
+    # Create the package
+    muncher_pkg = muncher_dir / "media_muncher"
+    muncher_pkg.mkdir()
+    (muncher_pkg / "__init__.py").write_text('__version__ = "1.2.0"\n')
+    
+    return test_dir, muncher_dir, inspector_dir
+
+
+def test_exact_build(muncher_dir):
+    """Test building with the exact configuration from the issue."""
+    old_cwd = os.getcwd()
+    try:
+        os.chdir(muncher_dir)
+        
+        # Run poetry lock first
+        print("Running poetry lock...")
+        result = subprocess.run([
+            sys.executable, "-m", "poetry", "lock"
+        ], capture_output=True, text=True)
+        
+        print("Lock Return code:", result.returncode)
+        
+        if result.returncode != 0:
+            print("Lock failed!")
+            print("STDERR:", result.stderr)
+            return False
+        
+        # Run poetry build (should show the replacement message from the issue)
+        print("Running poetry build...")
+        result = subprocess.run([
+            sys.executable, "-m", "poetry", "build"
+        ], capture_output=True, text=True)
+        
+        print("Build Return code:", result.returncode)
+        if result.stdout:
+            print("Build STDOUT:", result.stdout)
+        if result.stderr:
+            print("Build STDERR:", result.stderr)
+        
+        # Check that we see the expected replacement message
+        expected_message = "mpd-inspector"
+        if expected_message not in result.stdout:
+            print(f"Expected replacement message containing '{expected_message}' not found!")
+            return False
+            
+        return result.returncode == 0
+    finally:
+        os.chdir(old_cwd)
+
+
+def check_final_artifacts(muncher_dir):
+    """Check that the final artifacts don't contain path dependencies."""
+    dist_dir = muncher_dir / "dist"
+    if not dist_dir.exists():
+        print("No dist directory found!")
+        return False
+    
+    issues_found = []
+    
+    for artifact in dist_dir.iterdir():
+        if artifact.suffix == ".gz":  # sdist
+            print(f"Checking sdist: {artifact.name}")
+            with tarfile.open(artifact, "r:gz") as tar:
+                # Look for pyproject.toml in the archive
+                pyproject_members = [member for member in tar.getmembers() 
+                                   if member.name.endswith("/pyproject.toml")]
+                
+                for member in pyproject_members:
+                    print(f"  Found pyproject.toml: {member.name}")
+                    # Extract and read the content
+                    f = tar.extractfile(member)
+                    if f:
+                        content = f.read().decode('utf-8')
+                        print(f"  Content:\n{content}")
+                        
+                        # Check that path dependencies were replaced
+                        if 'path = "../mpd-inspector"' in content:
+                            issues_found.append(f"SDist {artifact.name}: mpd-inspector path dependency not replaced")
+                        elif 'mpd-inspector = "~=' not in content:
+                            issues_found.append(f"SDist {artifact.name}: mpd-inspector not found with correct version constraint")
+                        
+                        # Should have the version constraint ~=0.8.0 based on the dependency version
+                        if 'mpd-inspector = "~=' not in content:
+                            issues_found.append(f"SDist {artifact.name}: mpd-inspector should have ~= constraint")
+    
+    return issues_found
+
+
+def main():
+    """Main function to test the exact issue scenario."""
+    print("=== Testing exact scenario from issue description ===")
+    
+    # Create the exact scenario
+    test_dir, muncher_dir, inspector_dir = create_exact_issue_scenario()
+    
+    try:
+        # Test the build process
+        success = test_exact_build(muncher_dir)
+        if not success:
+            print("Build failed!")
+            return 1
+        
+        # Check final artifacts
+        issues = check_final_artifacts(muncher_dir)
+        
+        if issues:
+            print("\n=== ISSUES FOUND ===")
+            for issue in issues:
+                print(f"❌ {issue}")
+            return 1
+        else:
+            print("\n✅ Exact issue scenario test passed!")
+            print("✅ pyproject.toml in built package no longer contains path dependencies!")
+            print("✅ This should resolve the PyPI publishing issue!")
+            return 0
+            
+    finally:
+        # Cleanup
+        print(f"\nCleaning up {test_dir}")
+        shutil.rmtree(test_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

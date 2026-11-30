@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+Test that specifically verifies the bug fix for the issue:
+"Adding a groups crashes JupyterHub on startup"
+"""
+
+import asyncio
+from oauthenticator.google import GoogleOAuthenticator, LocalGoogleOAuthenticator
+
+
+async def test_load_groups_scenario():
+    """
+    Test the specific scenario from the bug report where load_groups configuration
+    causes a crash during role assignment initialization.
+    """
+    print("Testing load_groups scenario that caused the original crash...")
+    
+    # Simulate the configuration from the bug report
+    authenticator = LocalGoogleOAuthenticator()
+    
+    # Configure as in the bug report
+    authenticator.allowed_users = {
+        'a@mail.huji.ac.il', 
+        'b@mail.huji.ac.il', 
+        'c@mail.huji.ac.il', 
+        'gdrive_share_host'
+    }
+    authenticator.admin_users = {'a@mail.huji.ac.il'}
+    
+    # This is the critical part - during role assignment initialization,
+    # JupyterHub calls check_allowed with auth_model that may have None auth_state
+    print("Simulating role assignment initialization call...")
+    
+    # Create an auth_model that mimics what JupyterHub might pass during role assignment
+    auth_model = {
+        "name": "a@mail.huji.ac.il",
+        "admin": True,  # This user is admin
+        "auth_state": None  # This is the problematic case during initialization
+    }
+    
+    try:
+        # This used to crash with: TypeError: 'NoneType' object is not subscriptable
+        result = await authenticator.check_allowed("a@mail.huji.ac.il", auth_model)
+        print(f"✓ check_allowed succeeded with result: {result}")
+        print("✓ No crash occurred - bug is fixed!")
+        
+        # Also test update_auth_model
+        updated_model = await authenticator.update_auth_model(auth_model)
+        print(f"✓ update_auth_model succeeded, returned auth_state: {updated_model['auth_state']}")
+        
+        return True
+        
+    except TypeError as e:
+        if "'NoneType' object is not subscriptable" in str(e):
+            print(f"✗ BUG STILL EXISTS: {e}")
+            return False
+        else:
+            print(f"✗ Unexpected TypeError: {e}")
+            return False
+    except Exception as e:
+        print(f"✗ Unexpected error: {e}")
+        return False
+
+
+async def test_various_auth_state_scenarios():
+    """Test various auth_state scenarios to ensure robustness."""
+    print("\nTesting various auth_state scenarios...")
+    
+    authenticator = GoogleOAuthenticator()
+    
+    test_cases = [
+        # Case 1: None auth_state (the main bug)
+        {
+            "name": "test@example.com",
+            "admin": False,
+            "auth_state": None
+        },
+        # Case 2: Empty auth_state dict
+        {
+            "name": "test@example.com", 
+            "admin": False,
+            "auth_state": {}
+        }
+    ]
+    
+    for i, auth_model in enumerate(test_cases, 1):
+        print(f"  Testing case {i}: auth_state = {auth_model['auth_state']}")
+        
+        try:
+            # Both methods should handle this gracefully
+            result1 = await authenticator.update_auth_model(auth_model.copy())
+            result2 = await authenticator.check_allowed("test@example.com", auth_model.copy())
+            print(f"    ✓ Both methods succeeded")
+        except Exception as e:
+            print(f"    ✗ Failed with error: {e}")
+            return False
+    
+    print("✓ All auth_state scenarios handled correctly")
+    return True
+
+
+async def main():
+    """Run all bug fix verification tests."""
+    print("=" * 70)
+    print("BUG FIX VERIFICATION TESTS")
+    print("Verifying fix for: 'Adding a groups crashes JupyterHub on startup'")
+    print("=" * 70)
+    
+    success1 = await test_load_groups_scenario()
+    success2 = await test_various_auth_state_scenarios()
+    
+    print("\n" + "=" * 70)
+    if success1 and success2:
+        print("SUCCESS: Bug fix verified! The issue is resolved.")
+        print("JupyterHub should no longer crash when loading groups.")
+        return True
+    else:
+        print("FAILURE: Bug fix verification failed.")
+        return False
+
+
+if __name__ == "__main__":
+    success = asyncio.run(main())
+    exit(0 if success else 1)

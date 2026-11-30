@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+
+import numpy as np
+from numpy_groupies.utils_numpy import input_validation
+from numpy_groupies.aggregate_numba import get_funcs
+
+print("Debugging with CORRECT mapping")
+print("=" * 50)
+
+# Test data from the issue
+x = np.array([
+    [ 1.,  2.],
+    [ 4.,  4.],
+    [ 5.,  2.],
+    [np.nan,  3.],
+    [ 8.,  7.]]
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+func = 'nanmax'
+fill_value = np.nan
+axis = 0
+
+print("Step 1: Input validation")
+iv = input_validation(group_idx, x, size=None, order='C', axis=axis, check_bounds=False, func=func)
+group_idx_processed, a_processed, flat_size, ndim_idx, size, unravel_shape = iv
+
+print("Step 2: Manual tracking with CORRECT mapping")
+
+# Create mapping from linear index to (original_group, column)
+linear_to_orig_group_col = {}
+for i in range(len(a_processed)):
+    linear_idx = group_idx_processed[i]
+    value = a_processed[i]
+    pos_2d = np.unravel_index(i, x.shape)
+    orig_row, orig_col = pos_2d
+    orig_group = group_idx[orig_row]
+    
+    if linear_idx not in linear_to_orig_group_col:
+        linear_to_orig_group_col[linear_idx] = []
+    linear_to_orig_group_col[linear_idx].append({
+        'value': value,
+        'orig_group': orig_group,
+        'orig_col': orig_col,
+        'pos_2d': pos_2d
+    })
+
+print("Step 3: Perform actual aggregation")
+_impl_dict = get_funcs()
+nanmax_func = _impl_dict[func]
+raw_result = nanmax_func(group_idx_processed, a_processed, size=flat_size, fill_value=fill_value, order='C', dtype=None, axis=None)
+print("Raw result:", raw_result)
+
+print("\nStep 4: CORRECTLY map results back to (original_group, original_column)")
+
+# The correct approach:
+# For each linear index, we know what the aggregation result is
+# We also know what original group/column pairs contributed to that linear index
+# So we can map the result back to the ORIGINAL group/column space
+
+result_by_orig_group_col = {}
+
+for linear_idx in range(len(raw_result)):
+    if linear_idx in linear_to_orig_group_col:
+        result_value = raw_result[linear_idx]
+        entries = linear_to_orig_group_col[linear_idx]
+        
+        # All entries for the same linear index should have the same original group and column
+        # (because linear index represents a specific (group, column) combination)
+        for entry in entries:
+            orig_group = entry['orig_group']
+            orig_col = entry['orig_col']
+            
+            key = (orig_group, orig_col)
+            if key in result_by_orig_group_col:
+                print(f"WARNING: Duplicate mapping for {key}")
+            result_by_orig_group_col[key] = result_value
+
+print("Results by (original_group, original_column):")
+for (orig_group, orig_col), value in sorted(result_by_orig_group_col.items()):
+    print(f"  Group {orig_group}, Column {orig_col}: {value}")
+
+print("\nBuilding final result matrix:")
+# Final result should be [num_groups, num_columns] 
+# Groups are 0, 1, 2 and columns are 0, 1
+final_result = np.full((3, 2), np.nan)  # Initialize with NaN
+for (orig_group, orig_col), value in result_by_orig_group_col.items():
+    final_result[orig_group, orig_col] = value
+
+print("Final result:")
+print(final_result)
+
+print("\nExpected result:")
+expected = np.array([[np.nan,  3.],
+                     [ 8.,  7.],
+                     [ 5.,  4.]])
+print(expected)
+
+print("\nDo they match?")
+try:
+    np.testing.assert_array_equal(final_result, expected, equal_nan=True)
+    print("✓ YES - they match!")
+except Exception as e:
+    print("✗ NO - they don't match:", str(e))
+
+print("\nBut what the current code produces:")
+current_wrong_result = raw_result.reshape(size)
+print("Current (wrong) reshaped result:")
+print(current_wrong_result)

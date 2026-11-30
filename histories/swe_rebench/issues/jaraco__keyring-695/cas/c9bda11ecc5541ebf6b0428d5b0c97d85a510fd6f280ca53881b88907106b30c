@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Final comprehensive test replicating the exact issue scenario"""
+
+import keyring
+from keyring.backends.null import Keyring
+from keyring.cli import CommandLineTool
+
+
+class MockKeyring(Keyring):
+    """Mock keyring that stores passwords"""
+    
+    def __init__(self):
+        self.passwords = {}
+    
+    def get_password(self, servicename, username):
+        key = (servicename, username)
+        return self.passwords.get(key)
+    
+    def set_password(self, servicename, username, password):
+        key = (servicename, username)
+        self.passwords[key] = password
+    
+    def delete_password(self, servicename, username):
+        key = (servicename, username)
+        if key in self.passwords:
+            del self.passwords[key]
+        else:
+            raise keyring.errors.PasswordDeleteError("Password not found")
+
+
+def simulate_original_issue():
+    """Simulate the exact scenario from the issue description"""
+    print("=== Simulating Original Issue Scenario ===")
+    print("$ keyring set aaaa bbbb")
+    print("Password for 'bbbb' in 'aaaa': <enter password>")
+    print("$ keyring get aaaa bbbb")
+    
+    # Set up mock keyring
+    mock_keyring = MockKeyring()
+    keyring.set_keyring(mock_keyring)
+    
+    # Simulate: keyring set aaaa bbbb
+    mock_keyring.set_password('aaaa', 'bbbb', 'mypassword123')
+    print("Password set successfully")
+    
+    # Simulate: keyring get aaaa bbbb
+    print("\nAttempting to get password...")
+    
+    cli = CommandLineTool()
+    cli.service = 'aaaa'
+    cli.username = 'bbbb' 
+    cli.get_mode = 'password'  # Default mode - returns AnonymousCredential
+    cli.output_format = 'plain'  # Default format
+    
+    try:
+        # This should trigger the original error before our fix
+        credential = cli._get_password()  # Returns AnonymousCredential
+        cli._emit_plain(credential)  # This was failing
+        print("SUCCESS: Password retrieved without error!")
+        return True
+    except ValueError as e:
+        if "Anonymous credential has no username" in str(e):
+            print(f"FAILED: Original issue still exists: {e}")
+            return False
+        else:
+            print(f"FAILED: Unexpected error: {e}")
+            return False
+    except Exception as e:
+        print(f"FAILED: Unexpected error type: {e}")
+        return False
+
+
+def test_both_output_formats():
+    """Test both plain and JSON output formats"""
+    print("\n=== Testing Both Output Formats ===")
+    
+    mock_keyring = MockKeyring()
+    mock_keyring.set_password('service1', 'user1', 'secret123')
+    keyring.set_keyring(mock_keyring)
+    
+    # Test plain format
+    print("Testing plain format:")
+    cli = CommandLineTool()
+    cli.service = 'service1'
+    cli.username = 'user1'
+    cli.get_mode = 'password'
+    cli.output_format = 'plain'
+    
+    try:
+        credential = cli._get_password()
+        cli._emit_plain(credential)
+        print("Plain format: SUCCESS")
+    except Exception as e:
+        print(f"Plain format: FAILED - {e}")
+        return False
+    
+    # Test JSON format  
+    print("Testing JSON format:")
+    cli.output_format = 'json'
+    try:
+        credential = cli._get_password()
+        cli._emit_json(credential)
+        print("JSON format: SUCCESS")
+    except Exception as e:
+        print(f"JSON format: FAILED - {e}")
+        return False
+        
+    return True
+
+
+if __name__ == "__main__":
+    success1 = simulate_original_issue()
+    success2 = test_both_output_formats()
+    
+    if success1 and success2:
+        print("\n🎉 ALL TESTS PASSED - Issue has been resolved! 🎉")
+        exit(0)
+    else:
+        print("\n❌ Some tests failed - Issue not fully resolved")
+        exit(1)

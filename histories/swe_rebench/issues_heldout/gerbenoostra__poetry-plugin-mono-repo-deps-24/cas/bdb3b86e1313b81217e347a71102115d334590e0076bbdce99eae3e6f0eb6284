@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""
+Final verification that the issue described in the GitHub issue is resolved.
+
+This replicates the exact scenario from the issue description.
+"""
+
+import os
+import tempfile
+import tarfile
+import subprocess
+from pathlib import Path
+
+
+def create_issue_scenario():
+    """Create the exact scenario described in the GitHub issue."""
+    
+    # Create temporary directory structure
+    temp_dir = Path(tempfile.mkdtemp(prefix="github_issue_verification_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    # Create mpd-inspector (the dependency)
+    inspector_dir = temp_dir / "mpd-inspector"
+    inspector_dir.mkdir()
+    
+    inspector_pyproject = inspector_dir / "pyproject.toml"
+    inspector_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "mpd-inspector"
+version = "0.8.0"
+description = "MPD Inspector"
+authors = ["Inspector Author <inspector@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+""")
+    
+    # Create media-muncher (the main package from the issue)
+    main_dir = temp_dir / "media-muncher"
+    main_dir.mkdir()
+    
+    # Create a basic Python package structure
+    main_package_dir = main_dir / "media_muncher"
+    main_package_dir.mkdir()
+    (main_package_dir / "__init__.py").write_text('# Media Muncher package\n')
+    
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+packages = [{ include = "media_muncher" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+mpd-inspector = { path = "../mpd-inspector", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+""")
+    
+    # Create poetry.lock file
+    lock_file = main_dir / "poetry.lock"
+    lock_file.write_text("""[[package]]
+name = "isodate"
+version = "0.6.1"
+description = "An ISO 8601 date/time/duration parser and formatter"
+category = "main"
+optional = false
+python-versions = ">=2.7, !=3.0.*, !=3.1.*, !=3.2.*"
+
+[[package]]
+name = "mpd-inspector"
+version = "0.8.0"
+description = "MPD Inspector"
+category = "main"
+optional = false
+python-versions = "^3.9"
+develop = true
+
+[package.dependencies]
+python = "^3.9"
+
+[package.source]
+type = "directory"
+url = "../mpd-inspector"
+
+[metadata]
+lock-version = "2.0"
+python-versions = "^3.9"
+content-hash = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+
+[metadata.files]
+isodate = []
+mpd-inspector = []
+""")
+    
+    # Create README.md
+    readme = main_dir / "README.md"
+    readme.write_text("# Media Muncher\n\nA module to work with media assets.")
+    
+    return temp_dir, inspector_dir, main_dir
+
+
+def verify_fix():
+    """Verify that the GitHub issue is resolved."""
+    
+    temp_dir, inspector_dir, main_dir = create_issue_scenario()
+    
+    try:
+        # Change to main package directory
+        original_cwd = os.getcwd()
+        os.chdir(main_dir)
+        
+        # Run poetry build command (this was failing in the original issue)
+        print("Running poetry build (simulating the original issue scenario)...")
+        result = subprocess.run(
+            ["poetry", "build"],
+            capture_output=True,
+            text=True,
+            cwd=main_dir
+        )
+        
+        print("Build output:")
+        print(result.stdout)
+        if result.stderr:
+            print("Build errors:")
+            print(result.stderr)
+        print(f"Return code: {result.returncode}")
+        
+        if result.returncode != 0:
+            print("❌ Build failed!")
+            return False
+            
+        # Check the built sdist
+        dist_dir = main_dir / "dist"
+        if not dist_dir.exists():
+            print("❌ Dist directory not created!")
+            return False
+            
+        sdist_files = list(dist_dir.glob("*.tar.gz"))
+        if not sdist_files:
+            print("❌ No sdist files found!")
+            return False
+            
+        sdist_path = sdist_files[0]
+        print(f"Found sdist: {sdist_path}")
+        
+        # Extract and check pyproject.toml content
+        with tarfile.open(sdist_path, "r:gz") as tar:
+            # Extract pyproject.toml content
+            pyproject_member = None
+            for member in tar.getnames():
+                if member.endswith("/pyproject.toml"):
+                    pyproject_member = member
+                    break
+            
+            if pyproject_member:
+                print(f"\nFound pyproject.toml in sdist: {pyproject_member}")
+                content = tar.extractfile(pyproject_member).read().decode('utf-8')
+                print("Content of pyproject.toml in sdist:")
+                print("=" * 50)
+                print(content)
+                print("=" * 50)
+                
+                # THE KEY VERIFICATION:
+                # Original issue: pyproject.toml contained path dependencies that caused PyPI rejection
+                # Fixed behavior: pyproject.toml should have named dependencies instead
+                
+                # Check that the problematic path dependency was replaced
+                if 'mpd-inspector = { path = "../mpd-inspector", develop = true}' in content:
+                    print("❌ ISSUE STILL EXISTS: pyproject.toml still contains path dependency!")
+                    print("This would cause PyPI to reject the package with:")
+                    print("'HTTP Error 400: Can't have direct dependency'")
+                    return False
+                elif 'mpd-inspector = "~=0.8.0"' in content:
+                    print("✅ SUCCESS: Path dependency was replaced with named dependency!")
+                    print("The package can now be published to PyPI without issues.")
+                    return True
+                else:
+                    print("❓ Unexpected content in pyproject.toml")
+                    print(repr(content))
+                    return False
+            else:
+                print("❌ No pyproject.toml found in sdist")
+                return False
+                
+    finally:
+        os.chdir(original_cwd)
+        # Cleanup
+        import shutil
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    print("=" * 80)
+    print("FINAL VERIFICATION: GitHub Issue Resolution")
+    print("=" * 80)
+    print()
+    print("Issue: Missing changes in the pyproject.toml file")
+    print("Problem: Path dependencies in pyproject.toml caused PyPI rejection")
+    print("Expected: Path dependencies should be replaced with named dependencies")
+    print()
+    
+    success = verify_fix()
+    
+    print()
+    print("=" * 80)
+    if success:
+        print("🎉 ISSUE RESOLVED SUCCESSFULLY!")
+        print()
+        print("Summary of the fix:")
+        print("- Custom SdistBuilder modifies pyproject.toml during build")
+        print("- Path dependencies are replaced with named dependencies") 
+        print("- The modified pyproject.toml is included in the sdist")
+        print("- Packages can now be published to PyPI without errors")
+    else:
+        print("💥 ISSUE NOT RESOLVED!")
+    print("=" * 80)

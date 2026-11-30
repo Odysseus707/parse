@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Simple script to reproduce the issue using existing test fixtures.
+"""
+
+import os
+import tempfile
+import shutil
+import tarfile
+from pathlib import Path
+
+def test_with_existing_fixture():
+    """Test using existing fixture to avoid setup complexity."""
+    
+    # Copy the lib-enabled fixture to a temporary location
+    fixture_path = Path("/workspace/gerbenoostra__poetry-plugin-mono-repo-deps__0.3/tests/fixtures/simple_a/lib-enabled")
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_test_"))
+    test_project = temp_dir / "lib-enabled"
+    
+    print(f"Copying fixture from {fixture_path} to {test_project}")
+    shutil.copytree(fixture_path, test_project)
+    
+    # Also copy the lib-a dependency
+    lib_a_fixture = Path("/workspace/gerbenoostra__poetry-plugin-mono-repo-deps__0.3/tests/fixtures/simple_a/lib-a")
+    lib_a_dest = temp_dir / "lib-a"
+    shutil.copytree(lib_a_fixture, lib_a_dest)
+    
+    print(f"Created test project in: {test_project}")
+    
+    # Change to test project directory
+    original_cwd = os.getcwd()
+    os.chdir(test_project)
+    
+    try:
+        # First create lock file
+        print("Creating lock file...")
+        os.system("poetry lock")
+        
+        # Run poetry build
+        print("Running poetry build...")
+        result = os.system("poetry build")
+        if result != 0:
+            print("Build failed!")
+            return False
+            
+        # Find the built sdist
+        dist_dir = test_project / "dist"
+        if not dist_dir.exists():
+            print("No dist directory found!")
+            return False
+            
+        sdist_files = list(dist_dir.glob("*.tar.gz"))
+        if not sdist_files:
+            print("No sdist file found!")
+            return False
+            
+        sdist_file = sdist_files[0]
+        print(f"Found sdist: {sdist_file}")
+        
+        # Extract and check contents
+        with tarfile.open(sdist_file, "r:gz") as tar:
+            members = tar.getnames()
+            
+            # Check if pyproject.toml is in the distribution
+            pyproject_in_dist = [member for member in members if "pyproject.toml" in member]
+            if not pyproject_in_dist:
+                print("No pyproject.toml found in distribution!")
+                return False
+                
+            print(f"Found pyproject.toml in distribution: {pyproject_in_dist[0]}")
+            
+            # Extract pyproject.toml content
+            pyproject_content = tar.extractfile(pyproject_in_dist[0]).read().decode('utf-8')
+            print("\n=== pyproject.toml content in distribution ===")
+            print(pyproject_content)
+            print("=== End pyproject.toml ===\n")
+            
+            # Check if it still contains path dependencies
+            if 'path = "../lib-a"' in pyproject_content:
+                print("❌ ISSUE CONFIRMED: pyproject.toml still contains path dependencies!")
+                issue_confirmed = True
+            else:
+                print("✅ pyproject.toml has been updated (path dependencies removed)")
+                issue_confirmed = False
+                
+            # Also check PKG-INFO
+            pkg_info_files = [member for member in members if "PKG-INFO" in member]
+            if pkg_info_files:
+                pkg_info_content = tar.extractfile(pkg_info_files[0]).read().decode('utf-8')
+                print("=== PKG-INFO Requires-Dist lines ===")
+                for line in pkg_info_content.split('\n'):
+                    if line.startswith('Requires-Dist:'):
+                        print(line)
+                print("=== End PKG-INFO ===\n")
+                
+        return issue_confirmed
+            
+    finally:
+        os.chdir(original_cwd)
+        # Clean up
+        shutil.rmtree(temp_dir)
+        print(f"Cleaned up {temp_dir}")
+
+def main():
+    """Main function to reproduce the issue."""
+    print("Reproducing the pyproject.toml issue using existing fixtures...")
+    
+    issue_reproduced = test_with_existing_fixture()
+    
+    if issue_reproduced:
+        print("\n🐛 ISSUE REPRODUCED: pyproject.toml in distribution still contains path dependencies")
+        print("This would cause 'poetry publish' to fail with direct dependency errors")
+        return 1
+    else:
+        print("\n✅ Issue not reproduced - pyproject.toml seems to be correctly updated")
+        return 0
+
+if __name__ == "__main__":
+    exit(main())

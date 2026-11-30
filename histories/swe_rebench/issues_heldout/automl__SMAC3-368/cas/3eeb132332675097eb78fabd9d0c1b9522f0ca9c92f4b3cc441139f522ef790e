@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+
+"""
+Script to test that the parameter ordering fix works correctly.
+"""
+
+import numpy as np
+import tempfile
+import os
+import shutil
+from smac.facade.func_facade import fmin_smac
+
+
+def to_minimize(x):
+    """Simple quadratic function to minimize."""
+    return sum((xi - 0.5) ** 2 for xi in x)
+
+
+def test_parameter_ordering_fixed():
+    """Test that the parameter ordering issue is fixed."""
+    
+    # Test case from the issue description
+    x0 = [0.5, 20, 0.7, 0.15, 10, 0.5, 1.0, 0.1, 0.25, 1.0, 0.5]
+    bounds = [(0, 1), (5, 25), (0.1, 2.0), (0.0, 1.5), (2, 20), (0, 1), (1, 1.3), (0.001, 1), (0.001, 2), (0.05, 9), (0.2, 0.8)]
+    
+    print("Original x0:", x0)
+    print("Original bounds:", bounds)
+    print()
+    
+    # Create temporary directory for output
+    temp_dir = tempfile.mkdtemp()
+    
+    try:
+        # Run fmin_smac with a very limited search (just to create configspace)
+        x, cost, smac = fmin_smac(func=to_minimize,
+                                  x0=x0,
+                                  bounds=bounds,
+                                  maxfun=1,  # Just one evaluation
+                                  rng=3)
+        
+        # Save the configspace to file
+        scenario = smac.scenario
+        scenario.output_dir_for_this_run = temp_dir
+        scenario.output_dir = temp_dir
+        
+        # Write the configspace file
+        from smac.utils.io.output_writer import OutputWriter
+        writer = OutputWriter()
+        pcs_file = os.path.join(temp_dir, "configspace.pcs")
+        writer.write_pcs_file(scenario.cs, pcs_file)
+        
+        # Read and display the configspace file
+        print("Contents of configspace.pcs:")
+        with open(pcs_file, 'r') as f:
+            lines = f.readlines()
+            for i, line in enumerate(lines):
+                print(f"{i+1:2d}: {line.rstrip()}")
+        
+        print()
+        print("Expected order with zero-padding (should be correct):")
+        for idx in range(len(bounds)):
+            name = f"x{(idx + 1):02d}"  # Using zero-padded format
+            lower, upper = bounds[idx]
+            default = x0[idx]
+            print(f"     {name} real [{float(lower)}, {float(upper)}] [{default}]")
+            
+        print()
+        print("Actual parameter values returned by fmin_smac:")
+        print("x =", x)
+        print("cost =", cost)
+        
+        # Check if the order is correct by comparing with x0
+        print()
+        print("Comparison of returned x vs original x0:")
+        all_match = True
+        for i in range(len(x0)):
+            match = abs(x[i] - x0[i]) < 0.1
+            status = '✓' if match else '✗'
+            print(f"  x[{i}] = {x[i]:6.3f} vs x0[{i}] = {x0[i]:6.3f} {status}")
+            if not match:
+                all_match = False
+        
+        # The fix: parameters should now be in correct order
+        # Let's extract the parameter names from the file
+        param_names = []
+        for line in lines:
+            if 'real' in line and '[' in line:
+                # Extract parameter name (before 'real')
+                name = line.split()[0]
+                param_names.append(name)
+        
+        print()
+        print("Parameter names in configspace.pcs file:", param_names)
+        
+        # Expected names with zero-padding
+        expected_names = [f"x{i+1:02d}" for i in range(len(bounds))]
+        print("Expected parameter names in order:", expected_names)
+        
+        order_correct = param_names == expected_names
+        if order_correct:
+            print("✅ SUCCESS: Parameter names are now in CORRECT order!")
+        else:
+            print("❌ FAILURE: Parameter names are still in wrong order!")
+            
+        if all_match:
+            print("✅ SUCCESS: All parameter values match correctly!")
+        else:
+            print("❌ FAILURE: Some parameter values don't match!")
+        
+        return order_correct and all_match
+            
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_edge_cases():
+    """Test with different numbers of parameters."""
+    print("\n" + "="*60)
+    print("TESTING EDGE CASES")
+    print("="*60)
+    
+    test_cases = [
+        (5, "Five parameters"),
+        (9, "Nine parameters (boundary case)"), 
+        (10, "Ten parameters (problematic case)"),
+        (15, "Fifteen parameters")
+    ]
+    
+    all_passed = True
+    
+    for num_params, description in test_cases:
+        print(f"\n{description} ({num_params} parameters):")
+        
+        # Create test data
+        x0 = [0.5] * num_params
+        bounds = [(0, 1)] * num_params
+        
+        temp_dir = tempfile.mkdtemp()
+        try:
+            x, cost, smac = fmin_smac(func=lambda x: sum((xi-0.5)**2 for xi in x),
+                                      x0=x0,
+                                      bounds=bounds,
+                                      maxfun=1,
+                                      rng=42)
+            
+            # Save configspace
+            scenario = smac.scenario
+            scenario.output_dir_for_this_run = temp_dir
+            scenario.output_dir = temp_dir
+            
+            from smac.utils.io.output_writer import OutputWriter
+            writer = OutputWriter()
+            pcs_file = os.path.join(temp_dir, "configspace.pcs")
+            writer.write_pcs_file(scenario.cs, pcs_file)
+            
+            # Check parameter order
+            with open(pcs_file, 'r') as f:
+                lines = [line for line in f.readlines() if 'real' in line and '[' in line]
+            
+            param_names = [line.split()[0] for line in lines]
+            expected_names = [f"x{i+1:02d}" for i in range(num_params)]
+            
+            order_correct = param_names == expected_names
+            values_correct = all(abs(x[i] - x0[i]) < 0.1 for i in range(len(x0)))
+            
+            status = "✅ PASS" if (order_correct and values_correct) else "❌ FAIL"
+            print(f"  Order: {'Correct' if order_correct else 'Incorrect'} | "
+                  f"Values: {'Correct' if values_correct else 'Incorrect'} | {status}")
+                  
+            if not (order_correct and values_correct):
+                all_passed = False
+                print(f"    Found names: {param_names}")
+                print(f"    Expected:    {expected_names}")
+                
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+    
+    return all_passed
+
+
+if __name__ == "__main__":
+    success1 = test_parameter_ordering_fixed()
+    success2 = test_edge_cases()
+    
+    print("\n" + "="*60)
+    if success1 and success2:
+        print("🎉 ALL TESTS PASSED - FIX IS WORKING!")
+    else:
+        print("💥 SOME TESTS FAILED - FIX NEEDS MORE WORK!")
+    print("="*60)

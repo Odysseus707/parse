@@ -1,0 +1,133 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the issue where utilities registered in ZCML 
+with a factory do not respect permission attribute.
+"""
+
+import sys
+import unittest
+
+# Mock the configuration context to simulate ZCML processing
+class MockAction:
+    def __init__(self, discriminator, callable_func, args, kw=None):
+        self.discriminator = discriminator
+        self.callable = callable_func
+        self.args = args
+        self.kw = kw or {}
+
+class MockConfigContext:
+    def __init__(self):
+        self._actions = []
+    
+    def action(self, discriminator, callable_func, args, kw=None):
+        self._actions.append(((), {
+            'discriminator': discriminator,
+            'callable': callable_func,
+            'args': args,
+            'kw': kw or {}
+        }))
+
+def test_utility_factory_permission():
+    """Test that utility with factory respects permission"""
+    from zope.interface import Interface
+    from zope.component.zcml import utility
+    
+    # Import security-related classes
+    try:
+        from zope.component.security import PermissionProxy
+        SECURITY_AVAILABLE = True
+    except ImportError:
+        SECURITY_AVAILABLE = False
+        print("Security not available, skipping test")
+        return
+    
+    if not SECURITY_AVAILABLE:
+        return
+        
+    class IFoo(Interface):
+        def bar(self):
+            "bar"
+            
+    class Foo(object):
+        def bar(self):
+            return "called"
+    
+    # Test utility with component and permission (this should work)
+    cfg_ctx_component = MockConfigContext()
+    component_instance = Foo()
+    utility(cfg_ctx_component, component=component_instance, provides=IFoo, permission='testing')
+    
+    # Check that component gets proxied
+    component_action = cfg_ctx_component._actions[0][1]
+    component_proxy = component_action['args'][1]
+    print("Component proxy type:", type(component_proxy))
+    print("Is PermissionProxy:", isinstance(component_proxy, PermissionProxy))
+    
+    # Test utility with factory and permission (this is the bug)
+    cfg_ctx_factory = MockConfigContext()
+    utility(cfg_ctx_factory, factory=Foo, provides=IFoo, permission='testing')
+    
+    # Check that factory gets processed
+    factory_action = cfg_ctx_factory._actions[0][1]
+    factory_kw = factory_action['kw']
+    factory_arg = factory_action['args'][1]  # This should be None for factory case
+    factory_in_kw = factory_kw.get('factory')
+    
+    print("\nFactory case:")
+    print("Args component:", factory_arg)
+    print("KW factory:", factory_in_kw)
+    print("Is factory wrapped with protection?", factory_in_kw != Foo if factory_in_kw else "No factory processing")
+    
+    # The issue: factory should be wrapped with protectedFactory like other components
+    # but it's not happening
+    
+    return cfg_ctx_factory, cfg_ctx_component
+
+def test_adapter_factory_permission():
+    """Test that adapter with factory respects permission (this should work correctly)"""
+    from zope.interface import Interface
+    from zope.component.zcml import adapter
+    
+    try:
+        from zope.security.adapter import LocatingUntrustedAdapterFactory
+        SECURITY_AVAILABLE = True
+    except ImportError:
+        SECURITY_AVAILABLE = False
+        print("Security not available, skipping adapter test")
+        return
+    
+    if not SECURITY_AVAILABLE:
+        return
+        
+    class IFoo(Interface):
+        pass
+            
+    class Foo(object):
+        pass
+    
+    # Test adapter with factory and permission
+    cfg_ctx_adapter = MockConfigContext()
+    adapter(cfg_ctx_adapter, [Foo], IFoo, [Interface], permission='testing')
+    
+    # Check that factory gets wrapped
+    adapter_action = cfg_ctx_adapter._actions[0][1]
+    adapter_factory = adapter_action['args'][1]
+    print("\nAdapter factory type:", type(adapter_factory))
+    print("Is LocatingUntrustedAdapterFactory:", isinstance(adapter_factory, LocatingUntrustedAdapterFactory))
+    
+    return cfg_ctx_adapter
+
+if __name__ == '__main__':
+    print("Testing utility vs adapter factory permission handling...")
+    
+    # Test adapter (should work correctly)
+    print("\n=== Adapter Test ===")
+    adapter_result = test_adapter_factory_permission()
+    
+    # Test utility (has the bug)
+    print("\n=== Utility Test ===")  
+    utility_result = test_utility_factory_permission()
+    
+    print("\n=== Summary ===")
+    print("Adapter factory with permission: Should be wrapped -> Works correctly")
+    print("Utility factory with permission: Should be wrapped -> BUG: Not wrapped")

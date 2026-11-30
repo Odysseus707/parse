@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""
+Test to reproduce the include parameter validation bug.
+Run with: python -m pytest test_reproduce_bug.py -v -s
+"""
+
+import pytest
+from django.urls import path, reverse
+from rest_framework import status
+from rest_framework.test import APIClient
+from rest_framework_json_api import serializers
+from rest_framework_json_api.views import ModelViewSet
+from tests.models import BasicModel
+from tests.serializers import BasicModelSerializer
+
+# Create a serializer WITHOUT included_serializers to trigger the validation error
+class BasicModelSerializerWithoutIncludes(serializers.ModelSerializer):
+    class Meta:
+        fields = ("text",)
+        model = BasicModel
+
+
+# Create a viewset using this serializer
+class BasicModelViewSetWithoutIncludes(ModelViewSet):
+    serializer_class = BasicModelSerializerWithoutIncludes
+    queryset = BasicModel.objects.all()
+
+
+# Router and URL patterns
+from rest_framework.routers import SimpleRouter
+
+router = SimpleRouter()
+router.register(r"test_no_includes", BasicModelViewSetWithoutIncludes, basename="test-no-includes")
+
+urlpatterns = []
+urlpatterns += router.urls
+
+
+@pytest.mark.django_db
+@pytest.mark.urls(__name__)
+def test_include_validation_direct_api(client):
+    """Test that direct API calls handle invalid include parameters properly"""
+    
+    # Create a test instance
+    instance = BasicModel.objects.create(text="Test Instance")
+    
+    # Test direct API call with invalid include
+    response = client.get('/test_no_includes/', {'include': 'foo'})
+    
+    print(f"Direct API response status: {response.status_code}")
+    if response.status_code == 400:
+        print("✓ Direct API correctly returns 400")
+        try:
+            data = response.json()
+            print(f"Error details: {data}")
+        except:
+            print("Response content:", response.content.decode()[:200])
+    else:
+        print(f"✗ Direct API returned {response.status_code}")
+    
+    # Should return 400 Bad Request
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db 
+@pytest.mark.urls(__name__)
+def test_include_validation_browsable_api(client):
+    """Test that browsable API handles invalid include parameters properly"""
+    
+    # Create a test instance
+    instance = BasicModel.objects.create(text="Test Instance")
+    
+    # Test browsable API call with invalid include (simulated by Accept header)
+    response = client.get('/test_no_includes/', {'include': 'foo'}, HTTP_ACCEPT='text/html')
+    
+    print(f"Browsable API response status: {response.status_code}")
+    if response.status_code >= 500:
+        print("✗ BUG REPRODUCED: Browsable API returns server error instead of 400")
+        print("Response content:", response.content.decode()[:500])
+    elif response.status_code == 400:
+        print("✓ Browsable API correctly returns 400")
+    else:
+        print(f"? Browsable API returns {response.status_code}")
+        
+    # For now, we expect this to fail with 500 due to the bug
+    # After fixing, it should return 400
+    # assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+if __name__ == '__main__':
+    # Manual test execution
+    import os
+    import sys
+    import django
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+    sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+    django.setup()
+    
+    print("Manual test execution...")
+    # This won't work without proper pytest setup, but we can at least see the structure

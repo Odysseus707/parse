@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+
+import numpy as np
+
+# Verify the exact bug
+group_idx_in = np.array([1, 2, 2, 0, 1])
+a_shape = (5, 2)
+axis = 0
+
+print("=== VERIFYING THE EXACT BUG ===")
+
+# Build the indices exactly as the current code does
+ndim_a = len(a_shape)
+size_in = int(np.max(group_idx_in)) + 1  # 3
+group_idx_list = []
+size_list = []
+
+print("Building indices:")
+for ii, s in enumerate(a_shape):
+    if ii == axis:  # ii=0, s=5 - this IS the grouping axis
+        ii_idx = group_idx_in  # [1, 2, 2, 0, 1]
+        print(f"  Axis {ii} (grouping axis): ii_idx = {ii_idx}")
+    else:  # ii=1, s=2 - this is NOT the grouping axis
+        ii_idx = np.arange(s)  # [0, 1]
+        print(f"  Axis {ii} (other axis): ii_idx = {ii_idx}")
+    
+    # Shape for reshaping
+    ii_shape = [1] * ndim_a  # [1, 1]
+    ii_shape[ii] = s         # ii_shape[0] = 5 -> [5, 1] for ii=0
+                             # ii_shape[1] = 2 -> [1, 2] for ii=1
+    print(f"    ii_shape = {ii_shape}")
+    
+    reshaped_idx = ii_idx.reshape(ii_shape)
+    print(f"    reshaped to {ii_shape}: \n{reshaped_idx}")
+    
+    group_idx_list.append(reshaped_idx)
+    size_list.append(size_in if ii == axis else s)  # size_in=3 for grouping axis, s for others
+
+print(f"\nFinal group_idx_list shapes: {[g.shape for g in group_idx_list]}")
+print(f"Final size_list: {size_list}")
+
+# Now ravel_multi_index
+result = np.ravel_multi_index(group_idx_list, size_list, order='C')
+print(f"\nResult from ravel_multi_index:\n{result}")
+
+# What we actually want
+print(f"\nWhat we SHOULD get:")
+# For each element x[i,j], it should map to result[group_idx[i], j]  
+# Which flattens to flat_index = group_idx[i] * num_other_dims + j
+
+correct_mapping = []
+for i in range(a_shape[0]):  # 0 to 4
+    for j in range(a_shape[1]):  # 0 to 1
+        group_num = group_idx_in[i]  # group for row i
+        other_coord = j              # column j
+        # In result[group_num, other_coord], what's the flat index?
+        flat_index = group_num * size_list[1] + other_coord  # because size_list = [3, 2]
+        correct_mapping.append(flat_index)
+        print(f"  x[{i},{j}] (group {group_num}, col {other_coord}) -> flat {flat_index}")
+
+print(f"Correct mapping: {correct_mapping}")
+print(f"Actual mapping:  {result.ravel().tolist()}")
+print(f"Match: {correct_mapping == result.ravel().tolist()}")
+
+print(f"\nBUT WAIT - let's check what ravel_multi_index is actually doing:")
+print(f"It's interpreting:")
+print(f"  First array [[1],[2],[2],[0],[1]] as coordinates along axis 0 (size 3)")  
+print(f"  Second array [[0,1]] as coordinates along axis 1 (size 2)")
+print(f"So:")
+print(f"  Element [0,0]: coords [1,0] -> flat 1*2 + 0 = 2")
+print(f"  Element [0,1]: coords [1,1] -> flat 1*2 + 1 = 3") 
+print(f"  Element [1,0]: coords [2,0] -> flat 2*2 + 0 = 4")
+print(f"  Element [1,1]: coords [2,1] -> flat 2*2 + 1 = 5")
+print(f"  etc.")
+
+manual_calc = []
+for i in range(5):
+    for j in range(2):
+        group_coord = group_idx_list[0][i, 0]  # group_idx_in[i] 
+        other_coord = group_idx_list[1][0, j]  # j
+        flat = group_coord * size_list[1] + other_coord
+        manual_calc.append(flat)
+        print(f"  [{i},{j}]: [{group_coord},{other_coord}] -> {flat}")
+
+print(f"Manual calc: {manual_calc}")
+print(f"This SHOULD match the ravel_multi_index result: {list(result.ravel())}")
+print(f"Indeed they match: {manual_calc == list(result.ravel())}")
+
+print(f"\nSO THE ISSUE IS NOT IN RAVEL_MULTI_INDEX ITSELF!")
+print(f"The issue is in the CONSTRUCTION of the index arrays!")
+
+# The correct construction should be:
+print(f"\n=== WHAT SHOULD BE DONE INSTEAD ===")
+print(f"We want x[i,j] to map to result[group_idx[i], j]")
+print(f"So we need to construct indices such that:")
+print(f"  For x[0,0]: we want result coordinates [1,0] -> we need group_idx to provide 1, other_idx to provide 0")
+print(f"  For x[0,1]: we want result coordinates [1,1] -> we need group_idx to provide 1, other_idx to provide 1")  
+
+# The issue is conceptual:
+# Currently we're providing:
+#   group coordinates array: [[1],[2],[2],[0],[1]] (5x1)  
+#   other coordinates array: [[0,1]] (1x2)
+# This broadcasts to a (5,2) grid where:
+#   [i,j] gets coordinates [group_idx[i], j]
+
+# And this is actually CORRECT for the semantic meaning!
+# x[i,j] should contribute to result[group_idx[i], j]
+
+# So where is the bug?? Let me check the expected vs actual results again...
+
+expected_correct = [2, 3, 4, 5, 4, 5, 0, 1, 2, 3]  # What we calculated manually as correct
+actual_from_code = list(result.ravel())            # What the code produces
+
+print(f"\nExpected correct: {expected_correct}")
+print(f"Actual from code: {actual_from_code}")
+
+# They should be the same if the logic is right, but they're not!
+# Let me trace through element by element what the correct answer should be:
+
+print(f"\n=== DETAILED ELEMENT BY ELEMENT COMPARISON ===")
+a_shape = (5, 2)
+for i in range(a_shape[0]):
+    for j in range(a_shape[1]):
+        flat_pos = i * a_shape[1] + j  # position in flattened array
+        group_num = group_idx_in[i]
+        expected_flat_index = group_num * size_list[1] + j  # group*cols + col
+        actual_flat_index = result[i, j]  # what ravel_multi_index gave us
+        
+        print(f"x[{i},{j}] (pos {flat_pos}, value {np.array([[ 1.,  2.], [ 4.,  4.], [ 5.,  2.], [np.nan, 3.], [ 8.,  7.]])[i,j]})")
+        print(f"  Should map to result[{group_num},{j}] -> flat index {expected_flat_index}")
+        print(f"  Actually maps to flat index {actual_flat_index}")
+        print(f"  Match: {expected_flat_index == actual_flat_index}")
+        print()

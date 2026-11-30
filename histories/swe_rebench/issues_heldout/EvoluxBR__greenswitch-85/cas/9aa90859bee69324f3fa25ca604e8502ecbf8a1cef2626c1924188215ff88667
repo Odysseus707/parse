@@ -1,0 +1,192 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Comprehensive test for the socket cleanup fix.
+Tests various exception scenarios that could occur during connect().
+"""
+
+import socket as pysocket
+import mock
+import gevent
+from greenswitch import esl
+
+
+class TestOutboundSession(esl.OutboundSession):
+    """Override to prevent background greenlets from interfering."""
+    def start_event_handlers(self):
+        # Don't start the background greenlets for this test
+        pass
+
+
+def test_various_exceptions_caught():
+    """Test that various exceptions during send are properly handled."""
+    
+    exceptions_to_test = [
+        (pysocket.error("Connection reset"), "socket.error"),
+        (IOError("Network unreachable"), "IOError"),
+        (OSError("Bad file descriptor"), "OSError"),
+        (esl.OutboundSessionHasGoneAway(), "OutboundSessionHasGoneAway"),
+    ]
+    
+    all_passed = True
+    
+    for exception, exception_name in exceptions_to_test:
+        print(f"\n--- Testing exception: {exception_name} ---")
+        
+        # Create mocks
+        mock_sock = mock.MagicMock()
+        mock_sock.send.side_effect = exception
+        mock_sock_file = mock.MagicMock()
+        
+        # Create session
+        outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+        outbound_session.sock_file = mock_sock_file
+        outbound_session.connected = True  # Initially connected
+        
+        print(f"  Initial state - connected: {outbound_session.connected}")
+        
+        # Test the connect method
+        try:
+            outbound_session.connect()
+            print("  ERROR: Should have raised an exception!")
+            all_passed = False
+            continue
+        except type(exception) as e:
+            print(f"  Correctly caught {exception_name}: {e}")
+        except Exception as e:
+            print(f"  ERROR: Caught unexpected exception {type(e).__name__}: {e}")
+            all_passed = False
+            continue
+            
+        # Verify cleanup happened
+        print(f"  Final state - connected: {outbound_session.connected}")
+        print(f"  Socket close called: {mock_sock.close.called}")
+        print(f"  Socket file close called: {mock_sock_file.close.called}")
+        
+        # Check that cleanup was performed
+        if not (outbound_session.connected == False and 
+                mock_sock.close.called == True and
+                mock_sock_file.close.called == True):
+            print(f"  ❌ Cleanup failed for {exception_name}")
+            all_passed = False
+        else:
+            print(f"  ✅ Cleanup succeeded for {exception_name}")
+            
+    return all_passed
+
+
+def test_exception_during_close_doesnt_break_cleanup():
+    """Test that exceptions during socket close don't break the cleanup process."""
+    
+    print("\n--- Testing robustness: exceptions during close ---")
+    
+    # Create mocks where close operations also fail
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = pysocket.error("Socket closed")
+    mock_sock.close.side_effect = IOError("Close failed")
+    
+    mock_sock_file = mock.MagicMock()
+    mock_sock_file.close.side_effect = IOError("File close failed")
+    
+    # Create session
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    outbound_session.sock_file = mock_sock_file
+    outbound_session.connected = True
+    
+    print(f"  Initial state - connected: {outbound_session.connected}")
+    
+    # Test the connect method - should still raise the original exception
+    try:
+        outbound_session.connect()
+        print("  ERROR: Should have raised an exception!")
+        return False
+    except pysocket.error as e:
+        print(f"  Correctly caught socket error: {e}")
+    except Exception as e:
+        print(f"  ERROR: Caught unexpected exception {type(e).__name__}: {e}")
+        return False
+        
+    # Even though close operations failed, the method should have tried to close them
+    print(f"  Final state - connected: {outbound_session.connected}")
+    print(f"  Socket close attempted: {mock_sock.close.called}")
+    print(f"  Socket file close attempted: {mock_sock_file.close.called}")
+    
+    # Check that cleanup was ATTEMPTED (even if it failed)
+    success = (outbound_session.connected == False and 
+               mock_sock.close.called == True and
+               mock_sock_file.close.called == True)
+               
+    if success:
+        print("  ✅ Robust cleanup succeeded (exceptions during close handled)")
+    else:
+        print("  ❌ Robust cleanup failed")
+        
+    return success
+
+
+def test_connect_sets_outbound_connected_flag():
+    """Test that successful connect sets the outbound_connected flag."""
+    
+    print("\n--- Testing outbound_connected flag behavior ---")
+    
+    # Create mocks for successful case
+    mock_sock = mock.MagicMock()
+    mock_sock_file = mock.MagicMock()
+    
+    mock_response = mock.MagicMock()
+    mock_response.headers = {'Channel-Call-State': 'ACTIVE'}
+    
+    # Create session
+    outbound_session = TestOutboundSession(('127.0.0.1', 12345), mock_sock)
+    outbound_session.sock_file = mock_sock_file
+    outbound_session.connected = True
+    outbound_session._outbound_connected = False  # Initially not outbound connected
+    
+    # Mock the send method
+    outbound_session.send = mock.MagicMock(return_value=mock_response)
+    
+    print(f"  Initial state - outbound_connected: {outbound_session._outbound_connected}")
+    
+    # Connect should succeed
+    try:
+        result = outbound_session.connect()
+        print(f"  Connect succeeded, returned: {result}")
+    except Exception as e:
+        print(f"  ERROR: Unexpected exception {type(e).__name__}: {e}")
+        return False
+        
+    print(f"  Final state - outbound_connected: {outbound_session._outbound_connected}")
+    print(f"  Session data: {outbound_session.session_data}")
+    
+    # Check that flags were set correctly
+    success = (outbound_session._outbound_connected == True and
+               outbound_session.session_data == {'Channel-Call-State': 'ACTIVE'})
+               
+    if success:
+        print("  ✅ Outbound connection flags set correctly")
+    else:
+        print("  ❌ Outbound connection flags incorrect")
+        
+    return success
+
+
+if __name__ == "__main__":
+    print("=== Comprehensive Fix Testing ===")
+    
+    test1_passed = test_various_exceptions_caught()
+    test2_passed = test_exception_during_close_doesnt_break_cleanup()
+    test3_passed = test_connect_sets_outbound_connected_flag()
+    
+    print(f"\n=== Final Results ===")
+    print(f"Test 1 (Various exceptions): {'PASS' if test1_passed else 'FAIL'}")
+    print(f"Test 2 (Robust cleanup): {'PASS' if test2_passed else 'FAIL'}")
+    print(f"Test 3 (Flag behavior): {'PASS' if test3_passed else 'FAIL'}")
+    
+    all_passed = test1_passed and test2_passed and test3_passed
+    print(f"Overall: {'ALL TESTS PASSED ✅' if all_passed else 'SOME TESTS FAILED ❌'}")
+    
+    if all_passed:
+        print("\n🎉 The fix handles all tested scenarios correctly!")
+    else:
+        print("\n⚠️  Some issues remain - further investigation needed.")

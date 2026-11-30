@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the BMP to TIFF conversion issues described in the GitHub issue.
+"""
+
+import os
+from PIL import Image, BmpImagePlugin
+import tempfile
+
+def create_test_bmp():
+    """Create a simple BMP image for testing"""
+    # Create a simple colored image
+    img = Image.new('RGB', (100, 100), color='red')
+    # Draw a simple pattern
+    for i in range(0, 100, 10):
+        for j in range(0, 100, 10):
+            if (i + j) % 20 == 0:
+                for x in range(i, min(i+10, 100)):
+                    for y in range(j, min(j+10, 100)):
+                        img.putpixel((x, y), (0, 255, 0))  # Green squares
+    
+    # Save as BMP
+    temp_dir = tempfile.mkdtemp()
+    bmp_path = os.path.join(temp_dir, "test.bmp")
+    img.save(bmp_path, "BMP")
+    
+    return bmp_path, temp_dir
+
+def create_palette_bmp():
+    """Create a palette-mode BMP image for testing colormap issues"""
+    # Create a simple palette image
+    img = Image.new('P', (100, 100), color=0)
+    # Create a simple 4-color palette
+    palette = []
+    for i in range(256):
+        palette.extend([(i * 3) % 256, (i * 5) % 256, (i * 7) % 256])
+    img.putpalette(palette)
+    
+    # Draw some patterns
+    for i in range(0, 100, 20):
+        for j in range(0, 100, 20):
+            if (i + j) % 40 == 0:
+                for x in range(i, min(i+20, 100)):
+                    for y in range(j, min(j+20, 100)):
+                        img.putpixel((x, y), 1)
+    
+    # Save as BMP
+    temp_dir = tempfile.mkdtemp()
+    bmp_path = os.path.join(temp_dir, "test_palette.bmp")
+    img.save(bmp_path, "BMP")
+    
+    return bmp_path, temp_dir
+
+def test_first_exception(bmp_path):
+    """Test the first exception: TypeError when converting BMP to TIFF without compression"""
+    print("Testing first exception: BMP to TIFF without compression...")
+    try:
+        with Image.open(bmp_path) as im:
+            print(f"Opened image mode: {im.mode}, size: {im.size}")
+            # This should fail with TypeError: argument 3 must be str, not int
+            tiff_path = bmp_path.replace(".bmp", "_no_compression.tiff")
+            im.save(tiff_path, format="TIFF")
+            print("SUCCESS: Saved without compression!")
+            return True
+    except TypeError as e:
+        print(f"FAILED with TypeError: {e}")
+        return False
+    except Exception as e:
+        print(f"FAILED with unexpected error: {e}")
+        return False
+
+def test_first_exception_with_none_compression(bmp_path):
+    """Test workaround: BMP to TIFF with compression=None"""
+    print("\nTesting workaround: BMP to TIFF with compression=None...")
+    try:
+        with Image.open(bmp_path) as im:
+            print(f"Opened image mode: {im.mode}, size: {im.size}")
+            tiff_path = bmp_path.replace(".bmp", "_none_compression.tiff")
+            im.save(tiff_path, format="TIFF", compression=None)
+            print("SUCCESS: Saved with compression=None!")
+            return True
+    except Exception as e:
+        print(f"FAILED with error: {e}")
+        return False
+
+def test_second_exception(bmp_path):
+    """Test the second exception: ValueError with tiff_lzw compression"""
+    print("\nTesting second exception: BMP to TIFF with tiff_lzw compression...")
+    try:
+        with Image.open(bmp_path) as im:
+            print(f"Opened image mode: {im.mode}, size: {im.size}")
+            # This should fail with ValueError: Requiring 768 items for Colormap
+            tiff_path = bmp_path.replace(".bmp", "_lzw.tiff")
+            im.save(tiff_path, format="TIFF", compression="tiff_lzw")
+            print("SUCCESS: Saved with tiff_lzw compression!")
+            return True
+    except ValueError as e:
+        if "Requiring 768 items for Colormap" in str(e):
+            print(f"FAILED with expected ValueError: {e}")
+            return False
+        else:
+            print(f"FAILED with unexpected ValueError: {e}")
+            return False
+    except Exception as e:
+        print(f"FAILED with unexpected error: {e}")
+        return False
+
+def test_with_palette_image():
+    """Test with palette image to reproduce colormap issue"""
+    print("\n=== Testing with Palette Image ===")
+    bmp_path, temp_dir = create_palette_bmp()
+    
+    try:
+        # Test the colormap issue
+        with Image.open(bmp_path) as im:
+            print(f"Opened palette image mode: {im.mode}, size: {im.size}")
+            
+            # Check palette
+            if hasattr(im, 'palette') and im.palette:
+                palette_data = im.palette.palette
+                print(f"Palette length: {len(palette_data)}")
+                
+            # Try to save with tiff_lzw
+            tiff_path = bmp_path.replace(".bmp", "_lzw.tiff")
+            im.save(tiff_path, format="TIFF", compression="tiff_lzw")
+            print("SUCCESS: Palette image saved with tiff_lzw!")
+            return True
+            
+    except ValueError as e:
+        if "Requiring 768 items for Colormap" in str(e):
+            print(f"FAILED with expected colormap ValueError: {e}")
+            return False
+        else:
+            print(f"FAILED with unexpected ValueError: {e}")
+            return False
+    except Exception as e:
+        print(f"FAILED with unexpected error: {e}")
+        return False
+    finally:
+        # Cleanup
+        try:
+            os.unlink(bmp_path)
+            os.rmdir(temp_dir)
+        except:
+            pass
+
+def main():
+    print("=== Reproducing BMP to TIFF Conversion Issues ===")
+    
+    # Create test BMP
+    bmp_path, temp_dir = create_test_bmp()
+    print(f"Created test BMP: {bmp_path}")
+    
+    # Test the first issue
+    success1 = test_first_exception(bmp_path)
+    success2 = test_first_exception_with_none_compression(bmp_path)  
+    success3 = test_second_exception(bmp_path)
+    
+    # Test with palette image for colormap issue
+    success4 = test_with_palette_image()
+    
+    # Cleanup
+    try:
+        os.unlink(bmp_path)
+        os.rmdir(temp_dir)
+    except:
+        pass
+    
+    print(f"\n=== Results ===")
+    print(f"Basic conversion without compression: {'PASS' if success1 else 'FAIL'}")
+    print(f"Conversion with compression=None: {'PASS' if success2 else 'FAIL'}")
+    print(f"Conversion with tiff_lzw compression: {'PASS' if success3 else 'FAIL'}")
+    print(f"Palette image with tiff_lzw compression: {'PASS' if success4 else 'FAIL'}")
+    
+    if not (success1 and success3 and success4):
+        print("\nIssues reproduced successfully!")
+        return 1
+    else:
+        print("\nNo issues found - all tests passed!")
+        return 0
+
+if __name__ == "__main__":
+    exit(main())

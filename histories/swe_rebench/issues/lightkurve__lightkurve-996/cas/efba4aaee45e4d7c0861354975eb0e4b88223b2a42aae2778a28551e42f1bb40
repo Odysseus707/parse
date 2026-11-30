@@ -1,0 +1,171 @@
+#!/usr/bin/env python
+"""
+Final script to reproduce the ValueError: unmergeable object classes ['Quantity', 'QColumn'] issue.
+"""
+
+import warnings
+import traceback
+from astropy.table import Table, QTable, Column
+from astropy.units import Quantity
+import numpy as np
+from lightkurve.lightcurve import QColumn
+
+# Suppress warnings for cleaner output
+warnings.filterwarnings('ignore')
+
+def test_exact_error_condition():
+    """Create the exact condition that causes the error."""
+    
+    print("=== Testing Exact Error Condition ===")
+    
+    # Create QTable objects (like TessLightCurve) with Quantity columns
+    table1 = QTable()
+    table1['flux'] = Quantity([1.0, 2.0, 3.0], 'electron/s')  # This stays as Quantity
+    
+    # Create another QTable but with QColumn in the same column name
+    table2 = QTable()
+    table2['flux'] = QColumn([4.0, 5.0, 6.0])  # This is QColumn
+    
+    print("Table 1 flux column type:", type(table1['flux']).__name__)
+    print("Table 2 flux column type:", type(table2['flux']).__name__)
+    
+    # Test the _get_out_class function directly on the column objects
+    from astropy.table.operations import _get_out_class
+    
+    try:
+        result_class = _get_out_class([table1['flux'], table2['flux']])
+        print(f"SUCCESS: Compatible classes -> {result_class}")
+        return True
+    except Exception as e:
+        print(f"ERROR in _get_out_class: {e}")
+        
+    # Now try vstack
+    try:
+        from astropy.table import vstack
+        print("\nAttempting vstack...")
+        result = vstack([table1, table2], join_type='inner', metadata_conflicts='silent')
+        print("SUCCESS: vstack worked!")
+        return True
+    except Exception as e:
+        print(f"ERROR in vstack: {e}")
+        traceback.print_exc()
+        return False
+
+def simulate_mixed_light_curve_scenario():
+    """Simulate the scenario where we have mixed light curve types."""
+    
+    print("\n=== Simulating Mixed Light Curve Scenario ===")
+    
+    try:
+        # Import necessary classes
+        from lightkurve.lightcurve import TessLightCurve, QTimeSeries
+        from astropy.time import Time
+        from astropy.units import Quantity
+        from astropy.table import Table, QTable
+        
+        # Create a normal TessLightCurve (QTable with Quantity columns)
+        time1 = Time([1, 2, 3], format='btjd')
+        lc1 = TessLightCurve(
+            time=time1,
+            flux=Quantity([1.0, 1.1, 1.2], 'electron/s'),
+            flux_err=Quantity([0.01, 0.01, 0.01], 'electron/s')
+        )
+        
+        print("LC1 flux column type:", type(lc1['flux']).__name__)
+        
+        # Create another light curve but with QColumn columns to simulate inconsistency
+        # This simulates what might happen with different data sources or processing
+        
+        # Manually create a QTable with QColumn to simulate the problematic case
+        lc2_data = QTable()
+        lc2_data['time'] = Time([4, 5, 6], format='btjd')
+        lc2_data['flux'] = QColumn([1.3, 1.4, 1.5])  # QColumn instead of Quantity
+        lc2_data['flux_err'] = QColumn([0.02, 0.02, 0.02])  # QColumn instead of Quantity
+        
+        # Convert to LightCurve (this should work but creates the mixed type scenario)
+        lc2 = TessLightCurve(data=lc2_data)
+        
+        print("LC2 flux column type:", type(lc2['flux']).__name__)
+        
+        # Check if they're actually different types
+        flux1_type = type(lc1['flux']).__name__
+        flux2_type = type(lc2['flux']).__name__
+        
+        if flux1_type != flux2_type:
+            print(f"✓ Successfully created mixed types: {flux1_type} vs {flux2_type}")
+        else:
+            print(f"✗ Failed to create mixed types: both are {flux1_type}")
+            
+        # Now test _get_out_class directly
+        from astropy.table.operations import _get_out_class
+        try:
+            result_class = _get_out_class([lc1['flux'], lc2['flux']])
+            print(f"SUCCESS: _get_out_class worked -> {result_class}")
+        except Exception as e:
+            print(f"ERROR: _get_out_class failed -> {e}")
+            return True  # This is what we want - the error is reproduced
+            
+        # Try to stitch them
+        from lightkurve.collections import LightCurveCollection
+        collection = LightCurveCollection([lc1, lc2])
+        
+        print("\nAttempting to stitch light curves...")
+        stitched = collection.stitch()
+        print("SUCCESS: Stitching worked!")
+        return False  # No error occurred
+        
+    except Exception as e:
+        print(f"ERROR in mixed scenario: {e}")
+        # Print the traceback to see the exact error
+        traceback.print_exc()
+        return True  # Error occurred as expected
+
+def create_direct_quantity_vs_qcolumn_test():
+    """Direct test of Quantity vs QColumn merging."""
+    
+    print("\n=== Direct Quantity vs QColumn Test ===")
+    
+    # Create the exact objects that cause the issue
+    quantity_obj = Quantity([1.0, 2.0, 3.0], 'electron/s')
+    qcolumn_obj = QColumn([4.0, 5.0, 6.0])
+    
+    print(f"Quantity object type: {type(quantity_obj).__name__}")
+    print(f"QColumn object type: {type(qcolumn_obj).__name__}")
+    
+    # Test with _get_out_class
+    from astropy.table.operations import _get_out_class
+    
+    try:
+        result = _get_out_class([quantity_obj, qcolumn_obj])
+        print(f"SUCCESS: Objects are mergeable -> {result}")
+        return False
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print(f"✓ REPRODUCED EXACT ERROR: {e}")
+            return True
+        else:
+            print(f"Different error: {e}")
+            return False
+    except Exception as e:
+        print(f"Unexpected error: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Final attempt to reproduce the unmergeable object classes issue...")
+    print("=" * 70)
+    
+    # Test 1: Direct Quantity vs QColumn
+    error1 = create_direct_quantity_vs_qcolumn_test()
+    
+    # Test 2: Table-based test
+    error2 = test_exact_error_condition()
+    
+    # Test 3: Light curve simulation
+    error3 = simulate_mixed_light_curve_scenario()
+    
+    print("\n" + "=" * 70)
+    if error1:
+        print("✓ Successfully reproduced the core issue!")
+        print("  Quantity and QColumn objects cannot be merged by astropy.")
+    else:
+        print("✗ Could not reproduce the exact error condition.")

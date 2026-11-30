@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the event_timestamp issue.
+
+This script demonstrates that event_timestamp is not being set by default,
+which causes problems with Kibana index patterns.
+"""
+
+import datetime
+import sys
+import os
+
+# Add the src directory to the path so we can import argilla
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from argilla.client.models import TextClassificationRecord
+from argilla.server.daos.models.records import BaseRecordDB
+from argilla.client.sdk.text_classification.models import CreationTextClassificationRecord, TextClassificationAnnotation, ClassPrediction
+from argilla.client.sdk.commons.models import BaseAnnotation
+
+def test_event_timestamp_defaults():
+    """Test that event_timestamp gets a default value"""
+    print("=== Testing event_timestamp default behavior ===")
+    
+    # Test 1: Create a client record without event_timestamp
+    print("\n1. Creating client TextClassificationRecord without event_timestamp...")
+    record = TextClassificationRecord(
+        text="This is a test record",
+        prediction=[("positive", 0.9), ("negative", 0.1)],
+        annotation="positive"
+    )
+    print(f"   Client record event_timestamp: {record.event_timestamp}")
+    print(f"   Expected: None (but should get default)")
+    
+    # Test 2: Convert to SDK record 
+    print("\n2. Converting to SDK CreationTextClassificationRecord...")
+    sdk_record = CreationTextClassificationRecord.from_client(record)
+    print(f"   SDK record event_timestamp: {sdk_record.event_timestamp}")
+    print(f"   Expected: None (but should get default)")
+    
+    # Test 3: Simulate what happens in the DAO
+    print("\n3. Simulating DAO processing...")
+    # This simulates what happens in DatasetRecordsDAO.add_records()
+    from argilla.server.daos.models.records import BaseRecordInDB
+    
+    # Parse the SDK record into a DB record  
+    db_record = BaseRecordInDB.parse_obj(sdk_record)
+    print(f"   DB record event_timestamp before processing: {db_record.event_timestamp}")
+    print(f"   DB record last_updated before processing: {getattr(db_record, 'last_updated', 'Not set')}")
+    
+    # Simulate the timestamp setting that happens in DAO
+    now = datetime.datetime.utcnow()
+    if hasattr(db_record, 'last_updated'):
+        db_record.last_updated = now
+    # But event_timestamp is NOT being set here - this is the bug!
+    
+    print(f"   DB record event_timestamp after processing: {db_record.event_timestamp}")
+    print(f"   DB record last_updated after processing: {db_record.last_updated}")
+    print(f"   Expected: event_timestamp should be set to same value as last_updated ({now})")
+    
+    return record, sdk_record, db_record
+
+def test_with_explicit_timestamp():
+    """Test behavior when event_timestamp is explicitly provided"""
+    print("\n\n=== Testing with explicit event_timestamp ===")
+    
+    explicit_time = datetime.datetime(2022, 1, 1, 12, 0, 0)
+    
+    record = TextClassificationRecord(
+        text="Explicit timestamp test",
+        event_timestamp=explicit_time
+    )
+    
+    print(f"   Provided event_timestamp: {explicit_time}")
+    sdk_record = CreationTextClassificationRecord.from_client(record)
+    print(f"   SDK record event_timestamp: {sdk_record.event_timestamp}")
+    print(f"   Expected: Should preserve the provided timestamp")
+
+if __name__ == "__main__":
+    test_event_timestamp_defaults()
+    test_with_explicit_timestamp()
+    
+    print("\n=== Summary ===")
+    print("ISSUE CONFIRMED: event_timestamp is not getting a default value")
+    print("Unlike last_updated which gets set in the DAO, event_timestamp remains None")
+    print("This causes problems with Kibana index patterns")

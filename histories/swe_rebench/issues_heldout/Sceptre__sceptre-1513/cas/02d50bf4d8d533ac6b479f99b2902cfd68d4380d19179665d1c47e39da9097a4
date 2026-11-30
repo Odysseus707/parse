@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the CloudFormation hook status message fix.
+"""
+
+import datetime
+from unittest.mock import patch
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def create_test_stack():
+    """Create a test stack for hook logging tests."""
+    return Stack(
+        name="test-stack",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="test-stack-external",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+
+
+def test_hook_success_case():
+    """Test successful hook logging."""
+    stack = create_test_stack()
+    actions = StackActions(stack)
+    
+    with patch.object(actions, 'logger') as mock_logger:
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {
+                "StackEvents": [{
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookblock",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Hook Successfully completed",
+                    "HookFailureMode": "FAIL",
+                }]
+            }
+            
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            logged_message = mock_logger.info.call_args[0][0]
+            print("SUCCESS CASE:")
+            print(f"  {logged_message}")
+            
+            # Verify that FAIL is in parentheses, not appended to the message
+            assert "Hook Successfully completed (FAIL)" in logged_message
+            assert not logged_message.endswith("completed FAIL")  # Old confusing format
+            print("  ✓ HookFailureMode is properly parenthesized")
+
+
+def test_hook_failure_case():
+    """Test failed hook logging.""" 
+    stack = create_test_stack()
+    actions = StackActions(stack)
+    
+    with patch.object(actions, 'logger') as mock_logger:
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            failure_reason = """Rule [
+[CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured
+[FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to "true" under the bucket-level 'PublicAccessBlockConfiguration'.
+] failed."""
+            
+            mock_describe_events.return_value = {
+                "StackEvents": [{
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket", 
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookwarn",
+                    "HookStatus": "HOOK_COMPLETE_FAILED",
+                    "HookStatusReason": failure_reason,
+                    "HookFailureMode": "FAIL",
+                }]
+            }
+            
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            logged_message = mock_logger.info.call_args[0][0]
+            print("\nFAILURE CASE:")
+            print(f"  {logged_message}")
+            
+            # Verify that FAIL is in parentheses
+            assert "failed. (FAIL)" in logged_message
+            assert not logged_message.endswith("failed. FAIL")  # Old confusing format
+            print("  ✓ HookFailureMode is properly parenthesized")
+
+
+def test_warn_mode():
+    """Test hook with WARN mode."""
+    stack = create_test_stack()
+    actions = StackActions(stack)
+    
+    with patch.object(actions, 'logger') as mock_logger:
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {
+                "StackEvents": [{
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS", 
+                    "HookType": "sample::Generic::WarnHook",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Validation passed",
+                    "HookFailureMode": "WARN",
+                }]
+            }
+            
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            logged_message = mock_logger.info.call_args[0][0]
+            print("\nWARN MODE CASE:")
+            print(f"  {logged_message}")
+            
+            # Verify that WARN is in parentheses
+            assert "Validation passed (WARN)" in logged_message
+            print("  ✓ WARN mode is properly parenthesized")
+
+
+def test_empty_hook_reason():
+    """Test hook with empty status reason."""
+    stack = create_test_stack()
+    actions = StackActions(stack)
+    
+    with patch.object(actions, 'logger') as mock_logger:
+        with patch.object(actions, 'describe_events') as mock_describe_events:
+            mock_describe_events.return_value = {
+                "StackEvents": [{
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::EmptyReasonHook",
+                    "HookStatus": "HOOK_IN_PROGRESS",
+                    "HookStatusReason": "",  # Empty reason
+                    "HookFailureMode": "FAIL",
+                }]
+            }
+            
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            logged_message = mock_logger.info.call_args[0][0]
+            print("\nEMPTY REASON CASE:")
+            print(f"  {logged_message}")
+            
+            # Should still show the mode in parentheses even with empty reason
+            assert "(FAIL)" in logged_message
+            print("  ✓ Handles empty HookStatusReason correctly")
+
+
+if __name__ == "__main__":
+    print("Testing comprehensive hook logging fix...")
+    test_hook_success_case()
+    test_hook_failure_case() 
+    test_warn_mode()
+    test_empty_hook_reason()
+    print("\n✅ All tests passed! The fix properly separates HookFailureMode from HookStatusReason.")

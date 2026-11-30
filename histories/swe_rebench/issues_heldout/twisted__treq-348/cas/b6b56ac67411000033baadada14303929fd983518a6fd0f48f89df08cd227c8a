@@ -1,0 +1,154 @@
+edit r11/reproduce_issue.py
+- #!/usr/bin/env python
+"""
+Script to reproduce the issue with treq.collect() not closing transport 
+when collector function throws an exception.
+"""
+
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.task import Clock
+from twisted.internet import defer
+from twisted.test.proto_helpers import StringTransport
+
+import treq
+from treq.content import collect
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_closes_transport():
+    """Test that when collector throws exception, transport should be closed."""
+    
+    # Mock response object
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        if data == b'bad_data':
+            raise ValueError("Intentional failure - collector cannot handle this data")
+        # Handle other data normally
+        print(f"Collector received: {data}")
+    
+    # Call collect with our failing collector
+    d = collect(buffered_response, failing_collector)
+    
+    print("Testing collector exception scenario...")
+    
+    # Simulate receiving normal data first
+    try:
+        protocol.dataReceived(b'good_data')
+        print("First dataReceived succeeded")
+    except Exception as e:
+        print(f"First dataReceived failed: {e}")
+        
+    # Now simulate receiving problematic data that causes collector to fail
+    try:
+        protocol.dataReceived(b'bad_data')
+        print("ERROR: Second dataReceived should have failed but didn't!")
+    except ValueError as e:
+        print(f"Expected exception caught: {e}")
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+    
+    # Check if the deferred has been errbacked
+    if hasattr(d, 'result'):
+        print(f"Deferred result: {d.result}")
+    else:
+        print("Deferred has no result yet")
+    
+    # Check if transport would be closed (this is what we want to test)
+    # In real scenario, the transport should be closed when collector fails
+    print("Test completed")
++ #!/usr/bin/env python
+"""
+Script to reproduce the issue with treq.collect() not closing transport 
+when collector function throws an exception.
+"""
+
+from unittest import mock
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.task import Clock
+from twisted.internet import defer
+from twisted.internet.testing import StringTransport
+
+import treq
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_closes_transport():
+    """Test that when collector throws exception, transport should be closed."""
+    
+    # Mock response object
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Give the protocol a mock transport to check if it gets closed
+        protocol.transport = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        if data == b'bad_data':
+            raise ValueError("Intentional failure - collector cannot handle this data")
+        # Handle other data normally
+        print(f"Collector received: {data}")
+    
+    # Call collect with our failing collector
+    d = collect(buffered_response, failing_collector)
+    
+    print("Testing collector exception scenario...")
+    
+    # Simulate receiving normal data first
+    try:
+        protocol.dataReceived(b'good_data')
+        print("First dataReceived succeeded")
+    except Exception as e:
+        print(f"First dataReceived failed: {e}")
+        
+    # Check transport state before exception
+    print(f"Transport before exception: {protocol.transport}")
+    if hasattr(protocol.transport, 'loseConnection'):
+        print("Transport has loseConnection method")
+    
+    # Now simulate receiving problematic data that causes collector to fail
+    try:
+        protocol.dataReceived(b'bad_data')
+        print("ERROR: Second dataReceived should have failed but didn't!")
+    except ValueError as e:
+        print(f"Expected exception caught: {e}")
+    except Exception as e:
+        print(f"Unexpected exception: {e}")
+    
+    # Check if transport was closed after exception
+    if hasattr(protocol.transport, 'loseConnection'):
+        # Check if loseConnection was called
+        if protocol.transport.loseConnection.called:
+            print("SUCCESS: Transport was closed after collector exception")
+        else:
+            print("ISSUE: Transport was NOT closed after collector exception")
+    
+    # Check if the deferred has been errbacked
+    if hasattr(d, 'result'):
+        print(f"Deferred result: {d.result}")
+    else:
+        print("Deferred has no result yet - it should have errored!")
+    
+    print("Test completed")

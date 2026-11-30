@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+Final comprehensive verification that the issue is resolved.
+This simulates the complete workflow described in the issue.
+"""
+
+import os
+import tempfile
+import tarfile
+import shutil
+from pathlib import Path
+
+def main():
+    print("🔧 Final Verification: Mono-Repo Deps Plugin Fix")
+    print("=" * 60)
+    print("Testing the complete workflow that was failing before...")
+    print()
+    
+    # Create temporary directory
+    temp_dir = Path(tempfile.mkdtemp(prefix="final_verification_"))
+    print(f"📁 Created test workspace: {temp_dir}")
+    
+    try:
+        # Step 1: Create the dependency package (mpd-inspector)
+        print("📦 Creating dependency package: mpd-inspector")
+        mpd_inspector_dir = temp_dir / "mpd-inspector"  
+        mpd_inspector_dir.mkdir()
+        mpd_inspector_src = mpd_inspector_dir / "mpd_inspector"
+        mpd_inspector_src.mkdir()
+        (mpd_inspector_src / "__init__.py").write_text('__version__ = "0.8.0"\n')
+        
+        mpd_inspector_pyproject = mpd_inspector_dir / "pyproject.toml"
+        mpd_inspector_pyproject.write_text('''[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "mpd-inspector"
+version = "0.8.0"
+description = "MPD Inspector"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+
+[tool.poetry.dependencies]
+python = "^3.9"
+''')
+        
+        # Initialize dependency
+        os.chdir(mpd_inspector_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+        os.system("poetry install >/dev/null 2>&1")
+        
+        # Step 2: Create the main project with path dependency (media-muncher)
+        print("🎯 Creating main project: media-muncher")
+        media_muncher_dir = temp_dir / "media-muncher"
+        media_muncher_dir.mkdir()
+        media_muncher_src = media_muncher_dir / "media_muncher"
+        media_muncher_src.mkdir()
+        (media_muncher_src / "__init__.py").write_text('')
+        
+        media_muncher_pyproject = media_muncher_dir / "pyproject.toml"
+        media_muncher_pyproject.write_text('''[tool.poetry]
+name = "media-muncher"
+version = "1.2.0"
+description = "A module to work with media assets, in particular DASH and HLS streams"
+authors = ["Fabre Lambeau <fabre.lambeau@broadpeak.tv>"]
+license = "MIT"
+readme = "README.md"
+packages = [{ include = "media_muncher" }]
+
+[tool.poetry.dependencies]
+python = "^3.9"
+isodate = "^0.6.1"
+mpd-inspector = { path = "../mpd-inspector", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+''')
+        
+        # Create README
+        (media_muncher_dir / "README.md").write_text("# Media Muncher\n\nTest package.")
+        
+        # Step 3: Initialize main project
+        os.chdir(media_muncher_dir)
+        print("⚙️  Initializing project dependencies...")
+        os.system("poetry lock >/dev/null 2>&1")
+        os.system("poetry install >/dev/null 2>&1")
+        
+        # Show original pyproject.toml
+        print("\n📄 ORIGINAL pyproject.toml (has path dependency):")
+        original_content = media_muncher_pyproject.read_text()
+        print("```toml")
+        print(original_content.strip())
+        print("```")
+        
+        # Verify it has path dependency
+        has_path_dep = 'path = "../mpd-inspector"' in original_content
+        print(f"✅ Contains path dependency: {has_path_dep}")
+        
+        # Step 4: Run poetry build (this was failing before)
+        print("\n🏗️  Running poetry build...")
+        result = os.system("poetry build >/dev/null 2>&1")
+        if result != 0:
+            print("❌ Build failed!")
+            return False
+            
+        print("✅ Build completed successfully")
+        
+        # Step 5: Examine the built sdist
+        dist_dir = media_muncher_dir / "dist"
+        tar_file = list(dist_dir.glob("*.tar.gz"))[0]
+        
+        print(f"\n🔍 Examining built sdist: {tar_file.name}")
+        
+        with tarfile.open(tar_file, "r:gz") as tar:
+            tar.extractall(temp_dir / "extracted")
+            package_dir = list((temp_dir / "extracted").iterdir())[0]
+            
+            # Check PKG-INFO
+            pkg_info_content = (package_dir / "PKG-INFO").read_text()
+            has_correct_pkg_info = "mpd-inspector (>=0.8.0,<0.9.0)" in pkg_info_content
+            print(f"✅ PKG-INFO has correct dependency: {has_correct_pkg_info}")
+            
+            # Check pyproject.toml inside sdist (THIS WAS THE BUG)
+            sdist_pyproject_content = (package_dir / "pyproject.toml").read_text()
+            has_path_in_sdist = 'path = "../mpd-inspector"' in sdist_pyproject_content
+            has_version_in_sdist = 'mpd-inspector = "~=' in sdist_pyproject_content
+            
+            print("\n📄 pyproject.toml INSIDE SDIST:")
+            print("```toml")
+            print(sdist_pyproject_content.strip())
+            print("```")
+            
+            print(f"❌ Has path dependency in sdist: {has_path_in_sdist}")
+            print(f"✅ Has version constraint in sdist: {has_version_in_sdist}")
+            
+            # This is the key fix
+            if not has_path_in_sdist and has_version_in_sdist:
+                print("\n🎉 SUCCESS: Path dependency replaced in sdist pyproject.toml!")
+                print("   PyPI publishing should now work correctly.")
+                success = True
+            else:
+                print("\n❌ FAILURE: Path dependency still in sdist pyproject.toml!")
+                success = False
+        
+        # Step 6: Verify restoration worked
+        restored_content = media_muncher_pyproject.read_text()
+        is_restored = restored_content == original_content
+        print(f"\n🔄 Original file restored: {is_restored}")
+        
+        return success and is_restored
+        
+    except Exception as e:
+        print(f"💥 ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        # Cleanup
+        if temp_dir.exists():
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            print(f"\n🧹 Cleaned up workspace")
+
+if __name__ == "__main__":
+    success = main()
+    print("\n" + "=" * 60)
+    if success:
+        print("🏆 VERIFICATION PASSED")
+        print("The original issue has been completely resolved!")
+        print("Users can now publish to PyPI without 'direct dependency' errors.")
+    else:
+        print("❌ VERIFICATION FAILED")
+        print("The issue still exists.")
+    
+    exit(0 if success else 1)

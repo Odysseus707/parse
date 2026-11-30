@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the validation intervals fix handles all edge cases correctly.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from pypesto.optimize import OptimizerResult
+
+
+def quadratic_objective(a: float, b: float, c: float):
+    """
+    Returns an objective for the function f(x) = a*x^2 + b*x + c
+    For simplicity, we'll use f(x) = (x - target)^2 format
+    """
+    def f(x):
+        return np.sum((x[0] - a)**2)
+    
+    def grad(x):
+        return 2 * (x - a)
+    
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def test_edge_cases():
+    """Test various edge cases to ensure robustness."""
+    
+    print("=== Comprehensive Edge Case Testing ===")
+    
+    # Test Case 1: Basic functionality (as in original test)
+    print("\n--- Test Case 1: Basic Functionality ---")
+    lb = np.array([-5])
+    ub = np.array([5])
+    
+    problem_training = pypesto.Problem(quadratic_objective(0, 0, 0), lb, ub)
+    problem_full = pypesto.Problem(
+        pypesto.objective.AggregatedObjective([
+            quadratic_objective(0, 0, 0),
+            quadratic_objective(3, 0, 0)  # Pull optimum to x=1.5
+        ]), lb, ub)
+    
+    result_training = optimize.minimize(problem_training, n_starts=3)
+    result_full = optimize.minimize(problem_full, n_starts=3)
+    
+    print(f"Training optimum: {result_training.optimize_result.get_for_key('x')[0][0]:.3f}")
+    print(f"Full data optimum: {result_full.optimize_result.get_for_key('x')[0][0]:.3f}")
+    
+    # Test with actual optimal parameters
+    sig_optimal = profile.validation_profile_significance(
+        problem_full, result_full, result_full)
+    print(f"Optimal parameters significance: {sig_optimal:.6f}")
+    
+    # Test with training parameters
+    sig_training = profile.validation_profile_significance(
+        problem_full, result_training, result_full)
+    print(f"Training parameters significance: {sig_training:.6f}")
+    
+    # Test Case 2: Larger deviations
+    print("\n--- Test Case 2: Various Deviations ---")
+    optimal_x = result_full.optimize_result.get_for_key('x')[0][0]
+    deviations = [0.1, 0.5, 1.0, 2.0, 5.0]
+    
+    prev_sig = 1.0
+    for dev in deviations:
+        deviated_x = np.array([optimal_x + dev])
+        fake_result = pypesto.Result()
+        fake_result.optimize_result = pypesto.result.OptimizeResult()
+        opt_result = OptimizerResult()
+        opt_result['x'] = deviated_x
+        opt_result['fval'] = problem_training.objective(deviated_x)
+        fake_result.optimize_result.append(opt_result)
+        
+        try:
+            sig = profile.validation_profile_significance(
+                problem_full, fake_result, result_full)
+            print(f"Deviation +{dev:4.1f}: significance = {sig:.6f}")
+            
+            # Verify monotonic decrease
+            if sig > prev_sig:
+                print(f"  WARNING: Significance increased unexpectedly!")
+            prev_sig = sig
+            
+        except Exception as e:
+            print(f"Deviation +{dev:4.1f}: Error - {e}")
+    
+    # Test Case 3: Symmetry check
+    print("\n--- Test Case 3: Symmetry Check ---")
+    sig_pos_1 = None
+    sig_neg_1 = None
+    
+    # Positive deviation
+    deviated_x_pos = np.array([optimal_x + 1.0])
+    fake_result_pos = pypesto.Result()
+    fake_result_pos.optimize_result = pypesto.result.OptimizeResult()
+    opt_result_pos = OptimizerResult()
+    opt_result_pos['x'] = deviated_x_pos
+    opt_result_pos['fval'] = problem_training.objective(deviated_x_pos)
+    fake_result_pos.optimize_result.append(opt_result_pos)
+    
+    sig_pos_1 = profile.validation_profile_significance(
+        problem_full, fake_result_pos, result_full)
+    
+    # Negative deviation of same magnitude
+    deviated_x_neg = np.array([optimal_x - 1.0])
+    fake_result_neg = pypesto.Result()
+    fake_result_neg.optimize_result = pypesto.result.OptimizeResult()
+    opt_result_neg = OptimizerResult()
+    opt_result_neg['x'] = deviated_x_neg
+    opt_result_neg['fval'] = problem_training.objective(deviated_x_neg)
+    fake_result_neg.optimize_result.append(opt_result_neg)
+    
+    sig_neg_1 = profile.validation_profile_significance(
+        problem_full, fake_result_neg, result_full)
+    
+    print(f"+1.0 deviation: significance = {sig_pos_1:.6f}")
+    print(f"-1.0 deviation: significance = {sig_neg_1:.6f}")
+    print(f"Difference: {abs(sig_pos_1 - sig_neg_1):.8f}")
+    
+    # They should be approximately equal (symmetric function)
+    if abs(sig_pos_1 - sig_neg_1) < 1e-6:
+        print("✓ Symmetry test passed")
+    else:
+        print("✗ Symmetry test failed")
+    
+    # Test Case 4: Return significance flag
+    print("\n--- Test Case 4: Return Significance Flag ---")
+    sig_outside = profile.validation_profile_significance(
+        problem_full, result_training, result_full, return_significance=True)
+    sig_inside = profile.validation_profile_significance(
+        problem_full, result_training, result_full, return_significance=False)
+    
+    print(f"return_significance=True (OUTSIDE): {sig_outside:.6f}")
+    print(f"return_significance=False (INSIDE): {sig_inside:.6f}")
+    print(f"Sum (should be ~1.0): {sig_outside + sig_inside:.6f}")
+    
+    if abs(sig_outside + sig_inside - 1.0) < 1e-10:
+        print("✓ Probability complement test passed")
+    else:
+        print("✗ Probability complement test failed")
+
+
+if __name__ == "__main__":
+    test_edge_cases()

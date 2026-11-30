@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the deploy_file issue with parameters and explode_archive=True
+"""
+
+import os
+import subprocess
+import tempfile
+from artifactory import ArtifactoryPath
+from unittest.mock import Mock, patch
+import urllib.parse
+
+def test_deploy_file_with_parameters_and_explode():
+    """Test that reproduces the issue"""
+    print("Creating test tar file...")
+    
+    # Create a temporary directory for our test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_file = os.path.join(temp_dir, "test-file")
+        test_tar = os.path.join(temp_dir, "test.tar")
+        
+        # Create a test file and tar it
+        with open(test_file, "w") as f:
+            f.write("test content")
+        
+        # Create tar file
+        subprocess.check_call(["tar", "cf", test_tar, "-C", temp_dir, "test-file"])
+        print(f"Created tar file: {test_tar}")
+        
+        # Mock the HTTP requests to simulate the server response
+        with patch('artifactory.ArtifactoryAccessor.rest_put_stream') as mock_rest_put:
+            # Simulate the server error response
+            mock_rest_put.return_value = (
+                '{"errors":[{"status":500,"message":"Unsupported archive extension: \'tar.architecture=amd64\'}]}',
+                500
+            )
+            
+            # Create a mock ArtifactoryPath (we won't actually connect to a server)
+            mock_session = Mock()
+            mock_session.put.return_value.status_code = 500
+            mock_session.put.return_value.text = '{"errors":[{"status":500,"message":"Unsupported archive extension: \'tar.architecture=amd64\'}]}'
+            
+            artifactory_path = ArtifactoryPath("http://example.com/artifactory/test-repo/")
+            artifactory_path.session = mock_session
+            
+            try:
+                print("Attempting to deploy with parameters and explode_archive=True...")
+                artifactory_path.deploy_file(
+                    test_tar, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                print("ERROR: Expected exception was not raised!")
+                return False
+            except RuntimeError as e:
+                print(f"Got expected RuntimeError: {e}")
+                error_msg = str(e)
+                if "Unsupported archive extension" in error_msg and "tar.architecture=amd64" in error_msg:
+                    print("Successfully reproduced the issue!")
+                    return True
+                else:
+                    print(f"Different error than expected: {error_msg}")
+                    return False
+            except Exception as e:
+                print(f"Got unexpected exception: {e}")
+                return False
+
+def test_url_construction():
+    """Test to see how URLs are constructed"""
+    print("\n=== Testing URL construction ===")
+    
+    # Let's manually construct what the URL looks like
+    base_url = "http://example.com/artifactory/test-repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    
+    # Import the encoding function
+    from artifactory import encode_matrix_parameters
+    
+    encoded_params = encode_matrix_parameters(parameters)
+    final_url = base_url + ";" + encoded_params
+    
+    print(f"Base URL: {base_url}")
+    print(f"Parameters: {parameters}")
+    print(f"Encoded parameters: {encoded_params}")
+    print(f"Final URL: {final_url}")
+    
+    # Parse the URL to see how it would be interpreted
+    parsed = urllib.parse.urlparse(final_url)
+    print(f"Parsed path: {parsed.path}")
+    print(f"This shows the issue - the extension parsing would see: {parsed.path.split('.')[-1]}")
+
+if __name__ == "__main__":
+    print("=== Reproducing the deploy_file issue ===")
+    test_url_construction()
+    success = test_deploy_file_with_parameters_and_explode()
+    if success:
+        print("\n✓ Issue successfully reproduced!")
+    else:
+        print("\n✗ Failed to reproduce the issue")

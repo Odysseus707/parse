@@ -1,0 +1,130 @@
+#!/usr/bin/env python
+"""Comprehensive test for WebSocket open coroutine exception fix."""
+
+import tornado
+import tornado.websocket
+import tornado.testing
+from tornado import gen
+from tornado.testing import AsyncHTTPTestCase, gen_test
+from tornado.websocket import websocket_connect
+import unittest
+
+
+class SyncOpenExceptionHandler(tornado.websocket.WebSocketHandler):
+    def open(self):
+        print('Sync exception: socket opened')
+        raise Exception('sync bad')
+
+    def on_message(self, message):
+        print('Sync exception:', message)
+
+    def on_close(self):
+        print('Sync exception: closed')
+
+
+class AsyncOpenExceptionHandler(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        print('Async exception: socket opened')
+        raise Exception('async bad')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print('Async exception:', message)
+
+    def on_close(self):
+        print('Async exception: closed')
+
+
+class AsyncOpenExceptionWithYieldHandler(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        print('Async yield exception: socket opened')
+        yield gen.sleep(0.01)  # Simulate some async work
+        raise Exception('async yield bad')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print('Async yield exception:', message)
+
+    def on_close(self):
+        print('Async yield exception: closed')
+
+
+class NormalAsyncOpenHandler(tornado.websocket.WebSocketHandler):
+    @gen.coroutine
+    def open(self):
+        print('Normal async: socket opened')
+        yield gen.sleep(0.01)  # Simulate some async work
+
+    @gen.coroutine
+    def on_message(self, message):
+        print('Normal async:', message)
+        self.write_message('echo: ' + message)
+
+    def on_close(self):
+        print('Normal async: closed')
+
+
+class ComprehensiveWebSocketTest(AsyncHTTPTestCase):
+    def get_app(self):
+        return tornado.web.Application([
+            (r"^/sync_exception/?$", SyncOpenExceptionHandler),
+            (r"^/async_exception/?$", AsyncOpenExceptionHandler),
+            (r"^/async_yield_exception/?$", AsyncOpenExceptionWithYieldHandler),
+            (r"^/normal_async/?$", NormalAsyncOpenHandler),
+        ])
+
+    @gen_test
+    def test_sync_open_exception_closes_connection(self):
+        """Test that sync open exception closes connection properly."""
+        print("\n=== Testing sync open exception ===")
+        ws = yield websocket_connect(
+            'ws://127.0.0.1:%d/sync_exception' % self.get_http_port())
+        
+        # Connection should be closed immediately
+        msg = yield ws.read_message()
+        self.assertIsNone(msg, "Connection should be closed")
+
+    @gen_test
+    def test_async_open_exception_closes_connection(self):
+        """Test that async open exception closes connection properly."""
+        print("\n=== Testing async open exception ===")
+        ws = yield websocket_connect(
+            'ws://127.0.0.1:%d/async_exception' % self.get_http_port())
+        
+        # Connection should be closed immediately
+        msg = yield ws.read_message()
+        self.assertIsNone(msg, "Connection should be closed")
+
+    @gen_test
+    def test_async_open_exception_with_yield_closes_connection(self):
+        """Test that async open exception with yield closes connection properly."""
+        print("\n=== Testing async open exception with yield ===")
+        ws = yield websocket_connect(
+            'ws://127.0.0.1:%d/async_yield_exception' % self.get_http_port())
+        
+        # Connection should be closed after the yield
+        msg = yield ws.read_message()
+        self.assertIsNone(msg, "Connection should be closed")
+
+    @gen_test
+    def test_normal_async_open_works(self):
+        """Test that normal async open still works correctly."""
+        print("\n=== Testing normal async open ===")
+        ws = yield websocket_connect(
+            'ws://127.0.0.1:%d/normal_async' % self.get_http_port())
+        
+        # Send a message
+        yield ws.write_message('hello')
+        
+        # Should receive echo
+        msg = yield ws.read_message()
+        self.assertEqual(msg, 'echo: hello', "Should receive echoed message")
+        
+        # Clean close
+        ws.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

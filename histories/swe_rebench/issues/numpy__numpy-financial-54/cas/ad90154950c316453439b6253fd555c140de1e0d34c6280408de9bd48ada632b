@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Performance comparison showing the benefits of the enhanced NPV implementation.
+"""
+
+import numpy_financial as npf
+import numpy as np
+import time
+
+def compare_methods():
+    """Compare the old loop-based approach with the new vectorized approach."""
+    print("=== Performance Comparison ===")
+    
+    # Test with different scales
+    scales = [100, 1000, 5000]  # Don't go too high to keep test reasonable
+    lifetime = 10
+    
+    for no_simulations in scales:
+        print(f"\n--- Testing with {no_simulations:,} simulations ---")
+        
+        np.random.seed(42)  # For reproducibility
+        
+        # Generate realistic financial data
+        capex = np.random.normal(loc=-1000000, scale=100000, size=no_simulations)  # Negative investment
+        opex_list = []
+        for yr in range(lifetime):
+            # Operating expenses (negative) decreasing over time
+            mean_opex = -np.random.normal(loc=100000, scale=10000)
+            opex_list.append(np.random.normal(loc=mean_opex, scale=5000, size=no_simulations))
+        
+        revenue_list = []
+        for yr in range(lifetime):
+            # Revenues (positive) increasing over time
+            mean_revenue = np.random.normal(loc=150000, scale=15000)
+            revenue_list.append(np.random.normal(loc=mean_revenue, scale=10000, size=no_simulations))
+        
+        # Combine all cash flows: [capex, net_cf_year1, net_cf_year2, ...]
+        net_cf_list = [capex]
+        for yr in range(lifetime):
+            net_cf = revenue_list[yr] + opex_list[yr]  # Net cash flow per year
+            net_cf_list.append(net_cf)
+        
+        # Method 1: Traditional loop approach (simulating the old way)
+        print("Timing traditional loop approach (subset)...")
+        start_time = time.time()
+        npv_results_old = np.nan * np.ones(no_simulations)
+        test_subset = min(100, no_simulations)  # Only test subset for speed
+        for i in range(test_subset):
+            cash_flows = [net_cf_list[t][i] for t in range(len(net_cf_list))]
+            npv_results_old[i] = npf.npv(0.08, cash_flows)
+        old_time = time.time() - start_time
+        old_time_scaled = old_time * (no_simulations / test_subset)  # Scale to full size
+        
+        # Method 2: New vectorized approach
+        print("Timing vectorized approach...")
+        cash_flow_matrix = np.column_stack(net_cf_list)
+        start_time = time.time()
+        npv_results_new = npf.npv(0.08, cash_flow_matrix)
+        new_time = time.time() - start_time
+        
+        # Report results
+        print(f"Traditional approach (scaled): {old_time_scaled:.6f} s")
+        print(f"Vectorized approach:           {new_time:.6f} s")
+        speedup = old_time_scaled / new_time if new_time > 0 else float('inf')
+        print(f"Speedup factor:                {speedup:.1f}x")
+        
+        # Verify accuracy (for the subset we tested)
+        if test_subset <= 100:
+            diff_max = np.max(np.abs(npv_results_old[:test_subset] - npv_results_new[:test_subset]))
+            print(f"Maximum difference:            {diff_max:.2e}")
+            assert diff_max < 1e-8, f"Results don't match! Max diff: {diff_max}"
+            print("✓ Accuracy verified")
+        
+        # Memory efficiency note
+        print(f"Memory usage:                  {cash_flow_matrix.nbytes / 1024 / 1024:.2f} MB for data")
+
+def demonstrate_api_usage():
+    """Show practical usage patterns."""
+    print("\n=== API Usage Demonstration ===")
+    
+    # Example 1: Single project analysis (traditional use)
+    print("1. Single project NPV calculation:")
+    rate = 0.10
+    cash_flows = [-100000, 30000, 35000, 40000, 45000, 50000]
+    npv_single = npf.npv(rate, cash_flows)
+    print(f"   NPV = ${npv_single:,.2f}")
+    
+    # Example 2: Scenario analysis (moderate number of scenarios)
+    print("\n2. Scenario analysis (100 scenarios):")
+    scenarios = 100
+    base_cash_flows = np.array([-100000, 30000, 35000, 40000, 45000, 50000])
+    
+    # Create variations (±20% on cash flows)
+    np.random.seed(42)
+    scenario_variations = 1 + np.random.uniform(-0.2, 0.2, (scenarios, len(base_cash_flows)))
+    scenario_cash_flows = base_cash_flows * scenario_variations
+    
+    npv_scenarios = npf.npv(rate, scenario_cash_flows)
+    print(f"   Mean NPV = ${np.mean(npv_scenarios):,.2f}")
+    print(f"   Std Dev  = ${np.std(npv_scenarios):,.2f}")
+    print(f"   Min NPV  = ${np.min(npv_scenarios):,.2f}")
+    print(f"   Max NPV  = ${np.max(npv_scenarios):,.2f}")
+    
+    # Example 3: Monte Carlo simulation (large scale)
+    print("\n3. Monte Carlo simulation (5,000 simulations):")
+    mc_sims = 5000
+    initial_investment = -100000
+    
+    # Stochastic cash flows
+    np.random.seed(42)
+    years = 10
+    expected_growth = 0.03  # 3% annual growth
+    volatility = 0.20       # 20% volatility
+    
+    # Generate correlated cash flows
+    cash_flows_mc = []
+    base_revenue = 25000
+    for year in range(years):
+        growth_factor = (1 + expected_growth) ** year
+        mean_revenue = base_revenue * growth_factor
+        # Log-normal distribution for positive values
+        revenues = np.random.lognormal(np.log(mean_revenue), volatility, mc_sims)
+        cash_flows_mc.append(revenues)
+    
+    # Stack all cash flows (initial investment + yearly revenues)
+    all_cash_flows = np.column_stack([np.full(mc_sims, initial_investment)] + cash_flows_mc)
+    
+    npv_mc = npf.npv(rate, all_cash_flows)
+    positive_npv_ratio = np.mean(npv_mc > 0)
+    
+    print(f"   Projects with positive NPV: {positive_npv_ratio:.1%}")
+    print(f"   Mean NPV: ${np.mean(npv_mc):,.2f}")
+    print(f"   NPV 5th percentile: ${np.percentile(npv_mc, 5):,.2f}")
+    print(f"   NPV 95th percentile: ${np.percentile(npv_mc, 95):,.2f}")
+
+if __name__ == "__main__":
+    compare_methods()
+    demonstrate_api_usage()
+    print("\n🎉 Performance comparison completed successfully!")

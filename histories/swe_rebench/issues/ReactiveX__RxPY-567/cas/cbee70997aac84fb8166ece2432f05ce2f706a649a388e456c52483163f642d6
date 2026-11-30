@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Simple script to reproduce the deadlock issue in AsyncIOThreadSafeScheduler"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_deadlock():
+    """Test that demonstrates the deadlock"""
+    print("Testing AsyncIOThreadSafeScheduler deadlock...")
+    
+    loop = asyncio.new_event_loop()
+    
+    # Run in a separate thread to avoid blocking
+    def run_loop():
+        asyncio.set_event_loop(loop)
+        scheduler = AsyncIOThreadSafeScheduler(loop)
+        
+        src = Subject()
+        
+        def log_and_push_another_one(msg):
+            print(f"Processing: {msg}")
+            if msg == "Message0":
+                # Only push once to avoid infinite loop
+                src.on_next(msg + "0") 
+            print(f'Done processing: {msg}')
+        
+        # Two delays to trigger the disposal chain
+        obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+        obs.subscribe(log_and_push_another_one)
+        
+        loop.call_soon(src.on_next, "Message0")
+        
+        # Run for a short time - should deadlock
+        try:
+            loop.run_until_complete(asyncio.sleep(2.0))
+            print("Loop completed normally - no deadlock")
+        except Exception as e:
+            print(f"Exception occurred: {e}")
+        finally:
+            loop.close()
+    
+    thread = threading.Thread(target=run_loop)
+    thread.daemon = True
+    thread.start()
+    
+    # Wait for 3 seconds - if thread is still alive, we have a deadlock
+    thread.join(timeout=3.0)
+    
+    if thread.is_alive():
+        print("DEADLOCK DETECTED: Thread is still running after 3 seconds")
+        return True
+    else:
+        print("No deadlock detected")
+        return False
+
+if __name__ == "__main__":
+    deadlock_detected = test_deadlock()
+    exit(1 if deadlock_detected else 0)

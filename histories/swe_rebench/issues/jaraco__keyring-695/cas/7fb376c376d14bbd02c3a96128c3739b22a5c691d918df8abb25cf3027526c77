@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the "Anonymous credential has no username" issue.
+"""
+
+import subprocess
+import sys
+import tempfile
+import os
+
+def run_command(cmd, input_data=None, expect_error=False):
+    """Run a command and return stdout, stderr, and return code."""
+    print(f"Running: {' '.join(cmd)}")
+    
+    # Set environment to use null backend to avoid system keyring dependencies
+    env = os.environ.copy()
+    env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
+    
+    try:
+        result = subprocess.run(
+            cmd,
+            input=input_data,
+            capture_output=True,
+            text=True,
+            env=env
+        )
+        print(f"Return code: {result.returncode}")
+        if result.stdout:
+            print(f"STDOUT:\n{result.stdout}")
+        if result.stderr:
+            print(f"STDERR:\n{result.stderr}")
+        
+        if not expect_error and result.returncode != 0:
+            print(f"ERROR: Command failed unexpectedly!")
+            
+        return result.stdout, result.stderr, result.returncode
+    except Exception as e:
+        print(f"Exception running command: {e}")
+        return "", str(e), -1
+
+def main():
+    print("=== Reproducing the 'Anonymous credential has no username' issue ===")
+    
+    # Change to the repository directory
+    repo_dir = "/workspace/jaraco__keyring__25.4"
+    os.chdir(repo_dir)
+    
+    # First, let's test with the null backend to see the structure
+    print("\n1. Testing with null backend (should return None for everything):")
+    stdout, stderr, rc = run_command([
+        sys.executable, "-m", "keyring", "set", "test_service", "test_user"
+    ], input_data="test_password\n")
+    
+    print("\n2. Trying to get the password:")
+    stdout, stderr, rc = run_command([
+        sys.executable, "-m", "keyring", "get", "test_service", "test_user"
+    ], expect_error=True)
+    
+    # Now let's test with a backend that actually stores data
+    print("\n3. Testing with keyrings.alt file backend:")
+    
+    # Set environment to use file backend
+    env_file = os.environ.copy()
+    env_file['PYTHON_KEYRING_BACKEND'] = 'keyrings.alt.file.PlaintextKeyring'
+    # Use a temporary file for the keyring
+    temp_dir = tempfile.mkdtemp()
+    keyring_file = os.path.join(temp_dir, 'test_keyring.cfg')
+    env_file['XDG_DATA_HOME'] = temp_dir
+    
+    print("Setting a password with file backend...")
+    try:
+        result = subprocess.run([
+            sys.executable, "-m", "keyring", "set", "test_service", "test_user"
+        ], input="test_password\n", capture_output=True, text=True, env=env_file)
+        print(f"Set password result: {result.returncode}")
+        if result.stdout:
+            print(f"STDOUT: {result.stdout}")
+        if result.stderr:
+            print(f"STDERR: {result.stderr}")
+            
+        print("\nGetting the password with file backend...")
+        result = subprocess.run([
+            sys.executable, "-m", "keyring", "get", "test_service", "test_user"
+        ], capture_output=True, text=True, env=env_file)
+        print(f"Get password result: {result.returncode}")
+        if result.stdout:
+            print(f"STDOUT: {result.stdout}")
+        if result.stderr:
+            print(f"STDERR: {result.stderr}")
+            
+        if "Anonymous credential has no username" in result.stderr:
+            print("✓ Successfully reproduced the issue!")
+            return True
+        else:
+            print("✗ Did not reproduce the issue")
+            return False
+            
+    except Exception as e:
+        print(f"Exception: {e}")
+        return False
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

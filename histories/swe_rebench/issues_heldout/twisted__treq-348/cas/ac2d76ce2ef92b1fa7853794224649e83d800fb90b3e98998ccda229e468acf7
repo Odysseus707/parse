@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""
+Final demonstration that the fix works correctly.
+Shows before/after behavior for the issue described.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.testing import StringTransport
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def demonstrate_fix():
+    """Demonstrate that the fix correctly closes transport on collector exception."""
+    
+    print("=== DEMONSTRATING THE FIX ===")
+    print("Issue: treq.collect() should close HTTP transport when collector throws exception")
+    print()
+    
+    # Setup mock response like in actual usage
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 1000  # Large response we want to stop reading
+    
+    # Wrap like treq does internally
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a "length-constrained" collector like mentioned in the issue
+    # This simulates detecting a response that's too large/malicious
+    max_size = 100
+    current_size = 0
+    
+    def length_limited_collector(data):
+        nonlocal current_size
+        current_size += len(data)
+        print(f"Received {len(data)} bytes, total: {current_size}/{max_size}")
+        
+        if current_size > max_size:
+            raise ValueError(f"Response too large! Max {max_size} bytes allowed")
+        # Process data normally...
+        print(f"  Processing: {data[:20]}{'...' if len(data) > 20 else ''}")
+    
+    # Call collect
+    print("Calling treq.collect() with length-limited collector...")
+    d = collect(buffered_response, length_limited_collector)
+    
+    # Setup transport tracking
+    transport = mock.Mock()
+    protocol.makeConnection(transport)
+    
+    print("\nSimulating data reception from HTTP server...")
+    
+    # Receive some valid data first
+    protocol.dataReceived(b"This is valid data ")
+    protocol.dataReceived(b"that fits within our limit.")
+    
+    print("\nNow receiving data that exceeds our limit...")
+    try:
+        # This should trigger our length constraint and close the transport
+        protocol.dataReceived(b"This extra data pushes us over the limit and should trigger transport closure!")
+    except Exception as e:
+        print(f"Exception caught in direct call: {e}")
+    
+    print(f"\nResults:")
+    print(f"  Transport loseConnection called: {transport.loseConnection.called}")
+    print(f"  Transport close call count: {transport.loseConnection.call_count}")
+    print(f"  Deferred called: {d.called}")
+    
+    if d.called:
+        result = d.result
+        if hasattr(result, 'type'):  # It's a Failure
+            print(f"  Deferred failed with: {result.type.__name__}: {result.value}")
+        else:
+            print(f"  Deferred result: {result}")
+    
+    print()
+    if transport.loseConnection.called and d.called:
+        print("✅ SUCCESS: Fix working correctly!")
+        print("   - Transport was closed to prevent further data waste")
+        print("   - Deferred properly failed with collector exception")
+        print("   - This prevents resource waste and handles malicious/large responses")
+    else:
+        print("❌ FAILURE: Fix not working")
+        
+
+if __name__ == "__main__":
+    demonstrate_fix()

@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+
+import pandas as pd
+import sys
+import os
+
+# Add the current directory to Python path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from genie_registry.clinical import _check_int_year_consistency
+
+# Let me create a debug version of the function to see what's happening
+def debug_check_int_year_consistency(
+    clinicaldf: pd.DataFrame, cols: list, string_vals: list
+):
+    """Debug version to trace execution"""
+    print("=== DEBUG FUNCTION EXECUTION ===")
+    
+    interval_col = ""
+    year_col = ""
+    for col in cols:
+        interval_col = col if col.startswith("INT") else interval_col
+        year_col = col if col.startswith("YEAR") else year_col
+        if not True:  # Skipping existence check for debug
+            return ""
+
+    print(f"interval_col: {interval_col}")
+    print(f"year_col: {year_col}")
+    
+    is_text_inconsistent = False
+    
+    unknown_allowed = False
+    if "Unknown" in string_vals:
+        print("Processing Unknown handling...")
+        
+        interval_is_unknown = clinicaldf[interval_col] == "Unknown"
+        year_is_unknown = clinicaldf[year_col] == "Unknown"
+        
+        def is_realistic_year(value):
+            from genie import process_functions
+            if process_functions.checkInt(value):
+                year_val = int(float(value))
+                return 1900 <= year_val <= 2100
+            return False
+        
+        def is_realistic_interval(value):
+            from genie import process_functions
+            if process_functions.checkInt(value):
+                interval_val = int(float(value))
+                return 0 <= interval_val <= 100000
+            return False
+        
+        year_realistic_where_interval_unknown = (
+            interval_is_unknown & 
+            ~year_is_unknown & 
+            clinicaldf[year_col].apply(lambda x: is_realistic_year(x) or str(x) in [">89", "<18"])
+        )
+        
+        interval_realistic_where_year_unknown = (
+            year_is_unknown & 
+            ~interval_is_unknown & 
+            clinicaldf[interval_col].apply(lambda x: is_realistic_interval(x) or str(x) in [">32485", "<6570"])
+        )
+        
+        print("year_realistic_where_interval_unknown:", year_realistic_where_interval_unknown.tolist())
+        print("interval_realistic_where_year_unknown:", interval_realistic_where_year_unknown.tolist())
+        
+        if year_realistic_where_interval_unknown.any() or interval_realistic_where_year_unknown.any():
+            unknown_allowed = True
+            print("Unknown pattern IS allowed")
+            
+            allowed_rows = (
+                year_realistic_where_interval_unknown | 
+                interval_realistic_where_year_unknown |
+                (interval_is_unknown & year_is_unknown)
+            )
+            
+            print("allowed_rows:", allowed_rows.tolist())
+            
+            temp_df = clinicaldf[~allowed_rows].copy() if len(clinicaldf[~allowed_rows]) > 0 else pd.DataFrame(columns=cols)
+            print("temp_df shape:", temp_df.shape)
+        else:
+            print("Unknown pattern is NOT allowed")
+            temp_df = clinicaldf
+    else:
+        temp_df = clinicaldf
+
+    print(f"unknown_allowed: {unknown_allowed}")
+    print(f"temp_df length: {len(temp_df)}")
+    
+    # Text consistency check
+    if len(temp_df) > 0 and "Unknown" in string_vals and unknown_allowed:
+        print("Applying filtered text consistency check...")
+        for str_val in string_vals:
+            if str_val == "Unknown":
+                print(f"Skipping Unknown due to allowance")
+                continue
+                
+            n_str = (temp_df[cols] == str_val).sum(axis=1)
+            print(f"Checking string value '{str_val}': n_str={n_str.tolist()}")
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                is_text_inconsistent = True
+                print(f"Text inconsistency detected with '{str_val}'")
+    else:
+        print("Applying original text consistency check...")
+        for str_val in string_vals:
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            print(f"Checking string value '{str_val}': n_str={n_str.tolist()}")
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                is_text_inconsistent = True
+                print(f"Text inconsistency detected with '{str_val}'")
+
+    print(f"is_text_inconsistent: {is_text_inconsistent}")
+    
+    # Redaction consistency check
+    is_redacted_int_89 = clinicaldf[interval_col] == ">32485"
+    is_redacted_year_89 = clinicaldf[year_col] == ">89"
+    is_redacted_int = clinicaldf[interval_col] == "<6570"
+    is_redacted_year = clinicaldf[year_col] == "<18"
+    
+    redaction_mismatch1 = (is_redacted_int != is_redacted_year)
+    redaction_mismatch2 = (is_redacted_int_89 != is_redacted_year_89)
+    
+    print(f"Redaction mismatches type 1: {redaction_mismatch1.tolist()}")
+    print(f"Redaction mismatches type 2: {redaction_mismatch2.tolist()}")
+    
+    is_redaction_inconsistent = False
+    if any(redaction_mismatch1) or any(redaction_mismatch2):
+        is_redaction_inconsistent = True
+        print("Redaction inconsistency detected")
+
+    print(f"is_redaction_inconsistent: {is_redaction_inconsistent}")
+
+    col_strs = ", ".join(cols)
+    if is_text_inconsistent and is_redaction_inconsistent:
+        return (
+            "Patient: you have inconsistent redaction and text "
+            f"values in {col_strs}.\n"
+        )
+    if is_redaction_inconsistent:
+        return f"Patient: you have inconsistent redaction values in {col_strs}.\n"
+    if is_text_inconsistent:
+        return f"Patient: you have inconsistent text values in {col_strs}.\n"
+
+    return ""
+
+def test_debug():
+    test_df = pd.DataFrame({
+        "YEAR_DEATH": [2020, 2019, "Unknown"],
+        "INT_DOD": ["Unknown", "Unknown", "Unknown"]
+    })
+    
+    print("Testing with realistic years:")
+    result = debug_check_int_year_consistency(
+        clinicaldf=test_df,
+        cols=["YEAR_DEATH", "INT_DOD"],
+        string_vals=["Not Collected", "Unknown", "Not Applicable", "Not Released"]
+    )
+    print(f"Result: '{result}'")
+
+if __name__ == "__main__":
+    test_debug()

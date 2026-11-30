@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Reproduction script to demonstrate the session cookie path issue.
+This script shows that session cookies currently use '/' path even when
+the application is submounted.
+"""
+
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route, Router
+from starlette.testclient import TestClient
+
+
+def view_session(request):
+    return JSONResponse({"session": request.session})
+
+
+async def update_session(request):
+    data = await request.json()
+    request.session.update(data)
+    return JSONResponse({"session": request.session})
+
+
+def create_main_app():
+    """Create the main application with session middleware."""
+    app = Starlette()
+    app.add_route("/view_session", view_session)
+    app.add_route("/update_session", update_session, methods=["POST"])
+    return app
+
+
+def test_current_behavior():
+    """Test the current behavior - session cookies should use root_path."""
+    print("=== Testing Current Behavior ===")
+    
+    # Create main app with session middleware
+    main_app = create_main_app()
+    main_app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    
+    # Mount it under /api/v1
+    mounted_app = Router([
+        Mount("/api/v1", app=main_app)
+    ])
+    
+    client = TestClient(mounted_app)
+    
+    # Update session - this should create a cookie with proper path
+    response = client.post("/api/v1/update_session", json={"key": "value"})
+    print(f"Response status: {response.status_code}")
+    print(f"Response JSON: {response.json()}")
+    
+    # Check the Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    import re
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        if cookie_path == "/":
+            print("❌ ISSUE CONFIRMED: Cookie path is '/' instead of '/api/v1'")
+        else:
+            print("✅ Cookie path is correctly set")
+    else:
+        print("⚠️  No path found in cookie")
+
+
+def test_with_root_path():
+    """Test with explicit root_path in TestClient."""
+    print("\n=== Testing with Root Path ===")
+    
+    # Create main app with session middleware  
+    main_app = create_main_app()
+    main_app.add_middleware(SessionMiddleware, secret_key="test-secret")
+    
+    # Mount it under /api/v1
+    mounted_app = Router([
+        Mount("/api/v1", app=main_app)
+    ])
+    
+    # Test with explicit root_path
+    client = TestClient(mounted_app, root_path="/api/v1")
+    
+    # Update session - this should create a cookie with proper path
+    response = client.post("/api/v1/update_session", json={"key": "value"})
+    print(f"Response status: {response.status_code}")
+    print(f"Response JSON: {response.json()}")
+    
+    # Check the Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Extract path from cookie
+    import re
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    if path_match:
+        cookie_path = path_match.group(1)
+        print(f"Cookie path: {cookie_path}")
+        if cookie_path == "/":
+            print("❌ ISSUE CONFIRMED: Cookie path is '/' instead of '/api/v1' or root_path")
+        else:
+            print("✅ Cookie path is correctly set")
+    else:
+        print("⚠️  No path found in cookie")
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_with_root_path()

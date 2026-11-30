@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the MASKING POLICY parsing issue in CREATE VIEW statements.
+"""
+
+import sqlglot
+from sqlglot import exp
+
+def test_masking_policy_cases():
+    """Test various masking policy scenarios to isolate the issue."""
+    
+    test_cases = [
+        # Case 1: Working CREATE TABLE with simple masking policy (from existing tests)
+        {
+            "name": "CREATE TABLE with simple masking policy",
+            "query": "CREATE TABLE t (id INT MASKING POLICY p)",
+            "should_work": True
+        },
+        
+        # Case 2: Working CREATE TABLE without type but simple masking policy
+        {
+            "name": "CREATE TABLE without type, simple masking policy",
+            "query": "CREATE TABLE t (id MASKING POLICY p)",
+            "should_work": True  # This actually works according to our earlier test
+        },
+        
+        # Case 3: Failing case - CREATE VIEW with complex masking policy path
+        {
+            "name": "CREATE VIEW with complex masking policy path (original issue)",
+            "query": """create or replace view DB.SCHEMA.USERS_VW(
+ ID,
+ FIRST_NAME MASKING POLICY DB.SCHEMA.PII
+) as
+select  $1::int as id, 
+        $2::varchar as first_name
+from @datalake/users.csv
+( FILE_FORMAT => 'csv_for_doublequote')
+;""",
+            "should_work": False  # Currently fails
+        },
+        
+        # Case 4: Simpler CREATE VIEW case
+        {
+            "name": "Simple CREATE VIEW with complex masking policy path",
+            "query": "CREATE VIEW v (id MASKING POLICY DB.SCHEMA.PII) AS SELECT 1",
+            "should_work": False  # Currently fails
+        },
+        
+        # Case 5: CREATE TABLE with complex masking policy path (should also fail)
+        {
+            "name": "CREATE TABLE with complex masking policy path",
+            "query": "CREATE TABLE t (id MASKING POLICY DB.SCHEMA.PII)",
+            "should_work": False  # Currently fails
+        },
+        
+        # Case 6: Working CREATE VIEW without masking policy
+        {
+            "name": "CREATE VIEW without masking policy (control)",
+            "query": "CREATE VIEW v (id, name) AS SELECT 1, 'test'",
+            "should_work": True
+        }
+    ]
+    
+    results = []
+    
+    for case in test_cases:
+        print(f"\n=== Testing: {case['name']} ===")
+        print(f"Query: {case['query']}")
+        
+        try:
+            result = sqlglot.parse(case['query'], sqlglot.Dialects.SNOWFLAKE)
+            print("✓ SUCCESS: Parse succeeded")
+            
+            # Print basic structure
+            if result:
+                print(f"Parsed as: {result[0]}")
+                
+            results.append({
+                "name": case["name"],
+                "success": True,
+                "expected": case["should_work"],
+                "result": result
+            })
+            
+        except Exception as e:
+            print(f"✗ FAILED: {e}")
+            results.append({
+                "name": case["name"],
+                "success": False,
+                "expected": case["should_work"],
+                "error": str(e)
+            })
+    
+    # Summary
+    print("\n" + "="*60)
+    print("SUMMARY")
+    print("="*60)
+    
+    passed = 0
+    failed = 0
+    
+    for result in results:
+        expected = result["expected"]
+        success = result["success"]
+        
+        if expected == success:
+            status = "✓ PASS"
+            passed += 1
+        else:
+            status = "✗ FAIL"
+            failed += 1
+            
+        print(f"{status}: {result['name']}")
+        if expected != success:
+            print(f"    Expected: {'success' if expected else 'failure'}")
+            print(f"    Got: {'success' if success else 'failure'}")
+    
+    print(f"\nTotal: {passed} passed, {failed} failed")
+    return failed == 0
+
+if __name__ == "__main__":
+    success = test_masking_policy_cases()
+    exit(0 if success else 1)

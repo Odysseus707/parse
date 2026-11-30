@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Test that the mkdir optimization is working correctly
+"""
+
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+from src.borgstore.store import Store
+from src.borgstore.backends.posixfs import PosixFS
+
+
+def count_mkdir_calls():
+    """Test that mkdir calls are minimized with the new approach"""
+    
+    print("=== Testing Mkdir Call Optimization ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store")
+        backend.precreate_dirs = False  # New optimized behavior
+        
+        # Patch mkdir to count calls
+        original_mkdir = backend.__class__.mkdir
+        mkdir_call_count = {'count': 0}
+        
+        def counting_mkdir(self, name):
+            mkdir_call_count['count'] += 1
+            print(f"     mkdir called for: {name}")
+            return original_mkdir(self, name)
+        
+        store = Store(backend=backend, levels={"data": [0, 1, 2]})
+        
+        print("1. Creating store (should make 0 mkdir calls)...")
+        mkdir_call_count['count'] = 0
+        with patch.object(backend.__class__, 'mkdir', side_effect=counting_mkdir.__get__(backend, backend.__class__)):
+            store.create()
+            print(f"   Mkdir calls during store creation: {mkdir_call_count['count']}")
+        
+        print("2. Opening store...")
+        store.open()
+        
+        print("3. First store operation (should make 1 mkdir call for directory creation)...")
+        mkdir_call_count['count'] = 0
+        with patch.object(backend.__class__, 'mkdir', side_effect=counting_mkdir.__get__(backend, backend.__class__)):
+            store.store("data/abcdef1234567890", b"first test data")
+            print(f"   Mkdir calls for first store: {mkdir_call_count['count']}")
+        
+        print("4. Second store operation to same directory (should make 0 mkdir calls)...")
+        mkdir_call_count['count'] = 0
+        with patch.object(backend.__class__, 'mkdir', side_effect=counting_mkdir.__get__(backend, backend.__class__)):
+            store.store("data/abcdef0987654321", b"second test data")
+            print(f"   Mkdir calls for second store: {mkdir_call_count['count']}")
+            
+        print("5. Third store operation to different directory (should make 1 mkdir call)...")
+        mkdir_call_count['count'] = 0
+        with patch.object(backend.__class__, 'mkdir', side_effect=counting_mkdir.__get__(backend, backend.__class__)):
+            store.store("data/1234567890abcdef", b"third test data")
+            print(f"   Mkdir calls for third store: {mkdir_call_count['count']}")
+        
+        store.close()
+
+
+def test_move_operations():
+    """Test that move operations also benefit from the optimization"""
+    
+    print("\n=== Testing Move Operation Optimization ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store_move")
+        backend.precreate_dirs = False
+        
+        # Patch mkdir to count calls
+        original_mkdir = backend.__class__.mkdir
+        mkdir_call_count = {'count': 0}
+        
+        def counting_mkdir(self, name):
+            mkdir_call_count['count'] += 1
+            print(f"     mkdir called for: {name}")
+            return original_mkdir(self, name)
+        
+        store = Store(backend=backend, levels={"data": [0, 1]})
+        
+        store.create()
+        with store:
+            print("1. Store initial data...")
+            store.store("data/abcdef1234567890", b"initial data")
+            
+            print("2. Move to new directory (should trigger mkdir)...")
+            mkdir_call_count['count'] = 0
+            with patch.object(backend.__class__, 'mkdir', side_effect=counting_mkdir.__get__(backend, backend.__class__)):
+                store.move("data/abcdef1234567890", "data/moved_data")
+                print(f"   Mkdir calls for move: {mkdir_call_count['count']}")
+                
+            print("3. Move to same directory (should not trigger mkdir)...")
+            mkdir_call_count['count'] = 0
+            with patch.object(backend.__class__, 'mkdir', side_effect=counting_mkdir.__get__(backend, backend.__class__)):
+                store.move("data/moved_data", "data/another_name")
+                print(f"   Mkdir calls for second move: {mkdir_call_count['count']}")
+
+
+def compare_old_vs_new():
+    """Compare old approach vs new approach"""
+    
+    print("\n=== Comparing Old vs New Approach ===")
+    
+    # Test old approach (precreate_dirs=True)
+    print("Old approach (precreate_dirs=True):")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store_old")
+        backend.precreate_dirs = True  # Old behavior
+        
+        store = Store(backend=backend, levels={"data": [0, 1]})  # Small nesting for reasonable test time
+        
+        import time
+        start = time.time()
+        store.create()  # This creates all directories upfront
+        old_create_time = time.time() - start
+        print(f"   Store creation time: {old_create_time:.3f}s (creates many directories upfront)")
+        
+        with store:
+            start = time.time()
+            store.store("data/abcdef1234567890", b"test")
+            old_store_time = time.time() - start
+            print(f"   First store time: {old_store_time:.6f}s (minimal mkdir)")
+    
+    # Test new approach (precreate_dirs=False with optimization)
+    print("New approach (precreate_dirs=False with optimization):")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        backend = PosixFS(Path(tmpdir) / "store_new")
+        backend.precreate_dirs = False  # New behavior
+        
+        store = Store(backend=backend, levels={"data": [0, 1]})
+        
+        import time
+        start = time.time()
+        store.create()  # Fast - no directory creation
+        new_create_time = time.time() - start
+        print(f"   Store creation time: {new_create_time:.3f}s (fast - no directory creation)")
+        
+        with store:
+            start = time.time()
+            store.store("data/abcdef1234567890", b"test")
+            new_first_store_time = time.time() - start
+            print(f"   First store time: {new_first_store_time:.6f}s (creates directory on demand)")
+            
+            start = time.time()
+            store.store("data/1234567890abcdef", b"test2")
+            new_second_store_time = time.time() - start
+            print(f"   Second store time: {new_second_store_time:.6f}s (directory exists, no mkdir)")
+
+
+if __name__ == "__main__":
+    count_mkdir_calls()
+    test_move_operations()
+    compare_old_vs_new()

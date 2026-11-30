@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Debug script to understand the wraps issue."""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from pint import UnitRegistry
+
+# Create a unit registry
+ureg = UnitRegistry()
+
+# Add mM unit if it doesn't exist (as mentioned in the issue)
+try:
+    ureg.mM
+except:
+    ureg.define('mM = millimole/liter')
+
+print("=== Creating function with wraps ===")
+print("Decorator args: ureg.M, (ureg.degC, ureg.M, ureg.M)")
+
+# Let's trace what happens inside _parse_wrap_args
+from pint.registry_helpers import _parse_wrap_args, _to_units_container
+
+args = (ureg.degC, ureg.M, ureg.M)
+print(f"Input args: {args}")
+
+# Convert args to units containers
+args_as_uc = [_to_units_container(arg, ureg) for arg in args]
+print(f"Args as units containers: {args_as_uc}")
+
+# Let's manually trace _parse_wrap_args logic
+defs_args = set()
+defs_args_ndx = set()
+dependent_args_ndx = set() 
+unit_args_ndx = set()
+
+for ndx, (arg, is_ref) in enumerate(args_as_uc):
+    print(f"Processing arg {ndx}: {arg}, is_ref={is_ref}")
+    if arg is None:
+        print(f"  -> Skipping None arg at index {ndx}")
+        continue
+    elif is_ref:
+        print(f"  -> Reference arg at index {ndx}")
+        if len(arg) == 1:
+            [(key, value)] = arg.items()
+            if value == 1 and key not in defs_args:
+                print(f"  -> Definition arg: {key}")
+                defs_args.add(key)
+                defs_args_ndx.add(ndx)
+                args_as_uc[ndx] = (key, True)
+            else:
+                print(f"  -> Dependent arg")
+                dependent_args_ndx.add(ndx)
+        else:
+            print(f"  -> Complex dependent arg")  
+            dependent_args_ndx.add(ndx)
+    else:
+        print(f"  -> Unit arg at index {ndx}")
+        unit_args_ndx.add(ndx)
+
+print(f"defs_args: {defs_args}")
+print(f"defs_args_ndx: {defs_args_ndx}")
+print(f"dependent_args_ndx: {dependent_args_ndx}")
+print(f"unit_args_ndx: {unit_args_ndx}")
+
+# Now test the actual function
+@ureg.wraps(ureg.M, (ureg.degC, ureg.M, ureg.M))
+def test_func(temperature, CO2, NaCl_conc=None):
+    print(f"Inside test_func: temp={temperature}, CO2={CO2}, NaCl={NaCl_conc}")
+    return 1.0
+
+print("\n=== Testing function calls ===")
+
+temp = ureg.Quantity(12, ureg.degC)
+co2 = 1 * ureg.mM
+nacl = 0.1 * ureg.mM
+
+print(f"Arguments: temp={temp}, co2={co2}, nacl={nacl}")
+
+print("\n1. Calling with 3 arguments:")
+try:
+    result = test_func(temp, co2, nacl)
+    print(f"SUCCESS: {result}")
+except Exception as e:
+    print(f"ERROR: {e}")
+    import traceback
+    traceback.print_exc()
+
+print("\n2. Calling with 2 arguments:")  
+try:
+    result = test_func(temp, co2)
+    print(f"SUCCESS: {result}")
+except Exception as e:
+    print(f"ERROR: {e}")
+    import traceback
+    traceback.print_exc()

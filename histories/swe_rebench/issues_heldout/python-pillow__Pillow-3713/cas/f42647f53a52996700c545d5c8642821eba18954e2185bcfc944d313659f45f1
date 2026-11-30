@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for the TIFF seeking fix
+"""
+
+from PIL import Image
+import tempfile
+import os
+
+
+def create_test_tiff(num_frames=4):
+    """Create a multipage TIFF for testing"""
+    frames = []
+    colors = [
+        (0, 0, 0),      # Black
+        (100, 100, 100), # Gray
+        (200, 200, 200), # Light gray
+        (50, 50, 50)     # Dark gray
+    ]
+    
+    for i in range(num_frames):
+        color = colors[i % len(colors)]
+        img = Image.new('RGB', (5, 5), color)
+        frames.append(img)
+    
+    temp_file = tempfile.NamedTemporaryFile(suffix='.tiff', delete=False)
+    temp_file.close()
+    
+    frames[0].save(temp_file.name, save_all=True, append_images=frames[1:])
+    return temp_file.name
+
+
+def test_backward_forward_pattern():
+    """Test the specific bug pattern: forward -> backward -> forward"""
+    tiff_path = create_test_tiff(4)
+    
+    try:
+        im = Image.open(tiff_path)
+        print("=== Backward/Forward Pattern Test ===")
+        
+        # Test pattern: 0 -> 2 -> 1 -> 3
+        pattern = [0, 2, 1, 3]
+        expected_colors = [(0, 0, 0), (200, 200, 200), (100, 100, 100), (50, 50, 50)]
+        
+        for i, (frame_num, expected_color) in enumerate(zip(pattern, expected_colors)):
+            print(f"Step {i+1}: Seek to frame {frame_num}")
+            im.seek(frame_num)
+            pixel = im.convert('RGB').getpixel((0, 0))
+            print(f"  Got: {pixel}, Expected: {expected_color}")
+            
+            if pixel != expected_color:
+                print(f"  ✗ FAILED")
+                return False
+            else:
+                print(f"  ✓ PASSED")
+        
+        print("✓ Backward/Forward pattern test PASSED")
+        return True
+        
+    finally:
+        os.unlink(tiff_path)
+
+
+def test_multiple_backwards():
+    """Test multiple backward seeks"""
+    tiff_path = create_test_tiff(3)
+    
+    try:
+        im = Image.open(tiff_path)
+        print("\n=== Multiple Backward Seeks Test ===")
+        
+        # Pattern: 0 -> 1 -> 2 -> 0 -> 1 -> 0
+        pattern = [0, 1, 2, 0, 1, 0]
+        expected_colors = [(0, 0, 0), (100, 100, 100), (200, 200, 200), 
+                          (0, 0, 0), (100, 100, 100), (0, 0, 0)]
+        
+        for i, (frame_num, expected_color) in enumerate(zip(pattern, expected_colors)):
+            print(f"Step {i+1}: Seek to frame {frame_num}")
+            im.seek(frame_num)
+            pixel = im.convert('RGB').getpixel((0, 0))
+            print(f"  Got: {pixel}, Expected: {expected_color}")
+            
+            if pixel != expected_color:
+                print(f"  ✗ FAILED")
+                return False
+            else:
+                print(f"  ✓ PASSED")
+        
+        print("✓ Multiple backward seeks test PASSED")
+        return True
+        
+    finally:
+        os.unlink(tiff_path)
+
+
+def test_edge_cases():
+    """Test edge cases"""
+    tiff_path = create_test_tiff(3)
+    
+    try:
+        im = Image.open(tiff_path)
+        print("\n=== Edge Cases Test ===")
+        
+        # Test 1: Immediate backward seek (0 -> 0)
+        print("Test 1: Immediate backward seek")
+        im.seek(0)  # Start at 0
+        im.seek(0)  # Stay at 0
+        pixel = im.convert('RGB').getpixel((0, 0))
+        if pixel != (0, 0, 0):
+            print("  ✗ FAILED")
+            return False
+        print("  ✓ PASSED")
+        
+        # Test 2: Seek to same frame multiple times
+        print("Test 2: Repeated seeks to same frame")
+        for _ in range(3):
+            im.seek(1)
+            pixel = im.convert('RGB').getpixel((0, 0))
+            if pixel != (100, 100, 100):
+                print("  ✗ FAILED")
+                return False
+        print("  ✓ PASSED")
+        
+        # Test 3: Normal forward sequence after complex seeks
+        print("Test 3: Normal sequence")
+        for i in range(3):
+            im.seek(i)
+            expected_colors = [(0, 0, 0), (100, 100, 100), (200, 200, 200)]
+            pixel = im.convert('RGB').getpixel((0, 0))
+            if pixel != expected_colors[i]:
+                print("  ✗ FAILED")
+                return False
+        print("  ✓ PASSED")
+        
+        print("✓ Edge cases test PASSED")
+        return True
+        
+    finally:
+        os.unlink(tiff_path)
+
+
+def test_original_bug_case():
+    """Test the exact case reported in the bug"""
+    tiff_path = create_test_tiff(3)
+    
+    try:
+        im = Image.open(tiff_path)
+        print("\n=== Original Bug Case Test ===")
+        print("Pattern: 0 -> 1 -> 0 -> 2")
+        
+        pattern = [0, 1, 0, 2]
+        expected_colors = [(0, 0, 0), (100, 100, 100), (0, 0, 0), (200, 200, 200)]
+        
+        for i, (frame_num, expected_color) in enumerate(zip(pattern, expected_colors)):
+            print(f"Step {i+1}: Seek to frame {frame_num}")
+            im.seek(frame_num)
+            pixel = im.convert('RGB').getpixel((0, 0))
+            print(f"  Got: {pixel}, Expected: {expected_color}")
+            
+            if pixel != expected_color:
+                print(f"  ✗ FAILED - This was the original bug!")
+                return False
+            else:
+                print(f"  ✓ PASSED")
+        
+        # Final verification
+        final_frame = im.tell()
+        final_pixel = im.convert('RGB').getpixel((0, 0))
+        print(f"Final state: Frame {final_frame}, Pixel {final_pixel}")
+        print("Should be: Frame 2, Pixel (200, 200, 200)")
+        
+        if final_frame == 2 and final_pixel == (200, 200, 200):
+            print("✓ Original bug case FIXED")
+            return True
+        else:
+            print("✗ Original bug case STILL FAILS")
+            return False
+        
+    finally:
+        os.unlink(tiff_path)
+
+
+if __name__ == "__main__":
+    print("Running comprehensive TIFF seeking tests...\n")
+    
+    all_passed = True
+    all_passed &= test_backward_forward_pattern()
+    all_passed &= test_multiple_backwards()
+    all_passed &= test_edge_cases()
+    all_passed &= test_original_bug_case()
+    
+    print("\n" + "="*50)
+    if all_passed:
+        print("🎉 ALL TESTS PASSED - Bug is fixed!")
+        exit(0)
+    else:
+        print("❌ SOME TESTS FAILED")
+        exit(1)

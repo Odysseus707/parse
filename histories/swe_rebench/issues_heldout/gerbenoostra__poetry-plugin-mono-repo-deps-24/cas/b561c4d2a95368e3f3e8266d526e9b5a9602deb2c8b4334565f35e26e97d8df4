@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the pyproject.toml modification fix.
+"""
+
+import os
+import tempfile
+import shutil
+import tarfile
+from pathlib import Path
+
+def test_multiple_path_dependencies():
+    """Test with multiple path dependencies."""
+    
+    temp_dir = Path(tempfile.mkdtemp(prefix="edge_case_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create lib-a package
+        lib_a_dir = temp_dir / "lib-a"
+        lib_a_dir.mkdir()
+        (lib_a_dir / "pyproject.toml").write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "1.0.0"
+description = "Library A"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+        (lib_a_dir / "lib_a").mkdir()
+        (lib_a_dir / "lib_a" / "__init__.py").write_text('__version__ = "1.0.0"')
+
+        # Create lib-b package  
+        lib_b_dir = temp_dir / "lib-b"
+        lib_b_dir.mkdir()
+        (lib_b_dir / "pyproject.toml").write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-b"
+version = "2.0.0"
+description = "Library B"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+        (lib_b_dir / "lib_b").mkdir()
+        (lib_b_dir / "lib_b" / "__init__.py").write_text('__version__ = "2.0.0"')
+
+        # Create app that depends on both libraries via path dependencies
+        app_dir = temp_dir / "app"
+        app_dir.mkdir()
+        (app_dir / "pyproject.toml").write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "app"
+version = "1.2.0"
+description = "Application"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = {path = "../lib-a", develop = true}
+lib-b = {path = "../lib-b", develop = false}
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^7.0.0"
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build"]
+constraint = "~="
+""")
+        (app_dir / "app").mkdir()
+        (app_dir / "app" / "__init__.py").write_text('__version__ = "1.2.0"')
+
+        # Create lock files
+        os.chdir(lib_a_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+        
+        os.chdir(lib_b_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+        
+        os.chdir(app_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+
+        # Run build
+        print("Testing multiple path dependencies...")
+        result = os.system("poetry build --format sdist >/dev/null 2>&1")
+        if result != 0:
+            print("❌ Build failed")
+            return False
+
+        # Check sdist content
+        sdist_files = list((app_dir / "dist").glob("*.tar.gz"))
+        if not sdist_files:
+            print("❌ No sdist file found")
+            return False
+
+        extract_dir = temp_dir / "extracted"
+        extract_dir.mkdir()
+        
+        with tarfile.open(sdist_files[0], "r:gz") as tar:
+            tar.extractall(extract_dir)
+
+        extracted_dirs = [d for d in extract_dir.iterdir() if d.is_dir()]
+        if not extracted_dirs:
+            print("❌ No extracted directories found")
+            return False
+
+        sdist_pyproject = extracted_dirs[0] / "pyproject.toml"
+        if not sdist_pyproject.exists():
+            print("❌ pyproject.toml not found in sdist")
+            return False
+
+        content = sdist_pyproject.read_text()
+        print("SDist pyproject.toml content:")
+        print(content)
+
+        # Check that both path dependencies were replaced
+        if 'path = "../lib-a"' in content:
+            print("❌ lib-a path dependency not replaced")
+            return False
+            
+        if 'path = "../lib-b"' in content:
+            print("❌ lib-b path dependency not replaced")
+            return False
+
+        if 'lib-a = "~=' not in content and 'lib-a = "~=1.0.0"' not in content:
+            print("❌ lib-a not replaced with named dependency")
+            return False
+
+        if 'lib-b = "~=' not in content and 'lib-b = "~=2.0.0"' not in content:
+            print("❌ lib-b not replaced with named dependency")
+            return False
+
+        print("✅ Multiple path dependencies handled correctly")
+        return True
+
+    finally:
+        os.chdir("/")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+def test_no_path_dependencies():
+    """Test with no path dependencies - should not modify anything."""
+    
+    temp_dir = Path(tempfile.mkdtemp(prefix="no_path_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create package with no path dependencies
+        pkg_dir = temp_dir / "pkg"
+        pkg_dir.mkdir()
+        original_content = """[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "pkg"
+version = "1.0.0"
+description = "Package"
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+requests = "^2.28.0"
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build"]
+"""
+        pyproject_path = pkg_dir / "pyproject.toml"
+        pyproject_path.write_text(original_content)
+        
+        (pkg_dir / "pkg").mkdir()
+        (pkg_dir / "pkg" / "__init__.py").write_text('__version__ = "1.0.0"')
+
+        os.chdir(pkg_dir)
+        os.system("poetry lock >/dev/null 2>&1")
+
+        # Run build
+        print("Testing package with no path dependencies...")
+        result = os.system("poetry build --format sdist >/dev/null 2>&1")
+        if result != 0:
+            print("❌ Build failed")
+            return False
+
+        # Check that pyproject.toml is unchanged
+        final_content = pyproject_path.read_text()
+        if final_content != original_content:
+            print("❌ pyproject.toml was modified when it shouldn't have been")
+            return False
+
+        print("✅ Package with no path dependencies handled correctly")
+        return True
+
+    finally:
+        os.chdir("/")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    print("Testing edge cases...")
+    
+    test1_passed = test_multiple_path_dependencies()
+    test2_passed = test_no_path_dependencies()
+    
+    if test1_passed and test2_passed:
+        print("\n🎉 All edge case tests passed!")
+        exit(0)
+    else:
+        print("\n❌ Some edge case tests failed!")
+        exit(1)

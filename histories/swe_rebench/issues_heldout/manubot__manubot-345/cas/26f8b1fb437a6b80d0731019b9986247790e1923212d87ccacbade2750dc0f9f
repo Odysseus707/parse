@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the author name swapping issue in manubot cite ISBN processing.
+"""
+
+import json
+from unittest.mock import patch
+from manubot.cite.isbn import get_isbn_csl_item, get_isbn_csl_item_citoid
+
+
+def mock_get_isbn_csl_item_citoid_swapped(isbn):
+    """
+    Mock version that simulates the bug where names come in swapped from mediawiki.
+    This simulates the scenario where mediawiki returns [("given", "family")] 
+    instead of [("family", "given")].
+    """
+    # Simulate mediawiki data where names are in wrong order (given, family)
+    mediawiki_data = [{
+        "itemType": "book",
+        "title": "Authentiek leiderschap : een kwestie van wil en moed", 
+        "author": [
+            ("Bontje", "J.C.B."),  # Swapped: should be (family, given) but comes as (given, family)
+            ("Kirpestein", "J.W."),
+            ("Vreeswijk", "Willem")
+        ],
+        "date": "2005",
+        "publisher": "Spectrum",
+        "place": "Utrecht",
+        "edition": "1e dr",
+        "abstractNote": "Studie over leidinggeven in bedrijven, praktisch uitgewerkt door interviews met vooraanstaande leidinggevenden",
+        "source": ["WorldCat"],
+        "url": "https://www.worldcat.org/oclc/65941902"
+    }]
+    
+    # Call the original function but with mocked mediawiki data
+    import manubot.cite.isbn
+    
+    # We need to patch the response.json() to return our mock data
+    class MockResponse:
+        def json(self):
+            return mediawiki_data
+            
+    with patch('requests.get') as mock_get:
+        mock_get.return_value = MockResponse()
+        try:
+            return get_isbn_csl_item_citoid(isbn)
+        except Exception as e:
+            print(f"Error in citoid method: {e}")
+            raise
+
+
+def test_normal_behavior():
+    """Test the normal behavior - should work correctly."""
+    print("=== Testing Normal Behavior ===")
+    try:
+        result = get_isbn_csl_item('9789027416261')
+        print("SUCCESS: Got result from get_isbn_csl_item")
+        authors = result.get('author', [])
+        print(f"Number of authors: {len(authors)}")
+        for i, author in enumerate(authors):
+            print(f"Author {i+1}: family='{author.get('family')}', given='{author.get('given')}'")
+        
+        # Check if names look correct (family should be surname)
+        first_author = authors[0] if authors else {}
+        print(f"\nFirst author analysis:")
+        print(f"  Family name: '{first_author.get('family', 'MISSING')}'")  
+        print(f"  Given name: '{first_author.get('given', 'MISSING')}'")
+        
+        # In Dutch names, "Bontje" would be family name, "J.C.B." would be given name (initials)
+        # So family="Bontje", given="J.C.B." is CORRECT
+        family_correct = first_author.get('family') == 'Bontje'
+        given_correct = first_author.get('given') == 'J.C.B.'
+        
+        if family_correct and given_correct:
+            print("✓ Names appear to be in CORRECT order")
+        else:
+            print("✗ Names appear to be in WRONG order")
+            
+        return result
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def test_simulated_bug():
+    """Test with simulated bug where names come from citoid in wrong order."""
+    print("\n=== Testing Simulated Bug Scenario ===")
+    
+    # Temporarily replace the citoid function with our buggy version
+    import manubot.cite.isbn as isbn_module
+    
+    # Store original function
+    original_func = isbn_module.get_isbn_csl_item_citoid
+    
+    try:
+        # Replace with our mock that simulates the bug
+        isbn_module.get_isbn_csl_item_citoid = mock_get_isbn_csl_item_citoid_swapped
+        
+        # Now test with retrievers that will use our mock citoid function
+        result = get_isbn_csl_item('9789027416261')
+        print("SUCCESS: Got result with simulated bug")
+        
+        authors = result.get('author', [])
+        print(f"Number of authors: {len(authors)}")
+        for i, author in enumerate(authors):
+            print(f"Author {i+1}: family='{author.get('family')}', given='{author.get('given')}'")
+            
+        # Check if names are swapped (this would be the BUG)
+        first_author = authors[0] if authors else {}
+        print(f"\nFirst author analysis (BUGGY):")
+        print(f"  Family name: '{first_author.get('family', 'MISSING')}'")  
+        print(f"  Given name: '{first_author.get('given', 'MISSING')}'")
+        
+        # In the BUGGY case, "Bontje" would be in given field, "J.C.B." in family field
+        family_swapped = first_author.get('family') == 'Bontje'  # This should be family but isn't
+        given_swapped = first_author.get('given') == 'J.C.B.'    # This should be given but isn't
+        
+        # Actually, let me check what the BUGGY output would look like:
+        # Bug: given="Bontje", family="J.C.B." (swapped)
+        given_is_surname = first_author.get('given') == 'Bontje'  # BUG: surname in given field
+        family_is_initials = first_author.get('family') == 'J.C.B.'  # BUG: initials in family field
+        
+        if given_is_surname and family_is_initials:
+            print("✗ BUG CONFIRMED: Names are SWAPPED (surname in 'given', initials in 'family')")
+            return "BUG_REPRODUCED"
+        else:
+            print("? Bug not reproduced - names seem correct")
+            return "BUG_NOT_REPRODUCED"
+            
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return "ERROR"
+    finally:
+        # Restore original function
+        isbn_module.get_isbn_csl_item_citoid = original_func
+
+
+def main():
+    print("Reproducing ISBN author name swapping issue...")
+    print("=" * 50)
+    
+    # Test normal behavior first
+    normal_result = test_normal_behavior()
+    
+    # Test simulated bug
+    bug_status = test_simulated_bug()
+    
+    print(f"\nSUMMARY:")
+    print(f"- Normal behavior test completed")
+    print(f"- Bug simulation status: {bug_status}")
+
+
+if __name__ == "__main__":
+    main()

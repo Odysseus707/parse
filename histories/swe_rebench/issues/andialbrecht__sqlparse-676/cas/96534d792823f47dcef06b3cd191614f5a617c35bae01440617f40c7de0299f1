@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+
+import sqlparse
+from sqlparse import sql, tokens as T
+from sqlparse.filters.others import StripWhitespaceFilter
+
+# Parse the problematic SQL first
+sql_text = "SELECT extract(HOUR from from_unixtime(hour_ts) AT TIME ZONE 'America/Los_Angeles') from table"
+parsed_statements = sqlparse.parse(sql_text)
+original_stmt = parsed_statements[0]
+
+print("=== DEBUGGING THE FIX ===")
+
+# Find the parenthesis group containing our EXTRACT function
+def find_extract_parenthesis(stmt, depth=0):
+    if isinstance(stmt, sql.Parenthesis):
+        # Check if this looks like our EXTRACT parenthesis
+        flattened = list(stmt.flatten())
+        from_tokens = [t for t in flattened if str(t).lower() == 'from']
+        if len(from_tokens) >= 1 and any('from_unixtime' in str(t) for t in flattened):
+            return stmt
+    
+    if hasattr(stmt, 'get_sublists'):
+        for sub in stmt.get_sublists():
+            result = find_extract_parenthesis(sub, depth + 1)
+            if result:
+                return result
+    return None
+
+paren_group = find_extract_parenthesis(original_stmt)
+print(f"Found parenthesis group: {paren_group}")
+
+print("\nTokens before fix:")
+for i, token in enumerate(paren_group.tokens):
+    print(f"  [{i}]: {repr(token)} - {getattr(token, 'ttype', 'NO_TTYPE')} - '{token.value}'")
+
+# Apply the fixed strip whitespace filter just to this group
+strip_filter = StripWhitespaceFilter()
+
+# Let's manually trace through our new logic
+print("\n=== TRACING NEW LOGIC ===")
+tlist = paren_group
+print(f"Total tokens: {len(tlist.tokens)}")
+
+print("Finding last content index:")
+last_content_idx = None
+for i in range(len(tlist.tokens) - 2, 0, -1):  # Go backwards from second to last
+    print(f"  Checking index {i}: {repr(tlist.tokens[i])} - is_whitespace: {tlist.tokens[i].is_whitespace}")
+    if not tlist.tokens[i].is_whitespace:
+        last_content_idx = i
+        print(f"  Found last content at index {i}")
+        break
+
+print(f"Last content index: {last_content_idx}")
+
+if last_content_idx is not None:
+    print("Removing trailing whitespace:")
+    i = len(tlist.tokens) - 2  # Start from second to last token
+    while i > last_content_idx:
+        print(f"  Checking index {i}: {repr(tlist.tokens[i])} - is_whitespace: {tlist.tokens[i].is_whitespace}")
+        if tlist.tokens[i].is_whitespace:
+            print(f"  Removing whitespace at index {i}")
+            tlist.tokens.pop(i)
+        i -= 1
+
+print("\nTokens after fix logic:")
+for i, token in enumerate(paren_group.tokens):
+    print(f"  [{i}]: {repr(token)} - {getattr(token, 'ttype', 'NO_TTYPE')} - '{token.value}'")
+
+# Now test the full format
+print("\n=== TESTING FULL FORMAT ===")
+result = sqlparse.format(sql_text, reindent=True)
+print("Result:")
+print(repr(result))
+print(result)

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Corrected test script to verify the fix works correctly
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.internet.defer import Deferred
+from twisted.web.client import ResponseDone
+
+# Import treq content functions
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+def test_fix_with_real_flow():
+    """Test the fix with the real flow through collect()."""
+    
+    print("Testing fix with real flow through collect()...")
+    
+    # Create a mock response
+    response = mock.Mock()
+    protocol = None  # This will be the _BodyBufferingProtocol
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        # Set up a mock transport
+        proto.transport = mock.Mock()
+        proto.transport.abortConnection = mock.Mock()
+        proto.transport.loseConnection = mock.Mock()
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100  # Non-zero length
+    
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        print(f"failing_collector received: {data}")
+        raise RuntimeError("Intentional failure for testing!")
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    print(f"Protocol created: {protocol is not None}")
+    if protocol:
+        print(f"Protocol type: {type(protocol)}")
+        print(f"Protocol has original: {hasattr(protocol, 'original')}")
+        if hasattr(protocol, 'original'):
+            print(f"Original protocol type: {type(protocol.original)}")
+            # Manually set transport on the original _BodyCollector
+            protocol.original.transport = protocol.transport
+            print(f"Set transport on original: {protocol.original.transport}")
+    
+    # Simulate receiving data - this should trigger our fix
+    try:
+        print("Sending data to protocol...")
+        protocol.dataReceived(b'test chunk')
+        print("ERROR: Expected exception was not raised!")
+        return False
+    except RuntimeError as e:
+        print(f"SUCCESS: Caught expected exception: {e}")
+        
+    # Check if transport was closed
+    if protocol and protocol.transport:
+        abort_called = getattr(protocol.transport.abortConnection, 'called', False)
+        lose_called = getattr(protocol.transport.loseConnection, 'called', False)
+        
+        print(f"abortConnection called: {abort_called}")
+        print(f"loseConnection called: {lose_called}")
+        
+        if abort_called:
+            print("SUCCESS: transport.abortConnection() was called")
+            return True
+        elif lose_called:
+            print("SUCCESS: transport.loseConnection() was called (fallback)")
+            return True
+        else:
+            print("FAILURE: Transport was not closed")
+            return False
+    else:
+        print("FAILURE: No protocol or transport")
+        return False
+
+
+def test_direct_bodycollector():
+    """Test _BodyCollector directly with proper transport."""
+    
+    print("\nTesting _BodyCollector directly...")
+    
+    finished = Deferred()
+    
+    # Create a collector that throws an exception
+    def failing_collector(data):
+        print(f"failing_collector received: {data}")
+        raise RuntimeError("Intentional failure for testing!")
+    
+    # Create the BodyCollector
+    collector = _BodyCollector(finished, failing_collector)
+    
+    # Set up a mock transport properly
+    transport = mock.Mock()
+    transport.abortConnection = mock.Mock()
+    transport.loseConnection = mock.Mock()
+    collector.transport = transport
+    
+    print(f"Transport set: {collector.transport}")
+    
+    # Try calling dataReceived
+    try:
+        print("Calling dataReceived...")
+        collector.dataReceived(b'test data')
+        print("ERROR: No exception was raised!")
+        return False
+    except RuntimeError as e:
+        print(f"SUCCESS: Caught expected exception: {e}")
+    
+    # Check if transport methods were called
+    abort_called = getattr(transport.abortConnection, 'called', False)
+    lose_called = getattr(transport.loseConnection, 'called', False)
+    
+    print(f"abortConnection called: {abort_called}")
+    print(f"loseConnection called: {lose_called}")
+    
+    if abort_called:
+        print("SUCCESS: transport.abortConnection() was called")
+        return True
+    elif lose_called:
+        print("SUCCESS: transport.loseConnection() was called (fallback)")
+        return True
+    else:
+        print("FAILURE: Transport was not closed")
+        return False
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("Testing treq.collect() fix")
+    print("=" * 60)
+    
+    # Test direct approach first
+    direct_works = test_direct_bodycollector()
+    
+    # Test integrated approach
+    integrated_works = test_fix_with_real_flow()
+    
+    print("\n" + "=" * 60)
+    print(f"Direct _BodyCollector test: {'SUCCESS' if direct_works else 'FAILURE'}")
+    print(f"Integrated flow test: {'SUCCESS' if integrated_works else 'FAILURE'}")
+    
+    overall_success = direct_works and integrated_works
+    print(f"\nOverall result: {'SUCCESS' if overall_success else 'FAILURE'}")
+    print("=" * 60)

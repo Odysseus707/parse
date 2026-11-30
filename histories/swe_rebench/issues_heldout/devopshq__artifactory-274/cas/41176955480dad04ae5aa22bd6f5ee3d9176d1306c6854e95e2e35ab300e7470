@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+
+"""
+Reproduction script for the issue:
+`deploy_file` fails with "Unsupported archive extension" when specifying parameters and `explode_archive=True`
+"""
+
+import os
+import tempfile
+import subprocess
+import sys
+from unittest.mock import patch, MagicMock
+
+# Add the current directory to the path so we can import artifactory
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import ArtifactoryPath
+
+
+def test_deploy_file_with_explode_and_parameters():
+    """Test the problematic case from the issue description."""
+    
+    # Create a temporary directory for our test files
+    with tempfile.TemporaryDirectory() as temp_dir:
+        os.chdir(temp_dir)
+        
+        # Create a test file and tarball
+        subprocess.check_call(["touch", "test-file"])
+        subprocess.check_call(["tar", "cf", "test.tar", "test-file"])
+        
+        # Mock the accessor to avoid actual HTTP calls
+        with patch('artifactory.ArtifactoryAccessor') as mock_accessor_class:
+            mock_accessor = MagicMock()
+            mock_accessor_class.return_value = mock_accessor
+            mock_accessor.deploy.return_value = None
+            
+            # Create ArtifactoryPath (we won't actually connect)
+            artifactory_path = ArtifactoryPath(
+                "http://fake-artifactory/artifactory/test-repo/",
+                apikey="fake-api-key"
+            )
+            
+            # Replace the accessor with our mock
+            artifactory_path._accessor = mock_accessor
+            
+            try:
+                # This should trigger the issue
+                artifactory_path.deploy_file(
+                    "test.tar", 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                
+                # If we get here, the issue might be fixed
+                print("SUCCESS: deploy_file completed without error")
+                print("Mock deploy was called with:")
+                call_args = mock_accessor.deploy.call_args
+                print(f"  args: {call_args[0]}")
+                print(f"  kwargs: {call_args[1]}")
+                
+                # Check what URL would be constructed
+                path_obj = call_args[0][0]  # First positional argument
+                parameters = call_args[1].get('parameters', {})
+                print(f"  Path object: {path_obj}")
+                print(f"  Parameters: {parameters}")
+                
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+                return False
+                
+    return True
+
+
+def test_url_construction():
+    """Test how URLs are constructed with parameters."""
+    from artifactory import encode_matrix_parameters
+    
+    # Test the URL construction logic
+    base_url = "http://fake-artifactory/artifactory/test-repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    
+    # This is what happens in the deploy method
+    url = base_url
+    if parameters:
+        url += ";%s" % encode_matrix_parameters(parameters)
+    
+    print(f"Constructed URL: {url}")
+    
+    # Show what the parameters encoding produces
+    encoded_params = encode_matrix_parameters(parameters)
+    print(f"Encoded parameters: {encoded_params}")
+
+
+if __name__ == "__main__":
+    print("=== Testing URL Construction ===")
+    test_url_construction()
+    
+    print("\n=== Testing deploy_file Issue ===")
+    success = test_deploy_file_with_explode_and_parameters()
+    
+    if success:
+        print("\nTest completed successfully!")
+    else:
+        print("\nTest failed - issue reproduced!")
+        sys.exit(1)

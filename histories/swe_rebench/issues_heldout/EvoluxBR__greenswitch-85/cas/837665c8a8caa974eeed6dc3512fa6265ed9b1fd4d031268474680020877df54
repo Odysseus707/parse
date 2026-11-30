@@ -1,0 +1,104 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Simple script to reproduce the ESLProtocol.connect socket cleanup issue.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+class MockSocketClosedError(socket.error):
+    """Mock socket error indicating the socket is closed."""
+    def __init__(self):
+        super(MockSocketClosedError, self).__init__("Socket is closed")
+
+
+class TestOutboundSession(esl.OutboundSession):
+    """Test version that doesn't start event handlers automatically."""
+    def start_event_handlers(self):
+        # Don't start event handlers to avoid complications with mocks
+        pass
+
+
+def test_socket_cleanup_issue():
+    """
+    Demonstrate that when OutboundSession.connect() fails due to socket error,
+    the socket resources are not cleaned up.
+    """
+    print("Testing socket cleanup issue in OutboundSession.connect()...")
+    
+    # Create a mock socket that will raise an error on send
+    sock_mock = mock.MagicMock()
+    sock_mock.send.side_effect = MockSocketClosedError()
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = TestOutboundSession(client_address, sock_mock)
+    
+    # Override connected to True so send() won't raise NotConnectedError
+    session.connected = True
+    
+    print("Created OutboundSession with mock socket that fails on send()")
+    print(f"Initial socket close calls: {sock_mock.close.call_count}")
+    
+    # Try to connect - this should fail and demonstrate the issue
+    exception_caught = None
+    try:
+        print("Calling session.connect()...")
+        session.connect()
+        print("ERROR: connect() should have failed!")
+    except Exception as e:
+        exception_caught = e
+        print(f"Caught exception: {type(e).__name__}: {e}")
+        
+    # Check if socket was cleaned up
+    print(f"Final socket close calls: {sock_mock.close.call_count}")
+    
+    # The issue: socket resources are not cleaned up in the connect method
+    socket_closed_properly = sock_mock.close.called
+    
+    print(f"Socket closed in connect(): {socket_closed_properly}")
+    
+    if not socket_closed_properly:
+        print("ISSUE CONFIRMED: Socket resources were not cleaned up in connect()!")
+        print("This leads to CLOSE_WAIT state and file descriptor leaks.")
+        return True  # Issue reproduced
+    else:
+        print("Socket resources were properly cleaned up.")
+        return False  # Issue not present
+
+
+def show_current_connect_method():
+    """Show the current problematic connect method."""
+    print("\nCurrent OutboundSession.connect() method:")
+    print("```python")
+    print("def connect(self):")
+    print("    if self._outbound_connected:")
+    print("        return self.session_data")
+    print("")
+    print("    resp = self.send('connect')  # <-- ISSUE HERE")
+    print("    self.session_data = resp.headers")
+    print("    self._outbound_connected = True")
+    print("```")
+    print("If self.send('connect') raises an exception, socket cleanup never happens.")
+
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("Reproducing ESLProtocol.connect socket cleanup issue")
+    print("=" * 70)
+    
+    show_current_connect_method()
+    
+    print()
+    issue_exists = test_socket_cleanup_issue()
+    
+    print("\n" + "=" * 70)
+    if issue_exists:
+        print("RESULT: Issue reproduced successfully!")
+        print("The socket is not cleaned up when connect() fails.")
+    else:
+        print("RESULT: Issue not found - socket cleanup works correctly.")

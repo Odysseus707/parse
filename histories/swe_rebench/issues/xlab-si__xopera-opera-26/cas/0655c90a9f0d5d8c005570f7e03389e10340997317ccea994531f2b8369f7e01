@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+
+"""
+Detailed debug script to understand the exact path resolution issue.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from opera.parser import tosca
+from opera.parser.tosca.path import Path as TOSCAPath
+from opera.error import ParseError
+
+
+def debug_detailed_resolution():
+    """Debug the detailed path resolution process."""
+    
+    # Create the exact same structure as our failing test
+    temp_dir = tempfile.mkdtemp(prefix="debug_detailed_")
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create the CSAR structure
+        csar_dir = Path(temp_dir) / "my_csar"
+        csar_dir.mkdir()
+        
+        main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  csar.test.Application:
+    derived_from: tosca.nodes.SoftwareComponent
+    interfaces:
+      Standard:
+        operations:
+          create:
+            implementation: create_app.sh
+
+topology_template:
+  node_templates:
+    my_application:
+      type: csar.test.Application
+"""
+        
+        # Write files
+        main_file = csar_dir / "service.yaml"
+        main_file.write_text(main_template)
+        
+        create_script = csar_dir / "create_app.sh"
+        create_script.write_text("#!/bin/bash\necho 'Creating application...'")
+        
+        print(f"Directory structure:")
+        for root, dirs, files in os.walk(temp_dir):
+            level = root.replace(temp_dir, '').count(os.sep)
+            indent = ' ' * 2 * level
+            print(f"{indent}{os.path.basename(root)}/")
+            subindent = ' ' * 2 * (level + 1)
+            for file in files:
+                print(f"{subindent}{file}")
+        
+        print(f"\nFile locations:")
+        print(f"Main template: {main_file}")
+        print(f"Create script: {create_script}")
+        print(f"Script exists: {create_script.exists()}")
+        
+        # Test the resolution manually
+        print(f"\n=== Manual Path Resolution Test ===")
+        base_path = Path(temp_dir)  # /tmp/debug_detailed_XXX
+        template_name = Path("my_csar/service.yaml")
+        full_template_path = base_path / template_name  # /tmp/debug_detailed_XXX/my_csar/service.yaml
+        
+        print(f"Base path: {base_path}")
+        print(f"Template name: {template_name}")
+        print(f"Full template path: {full_template_path}")
+        print(f"Template dir: {full_template_path.parent}")
+        print(f"CSAR path (relative to base): {template_name.parent}")
+        
+        # Simulate what should happen:
+        # 1. Path gets prefixed with csar_path (my_csar)
+        # 2. Path gets resolved against base_path
+        test_path = TOSCAPath(Path("create_app.sh"), None)
+        print(f"\nOriginal path: {test_path.data}")
+        
+        # Step 1: prefix with csar path (what happens during parsing)
+        csar_path = template_name.parent  # my_csar
+        test_path.prefix_path(csar_path)
+        print(f"After prefixing with '{csar_path}': {test_path.data}")
+        
+        # Step 2: resolve against base path (what happens during validation)  
+        print(f"Resolving against base_path: {base_path}")
+        expected_full_path = base_path / test_path.data
+        print(f"Expected full path: {expected_full_path}")
+        print(f"File exists at expected path: {expected_full_path.exists()}")
+        
+        # Now test the actual TOSCA loading
+        print(f"\n=== Actual TOSCA Loading ===")
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            print(f"Current working directory: {os.getcwd()}")
+            ast = tosca.load(Path.cwd(), template_name)
+            print("SUCCESS: Loaded without error")
+        except ParseError as e:
+            print(f"FAILED with error: {e}")
+        finally:
+            os.chdir(original_cwd)
+            
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    debug_detailed_resolution()

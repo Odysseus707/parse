@@ -1,0 +1,83 @@
+#!/usr/bin/env python
+"""
+Final reproduction script that exactly replicates the issue.
+"""
+
+import sys
+import traceback
+from webob.request import Transcoder
+from webob.compat import PY2
+import cgi
+from io import BytesIO
+
+print(f"Python version: {sys.version}")
+print(f"PY2 = {PY2}")
+
+# Create the problematic multipart data
+body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+environ = {
+    'REQUEST_METHOD': 'POST',
+    'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+    'CONTENT_LENGTH': str(len(body)),
+}
+
+# Parse it with cgi.FieldStorage to get a field with name=None
+fs = cgi.FieldStorage(fp=BytesIO(body), environ=environ, keep_blank_values=True)
+
+print("\nFieldStorage parsed fields:")
+for i, field in enumerate(fs.list):
+    print(f"  Field {i}: name={repr(field.name)}, value={repr(field.value)}")
+
+# Now try to transcode it with WebOb's Transcoder
+transcoder = Transcoder('latin1')
+
+print(f"\nTranscoder properties:")
+print(f"  charset: {transcoder.charset}")
+print(f"  errors: {transcoder.errors}")
+print(f"  _trans: {transcoder._trans}")
+
+# Let's manually walk through what happens in transcode_fs
+print(f"\nWalking through transcode_fs logic:")
+
+# Check which decode function would be used
+if PY2:
+    def decode(b):
+        print(f"  PY2 decode called with: {repr(b)}")
+        return b.decode(transcoder.charset, transcoder.errors)
+else:
+    def decode(b):
+        print(f"  Python 3 decode called with: {repr(b)}")
+        return b
+
+print(f"Using {'PY2' if PY2 else 'Python 3'} decode function")
+
+# Try to decode field.name which is None
+field = fs.list[0]
+print(f"field.name = {repr(field.name)}")
+
+try:
+    print("Calling decode(field.name)...")
+    result = decode(field.name)
+    print(f"decode(field.name) returned: {repr(result)}")
+    
+    print("Assigning back to field.name...")
+    field.name = result
+    print(f"field.name is now: {repr(field.name)}")
+    
+except Exception as e:
+    print(f"ERROR during decode: {e}")
+    traceback.print_exc()
+
+# Now try the actual transcode_fs method
+print(f"\n--- Trying actual transcode_fs method ---")
+try:
+    result = transcoder.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+    print("SUCCESS: transcode_fs completed without error")
+except Exception as e:
+    print(f"ERROR in transcode_fs: {e}")
+    traceback.print_exc()

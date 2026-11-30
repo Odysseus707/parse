@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+More realistic test showing the actual issue with pip installs.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import sys
+import subprocess
+
+# Add the src directory to Python path so we can import briefcase
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+from unittest.mock import MagicMock
+
+
+class RealisticTestCommand(CreateCommand):
+    """Test command that simulates real pip behavior."""
+    
+    platform = 'linux'
+    output_format = 'appimage'
+    description = 'Realistic test create command'
+
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        
+        # Don't mock subprocess - we want real behavior for this test
+        import briefcase.integrations.subprocess
+        self.subprocess = briefcase.integrations.subprocess.Subprocess(self)
+
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+
+    def binary_path(self, app):
+        return self.platform_path / f'{app.app_name}.binary'
+
+    def distribution_path(self, app, packaging_format):
+        return self.platform_path / f'{app.app_name}.appimage'
+
+
+def simulate_old_install(app_packages_path):
+    """Simulate what happens when older versions were installed."""
+    app_packages_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create fake old dist-info directories
+    old_requests = app_packages_path / "requests-2.25.1.dist-info"
+    old_requests.mkdir()
+    (old_requests / "METADATA").write_text("Name: requests\nVersion: 2.25.1")
+    (old_requests / "RECORD").write_text("")
+    
+    old_urllib3 = app_packages_path / "urllib3-1.26.2.dist-info" 
+    old_urllib3.mkdir()
+    (old_urllib3 / "METADATA").write_text("Name: urllib3\nVersion: 1.26.2")
+    (old_urllib3 / "RECORD").write_text("")
+    
+    # Create some fake .so files
+    (app_packages_path / "example.so").write_text("old binary")
+    
+    print("Simulated old installation artifacts:")
+    for item in sorted(app_packages_path.iterdir()):
+        print(f"  {item.name}")
+
+
+def count_artifact_types(path):
+    """Count different types of artifacts."""
+    counts = {'dist_info': 0, 'so_files': 0, 'other_dirs': 0, 'other_files': 0}
+    
+    if not path.exists():
+        return counts
+        
+    for item in path.iterdir():
+        if item.is_dir() and item.name.endswith('.dist-info'):
+            counts['dist_info'] += 1
+        elif item.is_file() and item.name.endswith('.so'):
+            counts['so_files'] += 1  
+        elif item.is_dir():
+            counts['other_dirs'] += 1
+        else:
+            counts['other_files'] += 1
+            
+    return counts
+
+
+def main():
+    print("=== Realistic demonstration of artifact accumulation ===")
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        platform_path = base_path / "linux"
+        platform_path.mkdir()
+        
+        # Create an app config with a simple dependency
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='1.0.0',
+            description='Test App',
+            sources=['src/testapp'],
+            requires=['six==1.15.0']  # Use a specific old version
+        )
+        
+        # Create the test command
+        command = RealisticTestCommand(base_path=base_path, apps={'testapp': app})
+        
+        # Set up the bundle directory with briefcase.toml
+        bundle_path = command.bundle_path(app)
+        bundle_path.mkdir(parents=True)
+        
+        # Create briefcase.toml with path index
+        import toml
+        briefcase_toml = bundle_path / "briefcase.toml"
+        index = {
+            'paths': {
+                'app_path': 'app',
+                'app_packages_path': 'app_packages',
+                'support_path': 'support',
+            }
+        }
+        with open(briefcase_toml, 'w') as f:
+            toml.dump(index, f)
+        
+        # Get the app_packages path
+        app_packages_path = command.app_packages_path(app)
+        
+        print("Step 1: Simulate existing old installation")
+        simulate_old_install(app_packages_path)
+        old_counts = count_artifact_types(app_packages_path)
+        print(f"Initial artifact counts: {old_counts}\n")
+        
+        print("Step 2: Install new dependencies (this is where the issue occurs)")
+        try:
+            # This will install six==1.16.0 over the existing installation
+            # The old artifacts should remain!
+            app.requires = ['six==1.16.0']  # Newer version
+            command.install_app_dependencies(app)
+            
+            print("Installation completed successfully")
+            
+        except subprocess.CalledProcessError as e:
+            print(f"Installation failed (might be expected in test env): {e}")
+            return
+        except Exception as e:
+            print(f"Unexpected error: {e}")
+            return
+            
+        print("\nStep 3: Check what artifacts remain")
+        new_counts = count_artifact_types(app_packages_path)
+        print(f"Artifact counts after update: {new_counts}")
+        
+        print("\nDetailed contents:")
+        if app_packages_path.exists():
+            for item in sorted(app_packages_path.iterdir()):
+                marker = "<<< OLD" if "1.15" in str(item) or ("1.16" not in str(item) and any(x in str(item) for x in ["1.15", "old", "example.so"])) else ""
+                print(f"  {item.name} {marker}")
+                
+                # Show dist-info contents
+                if item.is_dir() and '.dist-info' in item.name:
+                    try:
+                        metadata_file = item / "METADATA"
+                        if metadata_file.exists():
+                            content = metadata_file.read_text()
+                            for line in content.split('\n')[:3]:  # First few lines
+                                if line.strip():
+                                    print(f"    {line}")
+                    except:
+                        pass
+                        
+        # The issue: old artifacts remain alongside new ones
+        if new_counts['dist_info'] > 1 or new_counts['so_files'] > 0:
+            print(f"\n=== ISSUE CONFIRMED ===")
+            print(f"Old artifacts were not cleaned up!")
+            print(f"dist-info directories: {old_counts['dist_info']} -> {new_counts['dist_info']}")
+            print(f".so files: {old_counts['so_files']} -> {new_counts['so_files']}")
+        else:
+            print(f"\n=== No obvious artifact accumulation detected ===")
+
+
+if __name__ == '__main__':
+    main()

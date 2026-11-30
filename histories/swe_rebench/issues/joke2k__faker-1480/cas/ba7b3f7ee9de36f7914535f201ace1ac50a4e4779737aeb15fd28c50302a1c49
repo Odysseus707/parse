@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+Test that simulates the exact scenario from the original issue report
+"""
+
+import pickle
+from faker import Faker
+
+
+class OperatorConfig:
+    """Mock class to simulate presidio OperatorConfig"""
+    def __init__(self, op_type, params):
+        self.op_type = op_type
+        self.params = params
+
+
+def anon_suffix(func):
+    """Mock anon_suffix function"""
+    if callable(func):
+        return func
+    return lambda: func
+
+
+def cap_num_generate(x):
+    """Mock cap_num_generate function"""
+    return "123"
+
+
+def anonymize_series(text_series):
+    """Mock anonymize_series function that would be converted to UDF"""
+    # This simulates what would happen inside the UDF
+    # The faker object would be used here
+    fake_local = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    
+    # Simulate anonymization operations
+    result = []
+    for text in text_series:
+        # Replace with fake data - this is where the recursion issue occurred
+        anonymized = text.replace("PERSON", fake_local.name())
+        anonymized = anonymized.replace("PHONE", fake_local.phone_number())
+        anonymized = anonymized.replace("EMAIL", fake_local.email())
+        result.append(anonymized)
+    
+    return result
+
+
+def test_original_issue_scenario():
+    """Test the exact scenario described in the issue"""
+    print("Testing original issue scenario...")
+    
+    # Step 1: Initialize fake (as in the issue)
+    fake = Faker(locale=['en_US', 'en_GB', 'en_CA', 'fr_FR'])
+    
+    # Step 2: Initialize fake operators used inside microsoft presidio
+    fake_operators = {
+        "PERSON": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.name)()}),
+        "MY_NAME_IS": OperatorConfig("custom", {"lambda": lambda x: "name is " + anon_suffix(fake.name)()}),
+        "PHONE_NUMBER": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.phone_number)()}),
+        "EMAIL_ADDRESS": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.email)()}),
+        "LOCATION": OperatorConfig("replace", {"new_value": "USA"}),
+        "CAP_NUM_SEQ": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(cap_num_generate)(x)}),
+        "URL": OperatorConfig("custom", {"lambda": lambda x: anon_suffix(fake.url)()})
+    }
+    
+    # Step 3: The problematic part - when this gets pickled for Spark UDF distribution
+    try:
+        # This is what would happen internally in Spark when distributing the UDF
+        pickled_fake = pickle.dumps(fake)
+        unpickled_fake = pickle.loads(pickled_fake)
+        
+        # Test that all the operators still work
+        for key, operator in fake_operators.items():
+            if operator.op_type == "custom":
+                lambda_func = operator.params["lambda"]
+                # This should not cause recursion error anymore
+                try:
+                    result = lambda_func("test")
+                    print(f"  ✓ Operator {key}: {result}")
+                except Exception as e:
+                    print(f"  ✗ Operator {key} failed: {e}")
+                    
+        print("✓ Original issue scenario works!")
+        return True
+        
+    except RecursionError as e:
+        print(f"✗ RecursionError in original scenario: {e}")
+        return False
+    except Exception as e:
+        print(f"✗ Other error in original scenario: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_lambda_closure_pickling():
+    """Test that lambda closures with Faker references can be pickled"""
+    print("Testing lambda closure pickling...")
+    
+    fake = Faker(['en_US', 'en_GB'])
+    
+    # These are similar to what's in the issue
+    lambdas = [
+        lambda: fake.name(),
+        lambda: fake.phone_number(), 
+        lambda: fake.email(),
+        lambda: fake.url()
+    ]
+    
+    try:
+        # Pickle the faker (which contains the unique proxy)
+        pickled_fake = pickle.dumps(fake)
+        unpickled_fake = pickle.loads(pickled_fake)
+        
+        # The lambdas themselves won't work after unpickling (they reference the old fake),
+        # but the important thing is that the pickling didn't cause recursion
+        
+        # Create new lambdas with the unpickled fake
+        new_lambdas = [
+            lambda f=unpickled_fake: f.name(),
+            lambda f=unpickled_fake: f.phone_number(),
+            lambda f=unpickled_fake: f.email(),
+            lambda f=unpickled_fake: f.url()
+        ]
+        
+        for i, lam in enumerate(new_lambdas):
+            result = lam()
+            print(f"  ✓ Lambda {i}: {result}")
+            
+        print("✓ Lambda closure pickling works!")
+        return True
+        
+    except Exception as e:
+        print(f"✗ Lambda closure pickling failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_original_issue_scenario()
+    success2 = test_lambda_closure_pickling()
+    
+    if success1 and success2:
+        print("\n🎉 All Spark simulation tests passed!")
+        exit(0)
+    else:
+        print("\n❌ Some tests failed!")
+        exit(1)

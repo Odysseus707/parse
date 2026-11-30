@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where old dist-info folders and .so files 
+accumulate in app_packages when running briefcase update -d
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from unittest.mock import MagicMock
+import sys
+
+# Add the src directory to the path so we can import briefcase
+sys.path.insert(0, '/workspace/beeware__briefcase__0.3/src')
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """Mock command to simulate the issue"""
+    
+    platform = 'linux'
+    output_format = 'appimage'
+    description = 'Mock create command for testing'
+    
+    def __init__(self, base_path, apps):
+        super().__init__(base_path=base_path, apps=apps)
+        
+        # Mock external services
+        self.subprocess = MagicMock()
+        self.cookiecutter = MagicMock()
+        self.shutil = shutil
+        self.input = MagicMock()
+
+
+def test_old_artifacts_accumulation():
+    """Test that demonstrates the accumulation of old artifacts"""
+    
+    print("=== Reproducing the artifact accumulation issue ===")
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        app_packages_dir = base_path / 'tester' / 'myapp.bundle' / 'app_packages'
+        app_packages_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create some fake "old" artifacts that would be left behind
+        old_dist_info = app_packages_dir / 'oldpackage-1.0.dist-info'
+        old_dist_info.mkdir()
+        (old_dist_info / 'METADATA').write_text('Metadata-Version: 2.1\nName: oldpackage\nVersion: 1.0')
+        
+        old_so_file = app_packages_dir / 'oldmodule.so'
+        old_so_file.write_text('fake .so file content')
+        
+        # Create another old dist-info folder
+        another_old_dist_info = app_packages_dir / 'anotherold-0.5.dist-info'  
+        another_old_dist_info.mkdir()
+        (another_old_dist_info / 'METADATA').write_text('Metadata-Version: 2.1\nName: anotherold\nVersion: 0.5')
+        
+        print(f"Created old artifacts in {app_packages_dir}")
+        print(f"Contents before update: {list(app_packages_dir.iterdir())}")
+        
+        # Setup the mock command
+        apps = {
+            'myapp': AppConfig(
+                app_name='myapp',
+                bundle='com.example',
+                version='1.0.0',
+                description='Test app',
+                sources=['src/myapp'],
+                requires=['requests', 'click']  # Some dependencies
+            )
+        }
+        
+        command = MockCreateCommand(base_path=base_path, apps=apps)
+        
+        # Mock the bundle path and app_packages_path methods
+        def mock_bundle_path(app):
+            return base_path / 'tester' / f'{app.app_name}.bundle'
+            
+        def mock_app_packages_path(app):
+            return app_packages_dir
+            
+        command.bundle_path = mock_bundle_path
+        command.app_packages_path = mock_app_packages_path
+        
+        # Call install_app_dependencies (this simulates what briefcase update -d does)
+        print("\nRunning install_app_dependencies...")
+        command.install_app_dependencies(apps['myapp'])
+        
+        print(f"\nContents after update: {list(app_packages_dir.iterdir())}")
+        
+        # Check if old artifacts still exist (they shouldn't be cleaned up currently)
+        old_artifacts_remaining = []
+        for item in app_packages_dir.iterdir():
+            if 'old' in item.name.lower():
+                old_artifacts_remaining.append(item.name)
+                
+        if old_artifacts_remaining:
+            print(f"\n❌ ISSUE CONFIRMED: Old artifacts still present: {old_artifacts_remaining}")
+            print("These would accumulate over time with repeated updates.")
+            return True
+        else:
+            print("\n✅ No old artifacts found - issue may already be fixed")
+            return False
+
+
+if __name__ == '__main__':
+    issue_exists = test_old_artifacts_accumulation()
+    if issue_exists:
+        print("\n🐛 The issue exists - old artifacts are not cleaned up during updates")
+        sys.exit(1)  # Exit with error to indicate issue exists
+    else:
+        print("\n✅ Issue appears to be fixed")
+        sys.exit(0)

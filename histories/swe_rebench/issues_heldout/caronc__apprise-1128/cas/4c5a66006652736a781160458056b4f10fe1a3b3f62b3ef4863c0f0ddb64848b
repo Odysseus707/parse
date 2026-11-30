@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""
+Improved test for the Matrix transaction ID fix.
+Accurately tracks API calls to verify transaction ID behavior.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, MagicMock
+import requests
+from apprise import Apprise
+
+def test_transaction_id_tracking():
+    """Test that accurately tracks transaction IDs in API calls"""
+    
+    print("Testing Matrix transaction ID tracking...")
+    
+    # Mock responses
+    mock_responses = {
+        'login': MagicMock(status_code=requests.codes.ok, 
+                          content=b'{"access_token": "test_token", "user_id": "@test:localhost", "home_server": "localhost"}'),
+        'join': MagicMock(status_code=requests.codes.ok, 
+                         content=b'{"room_id": "!room123:localhost"}'),
+        'send': MagicMock(status_code=requests.codes.ok, 
+                         content=b'{"event_id": "$event123:localhost"}')
+    }
+    
+    # Track all API calls
+    api_calls = []
+    
+    def mock_post(url, *args, **kwargs):
+        api_calls.append(('POST', url))
+        if 'login' in url:
+            return mock_responses['login']
+        elif 'join' in url:
+            return mock_responses['join']
+        else:
+            return mock_responses['send']
+    
+    def mock_put(url, *args, **kwargs):
+        api_calls.append(('PUT', url))
+        return mock_responses['send']
+    
+    # Test multi-room scenario
+    print("\n=== Testing multi-room transaction IDs ===")
+    api_calls.clear()  # Reset tracking
+    
+    with patch('requests.post', side_effect=mock_post), \
+         patch('requests.put', side_effect=mock_put):
+        
+        # Create instance with 2 rooms
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#room1,#room2?v=3')
+        
+        # Send one message (should go to both rooms)
+        result = obj.notify(body='Multi-room message', title='Test')
+        
+        print(f"Notification result: {'✓ Success' if result else '✗ Failed'}")
+        print(f"Total API calls: {len(api_calls)}")
+        
+        # Extract transaction IDs from PUT requests
+        txn_ids = []
+        for method, url in api_calls:
+            if method == 'PUT' and '/send/m.room.message/' in url:
+                parts = url.split('/send/m.room.message/')
+                if len(parts) > 1:
+                    txn_id = parts[1].split('/')[0] if '/' in parts[1] else parts[1]
+                    txn_ids.append(int(txn_id))  # Convert to int for easier comparison
+                    print(f"  Found transaction ID: {txn_id} in URL: {url}")
+        
+        print(f"Transaction IDs used: {txn_ids}")
+        
+        # Should have 2 unique transaction IDs (0 and 1) for 2 rooms
+        if len(txn_ids) == 2 and sorted(txn_ids) == [0, 1]:
+            print("✓ Correct transaction IDs assigned to multi-room messages")
+            return True
+        else:
+            print(f"❌ Expected [0, 1], got {sorted(txn_ids) if len(txn_ids) <= 2 else txn_ids}")
+            return False
+
+def test_sequential_messages():
+    """Test sequential message sending with incrementing IDs"""
+    
+    print("\n=== Testing sequential message transaction IDs ===")
+    
+    # Mock responses
+    mock_responses = {
+        'login': MagicMock(status_code=requests.codes.ok, 
+                          content=b'{"access_token": "test_token", "user_id": "@test:localhost", "home_server": "localhost"}'),
+        'join': MagicMock(status_code=requests.codes.ok, 
+                         content=b'{"room_id": "!room123:localhost"}'),
+        'send': MagicMock(status_code=requests.codes.ok, 
+                         content=b'{"event_id": "$event123:localhost"}')
+    }
+    
+    # Track all API calls
+    api_calls = []
+    
+    def mock_post(url, *args, **kwargs):
+        api_calls.append(('POST', url))
+        if 'login' in url:
+            return mock_responses['login']
+        elif 'join' in url:
+            return mock_responses['join']
+        else:
+            return mock_responses['send']
+    
+    def mock_put(url, *args, **kwargs):
+        api_calls.append(('PUT', url))
+        return mock_responses['send']
+    
+    api_calls.clear()  # Reset tracking
+    
+    with patch('requests.post', side_effect=mock_post), \
+         patch('requests.put', side_effect=mock_put):
+        
+        obj = Apprise.instantiate('matrix://user:pass@localhost/#testroom?v=3')
+        
+        # Send 3 messages sequentially
+        for i in range(3):
+            result = obj.notify(body=f'Message {i}', title='Test')
+            if not result:
+                print(f"❌ Failed to send message {i}")
+                return False
+        
+        # Extract transaction IDs
+        txn_ids = []
+        for method, url in api_calls:
+            if method == 'PUT' and '/send/m.room.message/' in url:
+                parts = url.split('/send/m.room.message/')
+                if len(parts) > 1:
+                    txn_id = parts[1].split('/')[0] if '/' in parts[1] else parts[1]
+                    txn_ids.append(int(txn_id))
+        
+        print(f"Sequential transaction IDs: {txn_ids}")
+        
+        # Should be [0, 1, 2]
+        if txn_ids == [0, 1, 2]:
+            print("✓ Sequential transaction IDs incremented correctly")
+            return True
+        else:
+            print(f"❌ Expected [0, 1, 2], got {txn_ids}")
+            return False
+
+if __name__ == "__main__":
+    test1_result = test_transaction_id_tracking()
+    test2_result = test_sequential_messages()
+    
+    print(f"\n{'='*50}")
+    if test1_result and test2_result:
+        print("🎉 ALL TESTS PASSED! The fix works correctly.")
+        exit_code = 0
+    else:
+        print("❌ Some tests failed.")
+        exit_code = 1
+    print(f"{'='*50}")
+    sys.exit(exit_code)

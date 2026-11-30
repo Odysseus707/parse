@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""
+Final validation that our fix works for the core issue
+"""
+
+import sys
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from artifactory import _ArtifactoryAccessor
+from unittest.mock import Mock, patch
+import io
+
+def validate_core_fix():
+    """Validate that our core fix addresses the original issue"""
+    
+    print("=== Validating Core Fix ===")
+    print("Issue: deploy_file fails with 'Unsupported archive extension' when")
+    print("       specifying parameters and explode_archive=True")
+    print()
+    
+    # Create accessor and mock the HTTP methods
+    accessor = _ArtifactoryAccessor()
+    
+    with patch.object(accessor, 'rest_put_stream') as mock_put, \
+         patch.object(accessor, 'set_properties') as mock_set_properties:
+        
+        # Setup successful responses
+        mock_put.return_value = ('{"status": "success"}', 201)
+        mock_set_properties.return_value = None
+        
+        # Create mock path object (simulating ArtifactoryPath)
+        mock_pathobj = Mock()
+        mock_pathobj.__str__ = Mock(return_value="http://artifactory.example.com/artifactory/repo/package.tar")
+        mock_pathobj.drive = "http://artifactory.example.com/artifactory"
+        mock_pathobj.session = Mock()
+        mock_pathobj.verify = True
+        mock_pathobj.cert = None
+        mock_pathobj.timeout = None
+        
+        # The exact scenario that was failing:
+        # - File with archive extension (.tar)
+        # - explode_archive=True (so Artifactory needs to recognize the extension)
+        # - parameters provided (which were causing the extension parsing issue)
+        
+        file_data = io.BytesIO(b"fake tar file content")
+        parameters = {"deb.architecture": "amd64"}
+        explode_archive = True
+        
+        print("Input scenario:")
+        print(f"  URL: {mock_pathobj.__str__()}")
+        print(f"  File extension: .tar")
+        print(f"  Parameters: {parameters}")
+        print(f"  Explode archive: {explode_archive}")
+        print()
+        
+        # This call was previously failing with:
+        # "Unsupported archive extension: 'tar.architecture=amd64'"
+        # Because parameters were being appended to URL, confusing Artifactory's parser
+        accessor.deploy(
+            pathobj=mock_pathobj,
+            fobj=file_data,
+            parameters=parameters,
+            explode_archive=explode_archive
+        )
+        
+        print("✅ Deployment successful!")
+        print()
+        print("Analysis of what happened:")
+        
+        # Check first call (file deployment)
+        deployment_call = mock_put.call_args
+        deployment_url = deployment_call[0][0]
+        deployment_headers = deployment_call[1]['headers']
+        
+        print(f"1. File deployed to: {deployment_url}")
+        print(f"   Headers: {deployment_headers}")
+        
+        # Verify the fix:
+        # - URL should NOT contain parameters that would confuse extension parsing
+        if ";deb.architecture=amd64" in deployment_url:
+            print("   ❌ FAILED: Parameters still in deployment URL!")
+            return False
+        else:
+            print("   ✅ GOOD: Clean URL without parameters")
+            
+        # - Should have explode archive header
+        if deployment_headers.get("X-Explode-Archive") == "true":
+            print("   ✅ GOOD: Explode archive header present")
+        else:
+            print("   ❌ FAILED: Missing explode archive header!")
+            return False
+            
+        # Check second call (properties setting)
+        if mock_set_properties.called:
+            props_call = mock_set_properties.call_args
+            props_args = props_call[0]
+            props_kwargs = props_call[1]
+            props_dict = props_args[1]
+            recursive = props_kwargs.get('recursive', True)
+            
+            print(f"2. Properties set: {props_dict}")
+            print(f"   Recursive: {recursive}")
+            
+            # Verify properties are correct
+            if props_dict == parameters:
+                print("   ✅ GOOD: Correct properties set")
+            else:
+                print("   ❌ FAILED: Wrong properties!")
+                return False
+                
+            if recursive == False:
+                print("   ✅ GOOD: Non-recursive property setting")
+            else:
+                print("   ⚠️  INFO: Recursive property setting (not critical)")
+        else:
+            print("   ❌ FAILED: Properties not set!")
+            return False
+            
+        print()
+        print("🎉 FIX VALIDATION SUCCESSFUL!")
+        print("The original issue has been resolved:")
+        print("- File deploys successfully with clean URL")
+        print("- Artifactory can properly recognize the .tar extension") 
+        print("- Properties are set correctly in a separate step")
+        print("- Backward compatibility maintained for other scenarios")
+        
+        return True
+
+def validate_backward_compatibility():
+    """Ensure we didn't break normal usage"""
+    
+    print("\n=== Validating Backward Compatibility ===")
+    
+    accessor = _ArtifactoryAccessor()
+    
+    with patch.object(accessor, 'rest_put_stream') as mock_put:
+        mock_put.return_value = ('{"status": "success"}', 201)
+        
+        mock_pathobj = Mock()
+        mock_pathobj.__str__ = Mock(return_value="http://artifactory.example.com/artifactory/repo/file.txt")
+        mock_pathobj.session = Mock()
+        mock_pathobj.verify = True
+        mock_pathobj.cert = None
+        mock_pathobj.timeout = None
+        
+        file_data = io.BytesIO(b"some content")
+        
+        # Case 1: Parameters without explode_archive (should use old logic)
+        print("Case 1: Parameters without explode_archive")
+        accessor.deploy(
+            pathobj=mock_pathobj,
+            fobj=file_data,
+            parameters={"key": "value"},
+            explode_archive=False
+        )
+        
+        url = mock_put.call_args[0][0]
+        print(f"  URL: {url}")
+        if ";key=value" in url:
+            print("  ✅ GOOD: Parameters in URL (original behavior)")
+        else:
+            print("  ❌ FAILED: Missing parameters in URL!")
+            return False
+            
+        # Case 2: No parameters (should work as before)
+        print("Case 2: No parameters")
+        mock_put.reset_mock()
+        accessor.deploy(
+            pathobj=mock_pathobj,
+            fobj=file_data,
+            parameters=None,
+            explode_archive=False
+        )
+        
+        url = mock_put.call_args[0][0]
+        print(f"  URL: {url}")
+        if ";" not in url:
+            print("  ✅ GOOD: Clean URL without parameters")
+        else:
+            print("  ❌ FAILED: Unexpected parameters in URL!")
+            return False
+            
+        print("✅ Backward compatibility maintained!")
+        return True
+
+if __name__ == "__main__":
+    try:
+        success1 = validate_core_fix()
+        success2 = validate_backward_compatibility()
+        
+        if success1 and success2:
+            print("\n" + "="*60)
+            print("🎉 ALL VALIDATIONS PASSED!")
+            print("The fix successfully resolves the issue described in the bug report")
+            print("while maintaining full backward compatibility.")
+            print("="*60)
+        else:
+            print("\n❌ Some validations failed!")
+            sys.exit(1)
+            
+    except Exception as e:
+        print(f"\n💥 Validation error: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

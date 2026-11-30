@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""
+Test case that should be added to the official test suite to verify
+that transport is closed when collector throws exception.
+This demonstrates the fix for the reported issue.
+"""
+
+from unittest import mock
+from twisted.internet.testing import StringTransport
+from twisted.internet import defer
+from twisted.python.failure import Failure
+from twisted.trial.unittest import TestCase
+from twisted.web.client import ResponseDone
+
+from treq.client import _BufferedResponse
+from treq.content import collect, _BodyCollector
+
+
+class CollectTransportClosingTests(TestCase):
+    """Tests for transport closing behavior when collector throws exception."""
+    
+    def setUp(self):
+        self.response = mock.Mock()
+        self.protocol = None
+        self.transport = StringTransport()
+
+        def deliverBody(protocol):
+            self.protocol = protocol
+            # Connect the protocol to a real transport
+            protocol.makeConnection(self.transport)
+
+        self.response.deliverBody.side_effect = deliverBody
+        self.response.length = 100
+        self.response = _BufferedResponse(self.response)
+
+    def test_collect_closes_transport_on_collector_exception(self):
+        """
+        When the collector function throws an exception, the HTTP transport
+        should be closed to indicate connection termination.
+        """
+        # Collector that throws exception after some data
+        def throwing_collector(data):
+            if b'bad' in data:
+                raise ValueError("Bad data detected - rejecting response")
+            # Process good data normally
+            collected_data.append(data)
+
+        collected_data = []
+        
+        # Verify transport state before
+        self.assertFalse(self.transport.disconnecting)
+        self.assertTrue(self.transport.connected)
+        
+        # Start collecting
+        d = collect(self.response, throwing_collector)
+        
+        # Send some good data first
+        self.protocol.dataReceived(b'good data ')
+        self.assertEqual(collected_data, [b'good data '])
+        
+        # Verify transport still open
+        self.assertFalse(self.transport.disconnecting)
+        
+        # Send bad data that causes collector to throw
+        self.assertRaises(ValueError, self.protocol.dataReceived, b'bad data')
+        
+        # Verify transport was closed
+        self.assertTrue(self.transport.disconnecting)
+        
+        # Verify deferred was errbacked with the correct exception
+        failure = self.failureResultOf(d, ValueError)
+        self.assertEqual(str(failure.value), "Bad data detected - rejecting response")
+
+    def test_bodycollector_closes_transport_directly(self):
+        """
+        Test _BodyCollector directly to ensure transport closing behavior.
+        """
+        finished = defer.Deferred()
+        results = []
+        finished.addBoth(results.append)
+        
+        def throwing_collector(data):
+            if b'error' in data:
+                raise RuntimeError("Collector internal error")
+            results.append(data)
+        
+        # Create BodyCollector
+        collector = _BodyCollector(finished, throwing_collector)
+        
+        # Connect to transport
+        transport = StringTransport()
+        collector.makeConnection(transport)
+        
+        # Verify initial state
+        self.assertFalse(transport.disconnecting)
+        self.assertTrue(transport.connected)
+        
+        # Process normal data
+        collector.dataReceived(b'normal')
+        self.assertEqual(results[-1], b'normal')  # Last item should be data
+        self.assertFalse(transport.disconnecting)  # Still connected
+        
+        # Process error data
+        self.assertRaises(RuntimeError, collector.dataReceived, b'error data')
+        
+        # Transport should now be disconnected
+        self.assertTrue(transport.disconnecting)
+        
+        # Finished deferred should have the error
+        self.assertEqual(len(results), 2)  # normal data + failure
+        self.assertIsInstance(results[1], Failure)
+        self.assertTrue(results[1].check(RuntimeError))
+
+    def test_bodycollector_connectionlost_after_error(self):
+        """
+        Test that connectionLost doesn't interfere after dataReceived error.
+        """
+        finished = defer.Deferred()
+        results = []
+        finished.addBoth(results.append)
+        
+        def throwing_collector(data):
+            raise ValueError("Test error")
+        
+        # Create BodyCollector
+        collector = _BodyCollector(finished, throwing_collector)
+        
+        # Connect to transport
+        transport = StringTransport()
+        collector.makeConnection(transport)
+        
+        # Trigger error in dataReceived
+        self.assertRaises(ValueError, collector.dataReceived, b'test data')
+        
+        # Verify transport was closed
+        self.assertTrue(transport.disconnecting)
+        
+        # Call connectionLost - should not affect the result
+        collector.connectionLost(Failure(ResponseDone()))
+        
+        # Should still have only the original error
+        self.assertEqual(len(results), 1)
+        self.assertIsInstance(results[0], Failure)
+        self.assertTrue(results[0].check(ValueError))
+
+
+if __name__ == "__main__":
+    import sys
+    from twisted.internet import reactor
+    from twisted.trial.runner import TrialRunner, TestLoader
+    
+    # Run the tests
+    loader = TestLoader()
+    suite = loader.loadClass(CollectTransportClosingTests)
+    runner = TrialRunner()
+    result = runner.run(suite)
+    
+    if result.wasSuccessful():
+        print("All transport closing tests passed!")
+        sys.exit(0)
+    else:
+        print("Some tests failed!")
+        sys.exit(1)

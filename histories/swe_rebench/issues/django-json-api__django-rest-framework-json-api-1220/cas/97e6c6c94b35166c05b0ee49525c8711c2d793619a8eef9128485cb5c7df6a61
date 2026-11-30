@@ -1,0 +1,209 @@
+#!/usr/bin/env python
+"""
+Final test to reproduce the browsable API include validation bug by simulating
+the exact call stack from the error.
+"""
+
+import os
+import sys
+import django
+
+# Add the project root to the Python path
+sys.path.insert(0, '/workspace/django-json-api__django-rest-framework-json-api__6.1')
+
+# Configure Django settings
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'example.settings.test')
+
+# Initialize Django
+django.setup()
+
+def test_exact_error_scenario():
+    """Test the exact scenario from the stack trace"""
+    print("Testing exact error scenario from stack trace...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.generics import GenericAPIView
+    from rest_framework.exceptions import ParseError
+    
+    # Create a serializer without included_serializers (key condition)
+    class TestSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+        # IMPORTANT: No included_serializers defined!
+    
+    # Create a view that uses this serializer
+    class TestView(GenericAPIView):
+        serializer_class = TestSerializer
+        
+        def get_queryset(self):
+            return BasicModel.objects.none()
+    
+    # Create request with include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'foo'})  # Invalid include
+    request = Request(django_request)
+    
+    # Create view instance
+    view = TestView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    print("   View created, now calling get_serializer()...")
+    
+    # This is the call that fails according to the stack trace
+    try:
+        serializer = view.get_serializer()
+        print("   ✓ get_serializer() succeeded")
+        return False
+    except ParseError as e:
+        print(f"   ✓ get_serializer() failed with expected ParseError: {e}")
+        # This is the expected behavior - validation is working
+        return False
+    except Exception as e:
+        print(f"   ✗ get_serializer() failed with unexpected error: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True
+
+def test_renderer_parent_get_raw_data_form():
+    """Test what happens when parent renderer calls get_raw_data_form"""
+    print("\nTesting parent renderer get_raw_data_form call...")
+    
+    # Let's manually trace through what the parent BrowsableAPIRenderer does
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.generics import GenericAPIView
+    
+    # Create a serializer without included_serializers
+    class TestSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    # Create a view
+    class TestView(GenericAPIView):
+        serializer_class = TestSerializer
+        
+        def get_queryset(self):
+            return BasicModel.objects.none()
+    
+    # Create request with include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'foo'})
+    request = Request(django_request)
+    
+    # Create view instance
+    view = TestView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    print("   View created, now simulating get_raw_data_form call...")
+    
+    # Simulate what happens in DRF's get_raw_data_form method
+    try:
+        # This is what get_raw_data_form does:
+        serializer = view.get_serializer()
+        print("   ✓ Parent get_raw_data_form simulation succeeded")
+        return False
+    except Exception as e:
+        print(f"   ✗ Parent get_raw_data_form simulation failed: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        # If it's a ParseError, this might be the issue
+        from rest_framework.exceptions import ParseError
+        if isinstance(e, ParseError):
+            print("   This ParseError should be handled by DRF's exception handler")
+            print("   but during rendering it might not be caught properly")
+            return True
+        return False
+
+def test_full_rendering_flow():
+    """Test the full rendering flow that causes the issue"""
+    print("\nTesting full rendering flow...")
+    
+    from rest_framework.request import Request
+    from django.test import RequestFactory
+    from rest_framework_json_api import serializers
+    from tests.models import BasicModel
+    from rest_framework.generics import GenericAPIView
+    from rest_framework.response import Response
+    from rest_framework_json_api.renderers import BrowsableAPIRenderer
+    
+    # Create a serializer without included_serializers
+    class TestSerializer(serializers.ModelSerializer):
+        class Meta:
+            model = BasicModel
+            fields = ('id', 'text')
+    
+    # Create a view
+    class TestView(GenericAPIView):
+        serializer_class = TestSerializer
+        
+        def get_queryset(self):
+            return BasicModel.objects.none()
+            
+        def get(self, request):
+            serializer = self.get_serializer()
+            return Response(serializer.data)
+    
+    # Create request with include parameter
+    factory = RequestFactory()
+    django_request = factory.get('/', {'include': 'foo'})
+    request = Request(django_request)
+    
+    # Create view instance
+    view = TestView()
+    view.request = request
+    view.format_kwarg = None
+    view.kwargs = {}
+    
+    # Create response data
+    response_data = {'data': [], 'meta': {}}
+    response = Response(response_data)
+    
+    print("   Testing full render process...")
+    
+    # Try the full rendering process
+    try:
+        renderer = BrowsableAPIRenderer()
+        renderer_context = {
+            'view': view,
+            'request': request,
+            'response': response,
+            'args': (),
+            'kwargs': {}
+        }
+        
+        # This is where the error occurs according to the stack trace
+        rendered = renderer.render(response_data, 'text/html', renderer_context)
+        print("   ✓ Full rendering succeeded")
+        return False
+    except Exception as e:
+        print(f"   ✗ Full rendering failed: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return True
+
+if __name__ == '__main__':
+    print("Testing final reproduction of browsable API include validation bug...\n")
+    
+    bug1 = test_exact_error_scenario()
+    bug2 = test_renderer_parent_get_raw_data_form()
+    bug3 = test_full_rendering_flow()
+    
+    if bug3 or bug2:  # If the rendering process fails
+        print("\n✓ Successfully reproduced the rendering issue!")
+    else:
+        print("\n? Could not reproduce the rendering issue")
+        if not bug1:
+            print("   (Validation is working correctly in isolation)")
+    
+    print("\nDone!")

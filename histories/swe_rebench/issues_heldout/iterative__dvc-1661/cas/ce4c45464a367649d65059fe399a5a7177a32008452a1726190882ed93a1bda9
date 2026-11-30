@@ -1,0 +1,139 @@
+#!/usr/bin/env python
+
+"""
+Script to reproduce the MD5 recomputation issue for directories.
+"""
+
+import os
+import tempfile
+import shutil
+from dvc.main import main
+from dvc.repo import Repo
+
+def create_test_repo():
+    """Create a test repository with a large directory structure."""
+    # Create temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_test_")
+    print(f"Creating test repo in: {test_dir}")
+    
+    # Initialize git repo
+    os.chdir(test_dir)
+    os.system("git init")
+    os.system("git config user.name 'Test User'")
+    os.system("git config user.email 'test@example.com'")
+    
+    # Initialize DVC repo
+    main(['init'])
+    
+    # Create a large directory structure
+    data_dir = os.path.join(test_dir, "data")
+    os.makedirs(data_dir)
+    
+    # Create many files to trigger the "large directory" logic (> 100 files)
+    for i in range(150):
+        file_path = os.path.join(data_dir, f"file_{i:03d}.txt")
+        with open(file_path, 'w') as f:
+            f.write(f"This is file number {i}\n" * 10)  # Make files non-trivial
+    
+    print(f"Created {len(os.listdir(data_dir))} files in data directory")
+    
+    # Add the data directory to DVC
+    main(['add', 'data'])
+    
+    # Commit to git
+    os.system("git add .")
+    os.system("git commit -m 'Add data directory'")
+    
+    return test_dir
+
+def run_dvc_status(repo_dir):
+    """Run dvc status and capture output."""
+    print("\n" + "="*50)
+    print("Running: dvc status")
+    print("="*50)
+    os.chdir(repo_dir)
+    
+    # Capture stdout to see the MD5 computation messages
+    import sys
+    from io import StringIO
+    
+    # Save original stdout
+    old_stdout = sys.stdout
+    sys.stdout = captured_output = StringIO()
+    
+    try:
+        main(['status'])
+    except SystemExit:
+        pass
+    finally:
+        # Restore stdout
+        sys.stdout = old_stdout
+    
+    output = captured_output.getvalue()
+    print(output)
+    
+    # Check if we see the problematic message
+    if "Computing md5 for a large directory" in output:
+        print(">>> ISSUE REPRODUCED: MD5 computation triggered!")
+        return True
+    else:
+        print(">>> No MD5 computation triggered")
+        return False
+
+def simulate_reboot_scenario(repo_dir):
+    """Simulate what happens after a reboot by recreating the scenario."""
+    print("\n" + "="*50)
+    print("Simulating reboot scenario...")
+    print("="*50)
+    
+    # In a real reboot scenario, the state might be affected in various ways
+    # Let's try removing or touching some files to see if it triggers recomputation
+    
+    # Change to repo directory
+    os.chdir(repo_dir)
+    
+    # Touch one file to change directory mtime
+    data_dir = os.path.join(repo_dir, "data")
+    if os.path.exists(data_dir):
+        # Touch one file to simulate minor change
+        test_file = os.path.join(data_dir, "file_000.txt")
+        if os.path.exists(test_file):
+            os.utime(test_file, None)
+            print(f"Touched file: {test_file}")
+
+def main_test():
+    """Main test function."""
+    print("Starting DVC MD5 recomputation issue reproduction...")
+    
+    # Create test repository
+    repo_dir = create_test_repo()
+    
+    try:
+        # First run - should compute MD5s
+        print("\n--- FIRST RUN ---")
+        issue_found_first = run_dvc_status(repo_dir)
+        
+        # Simulate some change that might trigger recomputation
+        simulate_reboot_scenario(repo_dir)
+        
+        # Second run - should ideally use cached values
+        print("\n--- SECOND RUN (after simulated reboot) ---")
+        issue_found_second = run_dvc_status(repo_dir)
+        
+        if issue_found_first or issue_found_second:
+            print("\n" + "!"*60)
+            print("ISSUE REPRODUCED: MD5 computation happening repeatedly")
+            print("!"*60)
+            return True
+        else:
+            print("\nNo issue found in this test run")
+            return False
+            
+    finally:
+        # Cleanup
+        print(f"\nCleaning up test directory: {repo_dir}")
+        os.chdir("/")
+        shutil.rmtree(repo_dir, ignore_errors=True)
+
+if __name__ == "__main__":
+    main_test()

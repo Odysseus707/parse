@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where pyproject.toml in sdist contains unmodified path dependencies.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+import tarfile
+from zipfile import ZipFile
+
+
+def create_test_structure():
+    """Create a test mono-repo structure with path dependencies."""
+    
+    # Create temporary directory
+    temp_dir = Path(tempfile.mkdtemp(prefix="poetry_monorepo_test_"))
+    print(f"Created test directory: {temp_dir}")
+    
+    # Create lib-a package
+    lib_a_dir = temp_dir / "lib-a"
+    lib_a_dir.mkdir()
+    
+    # lib-a pyproject.toml
+    lib_a_pyproject = lib_a_dir / "pyproject.toml"
+    lib_a_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "lib-a"
+version = "0.1.0"
+description = ""
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+""")
+    
+    # lib-a package structure
+    lib_a_pkg = lib_a_dir / "lib_a"
+    lib_a_pkg.mkdir()
+    (lib_a_pkg / "__init__.py").write_text("")
+    
+    # Create main package with path dependency
+    main_dir = temp_dir / "main-package"
+    main_dir.mkdir()
+    
+    # main package pyproject.toml with path dependency
+    main_pyproject = main_dir / "pyproject.toml"
+    main_pyproject.write_text("""[build-system]
+build-backend = "poetry.core.masonry.api"
+requires = ["poetry-core"]
+
+[tool.poetry]
+name = "main-package"
+version = "1.0.0"
+description = ""
+authors = ["Test Author <test@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.8"
+lib-a = {path = "../lib-a", develop = true}
+
+[tool.poetry-monorepo.deps]
+enabled = true
+commands = ["build", "export"]
+constraint = "~="
+source_types = ["file", "directory"]
+only_develop = false
+""")
+    
+    # main package structure
+    main_pkg = main_dir / "main_package"
+    main_pkg.mkdir()
+    (main_pkg / "__init__.py").write_text("")
+    
+    return temp_dir, lib_a_dir, main_dir
+
+
+def check_pyproject_in_sdist(sdist_path):
+    """Check if pyproject.toml in sdist contains path dependencies."""
+    print(f"\nChecking pyproject.toml in sdist: {sdist_path}")
+    
+    with tarfile.open(sdist_path, "r:gz") as tar:
+        # List all files in the tar
+        members = tar.getnames()
+        print("Files in sdist:")
+        for member in members:
+            print(f"  {member}")
+        
+        # Extract and read pyproject.toml
+        pyproject_member = None
+        for member in members:
+            if member.endswith("/pyproject.toml"):
+                pyproject_member = member
+                break
+        
+        if pyproject_member:
+            print(f"\nFound pyproject.toml: {pyproject_member}")
+            pyproject_file = tar.extractfile(pyproject_member)
+            if pyproject_file:
+                pyproject_content = pyproject_file.read().decode('utf-8')
+                print("pyproject.toml content:")
+                print("=" * 50)
+                print(pyproject_content)
+                print("=" * 50)
+                
+                # Check for path dependency
+                if 'path = "../lib-a"' in pyproject_content:
+                    print("❌ ISSUE CONFIRMED: pyproject.toml still contains path dependency!")
+                    return True
+                elif 'lib-a =' in pyproject_content and '@' not in pyproject_content:
+                    print("✅ FIXED: pyproject.toml contains named dependency!")
+                    return False
+                else:
+                    print("? Unclear state - checking content...")
+                    return 'path = "../lib-a"' in pyproject_content
+        else:
+            print("❌ No pyproject.toml found in sdist!")
+            return False
+
+
+def check_wheel_metadata(wheel_path):
+    """Check if wheel metadata has correct dependencies."""
+    print(f"\nChecking wheel metadata: {wheel_path}")
+    
+    with ZipFile(wheel_path, 'r') as wheel:
+        # List all files in the wheel
+        members = wheel.namelist()
+        print("Files in wheel:")
+        for member in members:
+            print(f"  {member}")
+            
+        # Find METADATA file
+        metadata_member = None
+        for member in members:
+            if member.endswith('/METADATA'):
+                metadata_member = member
+                break
+                
+        if metadata_member:
+            print(f"\nFound METADATA: {metadata_member}")
+            with wheel.open(metadata_member) as metadata_file:
+                metadata_content = metadata_file.read().decode('utf-8')
+                print("METADATA content:")
+                print("=" * 50)
+                print(metadata_content)
+                print("=" * 50)
+                
+                # Check for path dependency in metadata
+                if 'lib-a @' in metadata_content:
+                    print("❌ METADATA still contains path dependency!")
+                    return True
+                else:
+                    print("✅ METADATA contains named dependency!")
+                    return False
+        else:
+            print("❌ No METADATA found in wheel!")
+            return False
+
+
+def main():
+    """Main reproduction script."""
+    print("Reproducing the pyproject.toml path dependency issue...")
+    
+    # Create test structure
+    temp_dir, lib_a_dir, main_dir = create_test_structure()
+    
+    try:
+        # Change to main package directory
+        original_cwd = os.getcwd()
+        os.chdir(main_dir)
+        print(f"\nChanged to directory: {os.getcwd()}")
+        
+        # Run poetry build
+        print("\nRunning: poetry build")
+        result = os.system("poetry build")
+        
+        if result != 0:
+            print("❌ Poetry build failed!")
+            return
+            
+        # Check the generated distributions
+        dist_dir = main_dir / "dist"
+        if not dist_dir.exists():
+            print("❌ No dist directory found!")
+            return
+            
+        sdist_file = None
+        wheel_file = None
+        
+        for file in dist_dir.iterdir():
+            if file.name.endswith('.tar.gz'):
+                sdist_file = file
+            elif file.name.endswith('.whl'):
+                wheel_file = file
+                
+        if sdist_file:
+            has_path_dep = check_pyproject_in_sdist(sdist_file)
+            
+        if wheel_file:
+            has_path_dep_in_wheel = check_wheel_metadata(wheel_file)
+            
+        print(f"\n{'='*60}")
+        print("SUMMARY:")
+        if sdist_file and 'has_path_dep' in locals():
+            print(f"sdist pyproject.toml has path dependency: {has_path_dep}")
+        if wheel_file and 'has_path_dep_in_wheel' in locals():
+            print(f"wheel METADATA has path dependency: {has_path_dep_in_wheel}")
+        print(f"{'='*60}")
+        
+        # Test publish simulation
+        if sdist_file:
+            print("\n🧪 Simulating PyPI publish check...")
+            # Read the pyproject.toml content from sdist
+            with tarfile.open(sdist_file, "r:gz") as tar:
+                for member in tar.getnames():
+                    if member.endswith("/pyproject.toml"):
+                        pyproject_file = tar.extractfile(member)
+                        if pyproject_file:
+                            content = pyproject_file.read().decode('utf-8')
+                            if 'path = "../lib-a"' in content:
+                                print("❌ PyPI would reject this package due to path dependency in pyproject.toml")
+                                print("   Error: Can't have direct dependency: ... @ file://...")
+                            else:
+                                print("✅ Package should be accepted by PyPI")
+                        break
+        
+    finally:
+        # Clean up
+        os.chdir(original_cwd)
+        shutil.rmtree(temp_dir)
+        print(f"\nCleaned up test directory: {temp_dir}")
+
+
+if __name__ == "__main__":
+    main()

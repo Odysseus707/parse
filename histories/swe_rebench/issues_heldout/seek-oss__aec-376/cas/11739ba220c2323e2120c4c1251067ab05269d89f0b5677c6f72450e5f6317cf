@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where empty name parameter terminates all instances.
+"""
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import launch, terminate, describe, name_filters
+
+
+def test_empty_name_issue():
+    """Test that demonstrates the issue with empty name parameter."""
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # Launch two test instances
+    print("Launching test instances...")
+    instance1 = launch(config, "test-instance-1", ami=ami_id)
+    instance2 = launch(config, "test-instance-2", ami=ami_id)
+    
+    print(f"Launched instance 1: {instance1[0]['InstanceId']}")
+    print(f"Launched instance 2: {instance2[0]['InstanceId']}")
+    
+    # Check that we have 2 instances
+    all_instances = describe(config=config)
+    print(f"Total instances before termination: {len(all_instances)}")
+    
+    # This is the problematic case - calling terminate with empty string
+    print("\nTesting terminate with empty name (this should be prevented)...")
+    
+    try:
+        # This should NOT terminate all instances, but currently it does
+        result = terminate(config, "")
+        print(f"Terminate result: {result}")
+        
+        # Check how many instances remain
+        remaining_instances = describe(config=config)
+        print(f"Remaining instances: {len(remaining_instances)}")
+        
+        if len(remaining_instances) == 0:
+            print("BUG CONFIRMED: All instances were terminated!")
+            return True
+        else:
+            print("Unexpected behavior, but not the critical bug")
+            return False
+            
+    except Exception as e:
+        print(f"Exception occurred: {e}")
+        return False
+    finally:
+        mock.stop()
+
+
+def test_name_filters_behavior():
+    """Test the name_filters function behavior with empty strings."""
+    print("\nTesting name_filters function:")
+    
+    # Test various inputs
+    test_cases = [
+        (None, None, "None, None"),
+        ("", None, "Empty string, None"), 
+        (None, "", "None, Empty string"),
+        ("", "", "Empty string, Empty string"),
+        ("test", None, "Normal string, None"),
+        (None, "test", "None, Normal string"),
+    ]
+    
+    for name, name_match, description in test_cases:
+        result = name_filters(name, name_match)
+        print(f"  {description}: {result}")
+
+
+if __name__ == "__main__":
+    test_name_filters_behavior()
+    bug_reproduced = test_empty_name_issue()
+    
+    if bug_reproduced:
+        print("\n✗ BUG REPRODUCED: Empty name parameter caused all instances to be terminated")
+        exit(1)
+    else:
+        print("\n✓ Bug not reproduced or handled properly")
+        exit(0)

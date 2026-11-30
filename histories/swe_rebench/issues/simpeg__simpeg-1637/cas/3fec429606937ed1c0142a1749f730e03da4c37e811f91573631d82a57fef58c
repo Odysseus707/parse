@@ -1,0 +1,436 @@
+edit r0/simpeg/electromagnetics/base_1d.py
+-     def _compute_hankel_coefficients(self):
+        survey = self.survey
+        C0s = []
+        C1s = []
+        lambs = []
+        Is = []
+        n_w_past = 0
+        i_count = 0
+        for src in survey.source_list:
+            # doing the check for source type by checking its name
+            # to avoid importing and checking "isinstance"
+            class_name = type(src).__name__
+            is_circular_loop = class_name == "CircularLoop"
+            is_mag_dipole = class_name == "MagDipole"
+            is_wire_loop = class_name == "LineCurrent"
+
+            if is_circular_loop:
+                if np.any(src.orientation[:-1] != 0.0):
+                    raise ValueError("Can only simulate horizontal circular loops")
+            if self.hMap is not None:
+                h = 0  # source height above topo
+            else:
+                h = src.location[2] - self.topo[-1]
+
+            if is_circular_loop or is_mag_dipole:
+                src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+                # src.moment is pi * radius**2 * I for circular loop
+            if is_wire_loop:
+                x, w = roots_legendre(self.n_points_per_path)
+                xy_src_path = src.location[:, :2]
+                xyks = []
+                thetas = []
+                weights = []
+                for i_path in range(src.n_segments):
+                    dx = xy_src_path[i_path + 1, 0] - xy_src_path[i_path, 0]
+                    dy = xy_src_path[i_path + 1, 1] - xy_src_path[i_path, 1]
+                    dl = np.sqrt(dx**2 + dy**2)
+                    theta = np.arctan2(dy, dx)
+                    lk = np.c_[(x + 1) * dl / 2, np.zeros(self.n_points_per_path)]
+
+                    R = np.array([[dx, -dy], [dy, dx]]) / dl
+                    xyk = lk.dot(R.T) + xy_src_path[i_path, :]
+
+                    xyks.append(xyk)
+                    thetas.append(theta * np.ones(xyk.shape[0]))
+                    weights.append(w * dl / 2)
+                # store these for future evalution of integrals
+                xyks = np.vstack(xyks)
+                weights = np.hstack(weights) * src.current
+                thetas = -np.hstack(thetas)
+
+            for rx in src.receiver_list:
+                #######
+                # Hankel Transform coefficients
+                ######
+                rx_x, rx_y, rx_z = rx.orientation
+
+                # Compute receiver height
+                if rx.use_source_receiver_offset:
+                    dxyz = rx.locations
+                    z = h + rx.locations[:, 2]
+                else:
+                    dxyz = rx.locations - src.location
+                    z = h + rx.locations[:, 2] - src.location[2]
+
+                if is_wire_loop:
+                    dxy = rx.locations[:, :2] - xyks
+                    h = src.location.mean(axis=0)[2] - self.topo[-1]
+                    z = h + rx.locations[:, 2] - src.location.mean(axis=0)[2]
+                    offsets = np.linalg.norm(dxy, axis=-1)
+                else:
+                    offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+
+                if is_circular_loop:
+                    if np.any(offsets != 0.0):
+                        raise ValueError(
+                            "Can only simulate central loop receivers with circular loop source"
+                        )
+                    offsets = src.radius * np.ones(rx.locations.shape[0])
+
+                # computations for hankel transform...
+                lambd = self._fhtfilt.base / offsets[:, None]
+
+                # calculate the source-rx coefficients for the hankel transform
+                C0 = 0.0
+                C1 = 0.0
+                if is_circular_loop:
+                    # I * a/ 2 * (lambda **2 )/ (lambda)
+                    C1 += src_z * rx_z * (2 / src.radius) * lambd
+                    n_w = 1
+
+                elif is_mag_dipole:
+                    n_w = 1
+                    if src_x != 0.0:
+                        if rx_x != 0.0:
+                            C0 += (
+                                src_x
+                                * rx_x
+                                * (dxyz[:, 0] ** 2 / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 += (
+                                src_x
+                                * rx_x
+                                * (1 / offsets - 2 * dxyz[:, 0] ** 2 / offsets**3)[
+                                    :, None
+                                ]
+                                * lambd
+                            )
+                        if rx_y:
+                            C0 += (
+                                src_x
+                                * rx_y
+                                * (dxyz[:, 0] * dxyz[:, 1] / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 -= (
+                                src_x
+                                * rx_y
+                                * (2 * dxyz[:, 0] * dxyz[:, 1] / offsets**3)[:, None]
+                                * lambd
+                            )
+                        if rx_z != 0.0:
+                            # C0 += 0.0
+                            C1 -= (src_x * rx_z * dxyz[:, 0] / offsets)[
+                                :, None
+                            ] * lambd**2
+                    if src_y != 0.0:
+                        if rx_x != 0.0:
+                            C0 += (
+                                src_y
+                                * rx_x
+                                * rx_x
+                                * (dxyz[:, 0] * dxyz[:, 1] / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 -= (
+                                src_y
+                                * rx_x
+                                * (2 * dxyz[:, 0] * dxyz[:, 1] / offsets**3)[:, None]
+                                * lambd
+                            )
+                        if rx_y != 0.0:
+                            C0 += (
+                                src_y
+                                * rx_y
+                                * (dxyz[:, 1] ** 2 / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 += (
+                                src_y
+                                * rx_y
+                                * (1 / offsets - 2 * dxyz[:, 1] ** 2 / offsets**3)[
+                                    :, None
+                                ]
+                                * lambd
+                            )
+                        if rx_z != 0.0:
+                            # C0 += 0.0
+                            C1 -= (src_y * rx_z * dxyz[:, 1] / offsets)[
+                                :, None
+                            ] * lambd**2
+                    if src_z != 0.0:
+                        if rx_x != 0.0:
+                            # C0 += 0.0
+                            C1 += (src_z * rx_x * dxyz[:, 0] / offsets)[
+                                :, None
+                            ] * lambd**2
+                        if rx_y != 0.0:
+                            # C0 += 0.0
+                            C1 += (src_z * rx_y * dxyz[:, 1] / offsets)[
+                                :, None
+                            ] * lambd**2
+                        if rx_z != 0.0:
+                            C0 += src_z * rx_z * lambd**2
+                elif is_wire_loop:
+                    R = np.stack(
+                        [
+                            [np.cos(thetas), -np.sin(thetas)],
+                            [np.sin(thetas), np.cos(thetas)],
+                        ]
+                    )
+                    dxy_rot = np.einsum("...i,ji...", dxy, R)
+                    C1 = (1 / (4 * np.pi) * (dxy_rot[:, 1] / offsets * weights))[
+                        :, None
+                    ] * lambd
+                    # Assume
+                    # 1) source_list only includes wire_loop sources
+                    # 1) rx.locations.shape = (1,3)
+                    n_w = weights.size
+                else:
+                    raise TypeError(
+                        f"Unsupported source type of {type(src)}. Must be a CircularLoop or MagDipole"
+                    )
+                # divide by offsets to pre-do that part from the dft (1 less item to store)
+                C0s.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+                C1s.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+                lambs.append(lambd)
+                n_w_past += n_w
+                Is.append(np.ones(n_w, dtype=int) * i_count)
+                i_count += 1
+
+        # Store these on the simulation for faster future executions
+        self._lambs = np.vstack(lambs)
+        self._unique_lambs, inv_lambs = np.unique(self._lambs, return_inverse=True)
+        self._inv_lambs = inv_lambs.reshape(self._lambs.shape)
+        self._C0s = np.vstack(C0s)
+        self._C1s = np.vstack(C1s)
+        Is = np.hstack(Is)
+        n_row = Is.size
+        n_col = Is.max() + 1
+        Js = np.arange(n_row)
+        data = np.ones(n_row, dtype=int)
+        self._W = sp.coo_matrix((data, (Is, Js)), shape=(n_col, n_row))
+        self._W = self._W.tocsr()
++     def _compute_hankel_coefficients(self):
+        survey = self.survey
+        C0s = []
+        C1s = []
+        lambs = []
+        Is = []
+        n_w_past = 0
+        i_count = 0
+        for src in survey.source_list:
+            # doing the check for source type by checking its name
+            # to avoid importing and checking "isinstance"
+            class_name = type(src).__name__
+            is_circular_loop = class_name == "CircularLoop"
+            is_mag_dipole = class_name == "MagDipole"
+            is_wire_loop = class_name == "LineCurrent"
+
+            if is_circular_loop:
+                if np.any(src.orientation[:-1] != 0.0):
+                    raise ValueError("Can only simulate horizontal circular loops")
+            if self.hMap is not None:
+                h = 0  # source height above topo
+            else:
+                h = src.location[2] - self.topo[-1]
+
+            if is_circular_loop or is_mag_dipole:
+                src_x, src_y, src_z = src.orientation * src.moment / (4 * np.pi)
+                # src.moment is pi * radius**2 * I for circular loop
+            if is_wire_loop:
+                x, w = roots_legendre(self.n_points_per_path)
+                xy_src_path = src.location[:, :2]
+                xyks = []
+                thetas = []
+                weights = []
+                for i_path in range(src.n_segments):
+                    dx = xy_src_path[i_path + 1, 0] - xy_src_path[i_path, 0]
+                    dy = xy_src_path[i_path + 1, 1] - xy_src_path[i_path, 1]
+                    dl = np.sqrt(dx**2 + dy**2)
+                    theta = np.arctan2(dy, dx)
+                    lk = np.c_[(x + 1) * dl / 2, np.zeros(self.n_points_per_path)]
+
+                    R = np.array([[dx, -dy], [dy, dx]]) / dl
+                    xyk = lk.dot(R.T) + xy_src_path[i_path, :]
+
+                    xyks.append(xyk)
+                    thetas.append(theta * np.ones(xyk.shape[0]))
+                    weights.append(w * dl / 2)
+                # store these for future evalution of integrals
+                xyks = np.vstack(xyks)
+                weights = np.hstack(weights) * src.current
+                thetas = -np.hstack(thetas)
+
+            for rx in src.receiver_list:
+                #######
+                # Hankel Transform coefficients
+                ######
+                rx_x, rx_y, rx_z = rx.orientation
+
+                # Compute receiver height
+                if rx.use_source_receiver_offset:
+                    dxyz = rx.locations
+                    z = h + rx.locations[:, 2]
+                else:
+                    dxyz = rx.locations - src.location
+                    z = h + rx.locations[:, 2] - src.location[2]
+
+                if is_wire_loop:
+                    dxy = rx.locations[:, :2] - xyks
+                    h = src.location.mean(axis=0)[2] - self.topo[-1]
+                    z = h + rx.locations[:, 2] - src.location.mean(axis=0)[2]
+                    offsets = np.linalg.norm(dxy, axis=-1)
+                else:
+                    offsets = np.linalg.norm(dxyz[:, :-1], axis=-1)
+
+                if is_circular_loop:
+                    if np.any(offsets != 0.0):
+                        raise ValueError(
+                            "Can only simulate central loop receivers with circular loop source"
+                        )
+                    offsets = src.radius * np.ones(rx.locations.shape[0])
+
+                # computations for hankel transform...
+                lambd = self._fhtfilt.base / offsets[:, None]
+
+                # calculate the source-rx coefficients for the hankel transform
+                C0 = 0.0
+                C1 = 0.0
+                if is_circular_loop:
+                    # I * a/ 2 * (lambda **2 )/ (lambda)
+                    C1 += src_z * rx_z * (2 / src.radius) * lambd
+                    n_w = 1
+
+                elif is_mag_dipole:
+                    n_w = 1
+                    if src_x != 0.0:
+                        if rx_x != 0.0:
+                            C0 += (
+                                src_x
+                                * rx_x
+                                * (dxyz[:, 0] ** 2 / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 += (
+                                src_x
+                                * rx_x
+                                * (1 / offsets - 2 * dxyz[:, 0] ** 2 / offsets**3)[
+                                    :, None
+                                ]
+                                * lambd
+                            )
+                        if rx_y:
+                            C0 += (
+                                src_x
+                                * rx_y
+                                * (dxyz[:, 0] * dxyz[:, 1] / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 -= (
+                                src_x
+                                * rx_y
+                                * (2 * dxyz[:, 0] * dxyz[:, 1] / offsets**3)[:, None]
+                                * lambd
+                            )
+                        if rx_z != 0.0:
+                            # C0 += 0.0
+                            C1 -= (src_x * rx_z * dxyz[:, 0] / offsets)[
+                                :, None
+                            ] * lambd**2
+                    if src_y != 0.0:
+                        if rx_x != 0.0:
+                            C0 += (
+                                src_y
+                                * rx_x
+                                * rx_x
+                                * (dxyz[:, 0] * dxyz[:, 1] / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 -= (
+                                src_y
+                                * rx_x
+                                * (2 * dxyz[:, 0] * dxyz[:, 1] / offsets**3)[:, None]
+                                * lambd
+                            )
+                        if rx_y != 0.0:
+                            C0 += (
+                                src_y
+                                * rx_y
+                                * (dxyz[:, 1] ** 2 / offsets**2)[:, None]
+                                * lambd**2
+                            )
+                            C1 += (
+                                src_y
+                                * rx_y
+                                * (1 / offsets - 2 * dxyz[:, 1] ** 2 / offsets**3)[
+                                    :, None
+                                ]
+                                * lambd
+                            )
+                        if rx_z != 0.0:
+                            # C0 += 0.0
+                            C1 -= (src_y * rx_z * dxyz[:, 1] / offsets)[
+                                :, None
+                            ] * lambd**2
+                    if src_z != 0.0:
+                        if rx_x != 0.0:
+                            # C0 += 0.0
+                            C1 += (src_z * rx_x * dxyz[:, 0] / offsets)[
+                                :, None
+                            ] * lambd**2
+                        if rx_y != 0.0:
+                            # C0 += 0.0
+                            C1 += (src_z * rx_y * dxyz[:, 1] / offsets)[
+                                :, None
+                            ] * lambd**2
+                        if rx_z != 0.0:
+                            C0 += src_z * rx_z * lambd**2
+                elif is_wire_loop:
+                    R = np.stack(
+                        [
+                            [np.cos(thetas), -np.sin(thetas)],
+                            [np.sin(thetas), np.cos(thetas)],
+                        ]
+                    )
+                    dxy_rot = np.einsum("...i,ji...", dxy, R)
+                    C1 = (1 / (4 * np.pi) * (dxy_rot[:, 1] / offsets * weights))[
+                        :, None
+                    ] * lambd
+                    # Assume
+                    # 1) source_list only includes wire_loop sources
+                    # 1) rx.locations.shape = (1,3)
+                    n_w = weights.size
+                else:
+                    raise TypeError(
+                        f"Unsupported source type of {type(src)}. Must be a CircularLoop or MagDipole"
+                    )
+                
+                # Number of Hankel evaluations for this receiver
+                n_hankel_evals = rx.locations.shape[0] * n_w
+                
+                # divide by offsets to pre-do that part from the dft (1 less item to store)
+                C0s.append(np.exp(-lambd * (z + h)[:, None]) * C0 / offsets[:, None])
+                C1s.append(np.exp(-lambd * (z + h)[:, None]) * C1 / offsets[:, None])
+                lambs.append(lambd)
+                n_w_past += n_w
+                # Map Hankel evaluations to data point indices
+                Is.append(np.arange(i_count, i_count + n_hankel_evals))
+                i_count += n_hankel_evals
+
+        # Store these on the simulation for faster future executions
+        self._lambs = np.vstack(lambs)
+        self._unique_lambs, inv_lambs = np.unique(self._lambs, return_inverse=True)
+        self._inv_lambs = inv_lambs.reshape(self._lambs.shape)
+        self._C0s = np.vstack(C0s)
+        self._C1s = np.vstack(C1s)
+        Is = np.hstack(Is)
+        n_row = Is.size
+        n_col = Is.max() + 1
+        Js = np.arange(n_row)
+        data = np.ones(n_row, dtype=int)
+        self._W = sp.coo_matrix((data, (Is, Js)), shape=(n_col, n_row))
+        self._W = self._W.tocsr()

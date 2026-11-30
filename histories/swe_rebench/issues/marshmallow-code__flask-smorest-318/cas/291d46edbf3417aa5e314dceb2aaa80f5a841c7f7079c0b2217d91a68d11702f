@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the fix handles all edge cases correctly.
+"""
+
+from flask import Flask
+import http
+from flask_smorest import Api
+from tests.utils import get_responses
+
+
+def test_comprehensive_fix():
+    """Test that the fix works for all affected status codes"""
+    print("=== Comprehensive Fix Verification ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        'API_TITLE': 'Test API',
+        'API_VERSION': '1.0',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Register routes that reference various status codes to trigger lazy loading
+    from flask_smorest import Blueprint
+    blp = Blueprint("test", "test", url_prefix="/test")
+    
+    # Test a few specific codes
+    test_codes = [
+        'CONTINUE',          # 100 - Informational
+        'SWITCHING_PROTOCOLS', # 101 - Informational  
+        'PROCESSING',        # 102 - Informational
+        'NO_CONTENT',        # 204 - No Content
+        'NOT_MODIFIED',      # 304 - Not Modified
+        'OK',                # 200 - Regular (should have schema)
+        'BAD_REQUEST',       # 400 - Regular (should have schema)
+        'INTERNAL_SERVER_ERROR'  # 500 - Regular (should have schema)
+    ]
+    
+    for i, code_name in enumerate(test_codes):
+        @blp.route(f"/route{i}")
+        @blp.alt_response(400, code_name)
+        def dummy_endpoint():
+            return {"message": "ok"}
+        
+    api.register_blueprint(blp)
+    
+    # Check the results
+    with app.app_context():
+        responses = get_responses(api.spec)
+        
+        # Status codes that should NOT have response bodies (per HTTP RFC)
+        no_body_codes = set()
+        # 1xx (Informational)
+        for status in http.HTTPStatus:
+            if 100 <= status.value < 200:
+                no_body_codes.add(status.name)
+        # Add 204 No Content and 304 Not Modified
+        no_body_codes.update({'NO_CONTENT', 'NOT_MODIFIED'})
+        
+        print(f"\nTesting {len(no_body_codes)} status codes that should NOT have response bodies:")
+        print("-" * 70)
+        
+        no_body_correct = 0
+        for code_name in sorted(no_body_codes):
+            if code_name in responses:
+                response_def = responses[code_name]
+                print(f"{code_name:20} ({http.HTTPStatus[code_name].value:3}): ", end="")
+                
+                # Should NOT have schema or content
+                has_schema = 'schema' in response_def
+                has_content = 'content' in response_def
+                
+                if not has_schema and not has_content:
+                    print("✅ PASS - No schema/content")
+                    no_body_correct += 1
+                else:
+                    print("❌ FAIL - Has schema/content")
+                    if has_schema:
+                        print(f"           Schema: {response_def.get('schema')}")
+                    if has_content:
+                        print(f"           Content: {list(response_def.get('content', {}).keys())}")
+            else:
+                print(f"{code_name:20}: Not found")
+        
+        print(f"\nTesting regular status codes that SHOULD have response bodies:")
+        print("-" * 70)
+        
+        regular_codes = ['OK', 'BAD_REQUEST', 'INTERNAL_SERVER_ERROR']
+        regular_correct = 0
+        for code_name in regular_codes:
+            if code_name in responses:
+                response_def = responses[code_name]
+                print(f"{code_name:20} ({http.HTTPStatus[code_name].value:3}): ", end="")
+                
+                # Should HAVE content
+                has_content = 'content' in response_def
+                
+                if has_content:
+                    print("✅ PASS - Has content")
+                    regular_correct += 1
+                else:
+                    print("❌ FAIL - Missing content")
+            else:
+                print(f"{code_name:20}: Not found")
+        
+        print(f"\n=== Results Summary ===")
+        print(f"No-body codes correct: {no_body_correct}/{len(no_body_codes)}")
+        print(f"Regular codes correct: {regular_correct}/{len(regular_codes)}")
+        
+        total_correct = no_body_correct + regular_correct
+        total_tested = len(no_body_codes) + len(regular_codes)
+        
+        if total_correct == total_tested:
+            print("🎉 ALL TESTS PASSED - Fix is working correctly!")
+            return True
+        else:
+            print("❌ Some tests failed")
+            return False
+
+
+def show_affected_codes():
+    """Show all the HTTP status codes that are affected by this fix"""
+    print("\n=== HTTP Status Codes Affected by This Fix ===")
+    print("These codes MUST NOT have response bodies per HTTP RFC:")
+    print("-" * 50)
+    
+    # 1xx (Informational) - All must not have response body
+    info_codes = []
+    for status in http.HTTPStatus:
+        if 100 <= status.value < 200:
+            info_codes.append((status.value, status.name, status.phrase))
+    
+    print("1xx Informational Codes:")
+    for code, name, phrase in info_codes:
+        print(f"  {code:3} {name:20} - {phrase}")
+    
+    # Specific codes that must not have response body
+    print("\nSpecific Codes:")
+    special_codes = [(204, 'NO_CONTENT', 'No Content'), (304, 'NOT_MODIFIED', 'Not Modified')]
+    for code, name, phrase in special_codes:
+        print(f"  {code:3} {name:20} - {phrase}")
+    
+    total_affected = len(info_codes) + len(special_codes)
+    print(f"\nTotal affected codes: {total_affected}")
+
+
+if __name__ == "__main__":
+    show_affected_codes()
+    
+    success = test_comprehensive_fix()
+    
+    if success:
+        print("\n✅ COMPREHENSIVE TEST PASSED")
+        exit(0)
+    else:
+        print("\n❌ COMPREHENSIVE TEST FAILED")
+        exit(1)

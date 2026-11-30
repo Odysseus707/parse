@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where empty instance name terminates all instances.
+"""
+
+import boto3
+from moto import mock_ec2
+
+from aec.command.ec2 import launch, describe, terminate, start, stop
+from aec.util.errors import NoInstancesError
+
+
+def test_empty_name_issue():
+    """Test that demonstrates the issue with empty name parameter."""
+    
+    # Set up mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    
+    try:
+        config = {
+            "region": "us-east-1",
+            "key_name": "test_key",
+        }
+        
+        # Create some test instances
+        print("Creating test instances...")
+        instance1 = launch(config, "test-instance-1", ami="ami-12345678")
+        instance2 = launch(config, "test-instance-2", ami="ami-12345678")
+        instance_id_1 = instance1[0]["InstanceId"]
+        instance_id_2 = instance2[0]["InstanceId"]
+        print(f"Created instances: {instance_id_1}, {instance_id_2}")
+        
+        # Verify both instances exist
+        all_instances = describe(config)
+        print(f"Total instances before test: {len(all_instances)}")
+        for inst in all_instances:
+            print(f"  - {inst['Name']} ({inst['InstanceId']})")
+        
+        # Test the problematic behavior: empty string should not match all instances
+        # But currently it does due to the bug
+        
+        print("\n=== Testing describe with empty name ===")
+        try:
+            result = describe(config, name="")
+            print(f"describe('') returned {len(result)} instances")
+            if len(result) > 1:
+                print("BUG CONFIRMED: Empty name matched all instances!")
+            else:
+                print("Empty name correctly matched no instances")
+        except Exception as e:
+            print(f"describe('') raised exception: {e}")
+            
+        print("\n=== Testing terminate with empty name (DANGEROUS) ===")
+        try:
+            # This should ideally fail safely, but currently terminates all instances
+            result = terminate(config, "")
+            print(f"terminate('') affected {len(result)} instances - THIS IS DANGEROUS!")
+        except NoInstancesError as e:
+            print(f"Good: terminate('') correctly rejected with NoInstancesError: {e}")
+        except Exception as e:
+            print(f"terminate('') raised unexpected exception: {e}")
+            
+        # Verify instances after attempted termination
+        remaining_instances = describe(config)
+        print(f"\nInstances after test: {len(remaining_instances)}")
+        for inst in remaining_instances:
+            print(f"  - {inst['Name']} ({inst['InstanceId']})")
+            
+        if len(remaining_instances) == 0:
+            print("CONFIRMED BUG: All instances were terminated by empty name!")
+        elif len(remaining_instances) == len(all_instances):
+            print("Good: No instances were terminated")
+        else:
+            print(f"Partial termination: {len(all_instances) - len(remaining_instances)} instances lost")
+            
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    test_empty_name_issue()

@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+
+import os
+import tempfile
+import subprocess
+import sys
+
+# Add the current directory to Python path to import the local artifactory module
+sys.path.insert(0, '/workspace/devopshq__artifactory__0.7')
+
+from unittest.mock import patch, MagicMock
+from artifactory import ArtifactoryPath
+
+
+def test_deploy_file_with_explode_and_parameters_fixed():
+    """Test that the fix resolves the issue with deploy_file when using both explode_archive and parameters"""
+    
+    # Create a temporary tar file for testing
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        # Create a test file and tarball
+        with open(test_file, 'w') as f:
+            f.write("test content")
+        
+        # Create tarball
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+        
+        # Mock the ArtifactoryPath and its accessor methods
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put, \
+             patch('artifactory._ArtifactoryAccessor.is_dir') as mock_is_dir, \
+             patch('artifactory._ArtifactoryAccessor.get_properties') as mock_get_props, \
+             patch('artifactory._ArtifactoryAccessor.set_properties') as mock_set_props:
+            
+            # Setup mocks
+            mock_put.return_value = ('{"created":"2023-01-01"}', 201)
+            mock_is_dir.return_value = False  # Make it not a directory
+            mock_get_props.return_value = {}  # Return empty properties initially
+            mock_set_props.return_value = None  # set_properties doesn't return anything
+            
+            # Create ArtifactoryPath (using dummy URL since we're mocking the HTTP calls)
+            artifactory_path = ArtifactoryPath(
+                "http://dummy-artifactory/artifactory/test-repo/test.tar"
+            )
+            
+            # This should now work with our fix
+            try:
+                artifactory_path.deploy_file(
+                    tar_file, 
+                    explode_archive=True, 
+                    parameters={"deb.architecture": "amd64"}
+                )
+                print("SUCCESS: deploy_file worked without error!")
+                
+                # Check that deploy was called twice (once without params, once for properties)
+                print(f"Number of deploy calls: {mock_put.call_count}")
+                
+                if mock_put.call_count >= 1:
+                    # First call should be deployment without parameters
+                    first_call_url = mock_put.call_args_list[0][0][0]
+                    first_call_headers = mock_put.call_args_list[0][1].get('headers', {})
+                    print(f"First call URL: {first_call_url}")
+                    print(f"First call headers: {first_call_headers}")
+                    
+                    # Check that X-Explode-Archive header is present
+                    if 'X-Explode-Archive' in first_call_headers:
+                        print("✓ X-Explode-Archive header correctly sent")
+                    else:
+                        print("✗ Missing X-Explode-Archive header")
+                        
+                    # Check that no matrix parameters are in the URL
+                    if ';' not in first_call_url:
+                        print("✓ No matrix parameters in deployment URL")
+                    else:
+                        print("✗ Matrix parameters found in deployment URL")
+                
+                # Check if properties were set
+                if mock_set_props.called:
+                    print("✓ Properties were set in separate call")
+                    props_called_with = mock_set_props.call_args[0][1] if len(mock_set_props.call_args[0]) > 1 else {}
+                    print(f"Properties set: {props_called_with}")
+                else:
+                    print("✗ Properties were not set")
+                
+                return True
+                
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+
+
+def test_normal_deploy_still_works():
+    """Test that normal deploy (without explode_archive) still works"""
+    
+    # Create a temporary tar file for testing
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = os.path.join(tmpdir, "test-file")
+        tar_file = os.path.join(tmpdir, "test.tar")
+        
+        # Create a test file and tarball
+        with open(test_file, 'w') as f:
+            f.write("test content")
+        
+        # Create tarball
+        subprocess.check_call(["tar", "cf", tar_file, os.path.basename(test_file)], cwd=tmpdir)
+        
+        # Mock the ArtifactoryPath and its accessor methods
+        with patch('artifactory._ArtifactoryAccessor.rest_put_stream') as mock_put, \
+             patch('artifactory._ArtifactoryAccessor.is_dir') as mock_is_dir:
+            
+            # Setup mocks
+            mock_put.return_value = ('{"created":"2023-01-01"}', 201)
+            mock_is_dir.return_value = False  # Make it not a directory
+            
+            # Create ArtifactoryPath (using dummy URL since we're mocking the HTTP calls)
+            artifactory_path = ArtifactoryPath(
+                "http://dummy-artifactory/artifactory/test-repo/test.tar"
+            )
+            
+            # This should work as before
+            try:
+                artifactory_path.deploy_file(
+                    tar_file, 
+                    parameters={"some.property": "value123"}
+                )
+                print("SUCCESS: Normal deploy with parameters still works!")
+                
+                # Check that deploy was called once
+                print(f"Number of deploy calls: {mock_put.call_count}")
+                
+                if mock_put.call_count == 1:
+                    # Call should include matrix parameters
+                    call_url = mock_put.call_args[0][0]
+                    print(f"Call URL: {call_url}")
+                    
+                    # Check that matrix parameters are in the URL
+                    if ';some.property=value123' in call_url:
+                        print("✓ Matrix parameters correctly included")
+                        return True
+                    else:
+                        print("✗ Matrix parameters missing from URL")
+                        return False
+                else:
+                    print("✗ Unexpected number of calls")
+                    return False
+                    
+            except Exception as e:
+                print(f"ERROR: {type(e).__name__}: {e}")
+                return False
+
+
+if __name__ == "__main__":
+    print("=== Testing fix for deploy_file with explode_archive=True and parameters ===")
+    success1 = test_deploy_file_with_explode_and_parameters_fixed()
+    
+    print("\n=== Testing that normal deploy still works ===")
+    success2 = test_normal_deploy_still_works()
+    
+    if success1 and success2:
+        print("\n🎉 All tests passed!")
+        sys.exit(0)
+    else:
+        print("\n❌ Some tests failed!")
+        sys.exit(1)

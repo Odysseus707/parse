@@ -1,0 +1,156 @@
+#!/usr/bin/env python
+"""
+Debug script to pinpoint exactly where the issue occurs.
+"""
+
+import io
+import traceback
+from webob.request import Request
+from webob.compat import cgi_FieldStorage
+
+def debug_step_by_step():
+    """Debug step by step to see exactly where the error occurs."""
+    
+    print("Step-by-step debugging...")
+    
+    # Create a malformed multipart body similar to the issue description
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create environ dict simulating a WSGI request
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+        'wsgi.input': io.BytesIO(body),
+        'wsgi.version': (1, 0),
+        'wsgi.url_scheme': 'http',
+        'SERVER_NAME': 'localhost',
+        'SERVER_PORT': '80',
+        'QUERY_STRING': '',
+    }
+    
+    # Create request
+    req = Request(environ)
+    
+    print(f"Content-Type: {req.content_type}")
+    print(f"Content-Length: {req.content_length}")
+    
+    # Manually walk through the decode process
+    print("\n=== Manual decode process ===")
+    
+    charset = 'latin1'
+    if charset == 'UTF-8':
+        print("Would return self early")
+        return
+    
+    from webob.request import Transcoder
+    t = Transcoder(charset, 'strict')
+    
+    new_content_type = req._content_type_raw.replace('FOO', 'UTF-8') if 'FOO' in req._content_type_raw else req._content_type_raw
+    print(f"New content type: {new_content_type}")
+    
+    content_type = req.content_type
+    print(f"Content type: {content_type}")
+    
+    if content_type == 'application/x-www-form-urlencoded':
+        print("Would handle urlencoded")
+        return
+    elif content_type != 'multipart/form-data':
+        print("Would return early")
+        return
+
+    print("Processing multipart/form-data...")
+    
+    # Parse FieldStorage
+    fs_environ = req.environ.copy()
+    fs_environ.setdefault('CONTENT_LENGTH', '0')
+    fs_environ['QUERY_STRING'] = ''
+    
+    fs = cgi_FieldStorage(fp=req.body_file,
+                          environ=fs_environ,
+                          keep_blank_values=True)
+    
+    print(f"Parsed FieldStorage with {len(fs.list or [])} fields")
+    for i, field in enumerate(fs.list or []):
+        print(f"  Field {i}: name={repr(field.name)}, value={repr(field.value)}")
+    
+    # Now call transcode_fs - this should trigger the error
+    print("\nCalling transcode_fs...")
+    try:
+        fout = t.transcode_fs(fs, new_content_type)
+        print("SUCCESS!")
+    except Exception as e:
+        print(f"ERROR: {e}")
+        print("Full traceback:")
+        traceback.print_exc()
+
+def debug_transcode_fs_directly():
+    """Debug transcode_fs directly with manual field inspection."""
+    
+    print("\n=== Debug transcode_fs directly ===")
+    
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+    
+    fs = cgi_FieldStorage(fp=io.BytesIO(body), environ=environ, keep_blank_values=True)
+    
+    print(f"Fields: {len(fs.list or [])}")
+    for i, field in enumerate(fs.list or []):
+        print(f"  Field {i}: name={repr(field.name)}, value={repr(field.value)}")
+    
+    # Import the Transcoder and manually step through transcode_fs
+    from webob.request import Transcoder
+    t = Transcoder('latin1', 'strict')
+    
+    print("\nStepping through transcode_fs logic...")
+    
+    # Check what decode function looks like
+    import sys
+    if sys.version_info[0] == 2:
+        def decode(b):
+            return b.decode(t.charset, t.errors)
+        print("Python 2 decode function")
+    else:
+        def decode(b):
+            return b
+        print("Python 3 decode function (identity)")
+    
+    print(f"decode(None) would be: {repr(decode(None))}")  # This should show the issue
+    
+    # Try to replicate the exact loop
+    data = []
+    print("\nProcessing fields...")
+    for field in fs.list or ():
+        print(f"Processing field: name={repr(field.name)}")
+        try:
+            original_name = field.name
+            field.name = decode(field.name)
+            print(f"  Decoded name: {repr(field.name)} (was {repr(original_name)})")
+            
+            if field.filename:
+                field.filename = decode(field.filename)
+                data.append((field.name, field))
+            else:
+                data.append((field.name, decode(field.value)))
+                
+        except Exception as e:
+            print(f"  ERROR processing field: {e}")
+            traceback.print_exc()
+            break
+
+if __name__ == '__main__':
+    debug_step_by_step()
+    debug_transcode_fs_directly()

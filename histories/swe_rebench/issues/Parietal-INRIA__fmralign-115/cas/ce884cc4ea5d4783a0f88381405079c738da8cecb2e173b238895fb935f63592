@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the specific 3D vs 4D template alignment shape mismatch issue.
+Focus on the exact line that causes the problem: line 452 in template_alignment.py
+"""
+
+import numpy as np
+import nibabel as nib
+from nilearn.image import concat_imgs, load_img
+from nilearn.maskers import NiftiMasker
+from fmralign.template_alignment import TemplateAlignment
+
+def test_shape_comparison_bug():
+    """Test the specific shape comparison bug on line 452."""
+    
+    # Create test data
+    print("=== Creating test data ===")
+    
+    # Create 5 different 3D images (like 5 different contrasts)
+    imgs_3d = []
+    for i in range(5):
+        data = np.random.rand(8, 8, 8).astype(np.float32) * (i + 1)
+        img = nib.Nifti1Image(data, np.eye(4))
+        imgs_3d.append(img)
+    
+    # Create corresponding 4D image
+    img_4d = concat_imgs(imgs_3d)
+    
+    print(f"Individual 3D image shape: {imgs_3d[0].shape}")  # (8, 8, 8)
+    print(f"Concatenated 4D image shape: {img_4d.shape}")   # (8, 8, 8, 5)
+    
+    # Create mask
+    mask_data = np.ones((8, 8, 8))
+    mask_img = nib.Nifti1Image(mask_data, np.eye(4))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    # Fit template with 4D images
+    print("\n=== Fitting template with 4D images ===")
+    algo = TemplateAlignment(alignment_method="identity", mask=masker)
+    algo.fit([img_4d, img_4d])  # Two identical subjects
+    print(f"Template shape: {algo.template.shape}")  # Should be (8, 8, 8, 5)
+    
+    print("\n=== Testing the problematic shape comparison ===")
+    
+    # Case 1: Correct usage with list of 3D images
+    print("Case 1: List of 3D images (should work)")
+    try:
+        # 3 images for training, should match train_index length of 3
+        train_imgs = imgs_3d[:3]  # 3 images
+        train_index = [0, 1, 2]   # 3 indices
+        test_index = [3, 4]       # 2 test indices
+        
+        print(f"  Input: {len(train_imgs)} images, train_index length: {len(train_index)}")
+        
+        # This should work - line 445-447 handles this case
+        if isinstance(train_imgs, (list, np.ndarray)):
+            check_result = len(train_imgs) == len(train_index)
+            print(f"  List check: {check_result}")
+            
+        predicted = algo.transform([train_imgs], train_index=train_index, test_index=test_index)
+        print("  ✓ Success")
+    except Exception as e:
+        print(f"  ✗ Failed: {e}")
+    
+    # Case 2: The bug - single 3D image being checked incorrectly
+    print("\nCase 2: Single 3D image (demonstrates the bug)")
+    single_3d = imgs_3d[0]  # Shape (8, 8, 8)
+    print(f"  Single 3D image shape: {single_3d.shape}")
+    print(f"  Third spatial dimension: {single_3d.shape[-1]}")
+    
+    # Simulate what happens in line 452:
+    # elif load_img(imgs[0]).shape[-1] != len(train_index):
+    loaded_img = load_img(single_3d)
+    third_dim = loaded_img.shape[-1]  # This is 8 (spatial), not time dimension!
+    fake_train_index_length = 8  # Trying to match the spatial dimension
+    
+    print(f"  load_img(img).shape[-1]: {third_dim}")
+    print(f"  Comparing with train_index length: {fake_train_index_length}")
+    print(f"  Comparison result: {third_dim == fake_train_index_length}")
+    
+    # This is the bug: we're comparing spatial dimension with temporal index count!
+    print("  ❌ BUG: Comparing spatial dimension (8) with temporal index count!")
+    
+    # Case 3: Correct behavior with 4D image
+    print("\nCase 3: Single 4D image (correct behavior)")
+    single_4d = img_4d  # Shape (8, 8, 8, 5)
+    print(f"  Single 4D image shape: {single_4d.shape}")
+    print(f"  Time dimension: {single_4d.shape[-1]}")
+    
+    loaded_4d = load_img(single_4d)
+    time_dim = loaded_4d.shape[-1]  # This is 5 (time dimension)
+    correct_train_index_length = 5  # Should match time dimension
+    
+    print(f"  load_img(4D_img).shape[-1]: {time_dim}")
+    print(f"  Comparing with train_index length: {correct_train_index_length}")
+    print(f"  Comparison result: {time_dim == correct_train_index_length}")
+    print("  ✓ CORRECT: Comparing time dimension with temporal index count!")
+
+def demonstrate_the_actual_error():
+    """Show when the actual ValueError is raised."""
+    print("\n\n=== Demonstrating the actual error scenario ===")
+    
+    # Setup
+    imgs_3d = []
+    for i in range(5):
+        data = np.random.rand(6, 6, 10).astype(np.float32) * (i + 1)  # 3rd dim = 10
+        img = nib.Nifti1Image(data, np.eye(4))
+        imgs_3d.append(img)
+    
+    img_4d = concat_imgs(imgs_3d)
+    mask_data = np.ones((6, 6, 10))
+    mask_img = nib.Nifti1Image(mask_data, np.eye(4))
+    masker = NiftiMasker(mask_img=mask_img)
+    masker.fit()
+    
+    algo = TemplateAlignment(alignment_method="identity", mask=masker)
+    algo.fit([img_4d, img_4d])
+    
+    # Now try to transform with a single 3D image where 3rd dimension != train_index length
+    single_3d = imgs_3d[0]  # 3rd dimension = 10
+    train_index_wrong = [0, 1, 2]  # length = 3, != 10
+    test_index = [3, 4]
+    
+    print(f"Single 3D image 3rd dimension: {single_3d.shape[-1]}")
+    print(f"Train index length: {len(train_index_wrong)}")
+    print("These don't match, so ValueError should be raised...")
+    
+    try:
+        # This should trigger the bug and raise ValueError
+        predicted = algo.transform([single_3d], train_index=train_index_wrong, test_index=test_index)
+        print("Unexpected success!")
+    except ValueError as e:
+        print(f"✓ ValueError correctly raised: {e}")
+        if "same length" in str(e):
+            print("This is the exact bug described in the issue!")
+    except Exception as e:
+        print(f"Different error: {e}")
+
+if __name__ == "__main__":
+    test_shape_comparison_bug()
+    demonstrate_the_actual_error()

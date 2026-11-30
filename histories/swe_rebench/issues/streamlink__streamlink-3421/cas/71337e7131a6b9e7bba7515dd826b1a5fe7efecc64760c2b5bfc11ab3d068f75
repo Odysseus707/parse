@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""
+More careful debugging of the regex issue
+"""
+
+import re
+from functools import partial
+
+test_string = '{"kind":"subtitles","srclang":"en","label":"English","src":"https://s3.amazonaws.com/schoolism-encoded/596/subtitles/1/1-1.vtt","default":true}'
+
+print("=== Detailed regex analysis ===")
+print(f"Input: {test_string}")
+
+# The problem is the current pattern: (?!<")(\w+):(?!/)
+# Let's trace exactly what happens
+
+pattern = r'(?!<")(\w+):(?!/)'
+print(f"\nPattern breakdown:")
+print(f"  (?!<\") - Negative lookahead: not preceded by a quote")
+print(f"  (\w+) - Capture word characters")  
+print(f"  : - Literal colon")
+print(f"  (?!/) - Negative lookahead: not followed by slash")
+
+# Check character by character what happens around "default":true
+chars = list(test_string)
+for i, char in enumerate(chars):
+    if char == ':' and i > 0 and chars[i-1] == 't' and i < len(chars)-1 and chars[i+1] == 'r':
+        print(f"\nFound ':' at position {i} (likely in 'default:true')")
+        print(f"Character before: '{chars[i-1]}' at position {i-1}")
+        print(f"Character after: '{chars[i+1]}' at position {i+1}")
+        
+        # Check the negative lookbehind
+        if i > 0 and chars[i-1] == '"':
+            print("  Previous char is quote - negative lookahead (?!<\") would FAIL")
+        else:
+            print("  Previous char is not quote - negative lookahead (?!<\") would PASS")
+            
+        # Check the negative lookahead  
+        if i < len(chars)-1 and chars[i+1] == '/':
+            print("  Next char is slash - negative lookahead (?!/) would FAIL")
+        else:
+            print("  Next char is not slash - negative lookahead (?!/) would PASS")
+
+# Actually, let me check what's really before "default"
+pos = test_string.find('default')
+print(f"\n'default' found at position {pos}")
+if pos > 0:
+    print(f"Character before 'default': '{test_string[pos-1]}' (ASCII {ord(test_string[pos-1])})")
+
+# The issue is that there IS a quote before "default" - it's "default"
+# So (?!<") prevents matching because there's a quote right before the 'd'
+
+# Let me try a different approach - match keys that are NOT already quoted
+# Instead of negative lookbehind, use positive matching
+
+print("\n=== New approach: match unquoted keys ===")
+# Match word chars followed by colon, but only when NOT preceded by quote
+new_pattern = r'(\w+):(?=\s*["\'\d+\-\[\{tfn])'
+print(f"New pattern: {new_pattern}")
+
+# But we also need to ensure we're not matching inside quoted strings
+# Let's try a simpler approach: match the pattern only when it's not inside quotes
+
+# Even simpler - let's just improve the existing pattern
+# The issue is that it's too restrictive with the lookaheads
+
+improved_pattern = r'(\w+):(?!\s*//)(?=\s*["\'\d+\-\[\{tfn])'
+print(f"Improved pattern: {improved_pattern}")
+
+better_js_to_json = partial(re.compile(improved_pattern).sub, r'"\1":')
+result = better_js_to_json(test_string)
+print(f"Result: {result}")
+
+# Let's also test the original failing complex case
+complex_case = '''[{"sources":[{"type":"application/x-mpegurl","src":"https://d8u31iyce9xic.cloudfront.net/596/1/part1.m3u8?Policy=eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9kOHUzMWl5Y2U5eGljLmNsb3VkZnJvbnQubmV0LzU5Ni8xL3BhcnQxLm0zdTgiLCJDb25kaXRpb24iOnsiRGF0ZUxlc3NUaGFuIjp7IkFXUzpFcG9jaFRpbWUiOjE1ODg3Mjk0MDB9fX1dfQ__&Signature=Y87v~random~signature&Key-Pair-Id=APKAJMWSQ5S7Z6ZYZYZA","title":"Deconstructed: Drawing People - Lesson 1 - Part 1","playlistTitle":"Part 1","duration":1800,"thumbnail":"https://schoolism.s3.amazonaws.com/thumbnails/596/1.jpg","autoplay":true,"preload":"auto","responsive":true,"aspectratio":"16:9","width":"100%","height":"100%"}],"subtitles":[{"kind":"subtitles","srclang":"en","label":"English","src":"https://s3.amazonaws.com/schoolism-encoded/596/subtitles/1/1-1.vtt","default":true}]}]'''
+
+print(f"\n=== Testing complex case ===")
+result_complex = better_js_to_json(complex_case)
+print(f"Complex result: {result_complex}")
+
+# Check if we introduced any problems with URLs
+if ':"https:' in result_complex:
+    print("Good: URLs still properly quoted")
+else:
+    print("Bad: URLs may have been affected")
+
+# The real issue might be that we need to be more careful about what we match
+# Let me look at the actual error context again

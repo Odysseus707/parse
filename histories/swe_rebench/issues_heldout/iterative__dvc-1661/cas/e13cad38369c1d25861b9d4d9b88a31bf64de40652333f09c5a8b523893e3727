@@ -1,0 +1,101 @@
+#!/usr/bin/env python
+
+"""
+Test with timestamp tolerance.
+"""
+
+import os
+import tempfile
+from dvc.main import main
+from dvc.repo import Repo
+from dvc.utils.fs import get_mtime_and_size, get_inode
+
+def test_tolerance():
+    """Test timestamp tolerance concept."""
+    # Create temporary directory for our test
+    test_dir = tempfile.mkdtemp(prefix="dvc_tolerance_")
+    print(f"Creating test project in: {test_dir}")
+    
+    # Initialize git repo first
+    os.chdir(test_dir)
+    os.system("git init >/dev/null 2>&1")
+    os.system("git config user.name 'Test User'")
+    os.system("git config user.email 'test@example.com'")
+    
+    # Initialize DVC repo
+    main(["init"])
+    
+    # Create a large directory with > 100 files
+    large_dir = os.path.join(test_dir, "large_data")
+    os.makedirs(large_dir)
+    
+    # Create 120 files to trigger large directory logic
+    for i in range(120):
+        file_path = os.path.join(large_dir, f"file_{i:03d}.txt")
+        with open(file_path, "w") as f:
+            f.write(f"This is file number {i}\n" * 10)  # Some content
+    
+    print(f"Created directory with {len(os.listdir(large_dir))} files")
+    
+    # Add the directory to DVC
+    print("\n=== Adding directory to DVC (first computation) ===")
+    main(["add", "large_data"])
+    
+    # Commit changes
+    os.system("git add . >/dev/null 2>&1")
+    os.system("git commit -m 'Initial commit' >/dev/null 2>&1")
+    
+    # Check what's in the filesystem
+    print(f"\n=== Filesystem metadata after add ===")
+    actual_mtime1, actual_size1 = get_mtime_and_size(large_dir)
+    actual_inode1 = get_inode(large_dir)
+    print(f"Actual mtime 1: {actual_mtime1}")
+    print(f"Actual size 1: {actual_size1}")
+    print(f"Actual inode 1: {actual_inode1}")
+    
+    # Small delay
+    import time
+    time.sleep(0.2)
+    
+    # Create NEW repo instance to simulate fresh start
+    print("\n=== Creating fresh repo instance ===")
+    repo = Repo()
+    
+    with repo.state:
+        # Check what the state database thinks
+        print(f"\n=== State database lookup ===")
+        existing_record = repo.state.get_state_record_for_inode(actual_inode1)
+        if existing_record:
+            mtime, size, md5, timestamp = existing_record
+            print(f"Database mtime: {mtime}")
+            print(f"Database size: {size}")
+            print(f"Database md5: {md5}")
+            
+            # Get current metadata
+            actual_mtime2, actual_size2 = get_mtime_and_size(large_dir)
+            print(f"Actual mtime 2: {actual_mtime2}")
+            print(f"Actual size 2: {actual_size2}")
+            
+            # Calculate differences
+            mtime_diff = abs(int(actual_mtime2) - int(mtime))
+            size_diff = abs(int(actual_size2) - int(size))
+            
+            print(f"Mtime difference: {mtime_diff} nanoseconds ({mtime_diff / 1e9:.6f} seconds)")
+            print(f"Size difference: {size_diff} bytes")
+            
+            # Test with tolerance
+            TOLERANCE_NS = 1000000000  # 1 second tolerance
+            mtime_changed = mtime_diff > TOLERANCE_NS
+            size_changed = size_diff > 0
+            
+            print(f"With 1s tolerance - mtime changed: {mtime_changed}")
+            print(f"Size changed: {size_changed}")
+            print(f"Overall changed: {mtime_changed or size_changed}")
+        
+        # Now try to get the checksum
+        print(f"\n=== Getting checksum ===")
+        md5 = repo.state.update(large_dir)
+        print(f"Returned MD5: {md5}")
+
+if __name__ == "__main__":
+    test_tolerance()

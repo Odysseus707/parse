@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+Test to verify that treq.collect() closes transport when collector throws.
+This test should be added to the official test suite.
+"""
+
+from unittest import mock
+from twisted.trial.unittest import TestCase
+from twisted.internet.defer import Deferred
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from treq.content import collect, _BodyCollector
+from treq.client import _BufferedResponse
+
+
+class CollectTransportClosureTests(TestCase):
+    """Tests for transport closure when collector throws exceptions."""
+    
+    def setUp(self):
+        self.response = mock.Mock()
+        self.protocol = None
+
+        def deliverBody(protocol):
+            self.protocol = protocol
+
+        self.response.deliverBody.side_effect = deliverBody
+        self.response = _BufferedResponse(self.response)
+
+    def test_collect_closes_transport_on_collector_exception(self):
+        """
+        When the collector function passed to collect() throws an exception,
+        the HTTP transport should be closed.
+        """
+        # Create a collector that throws an exception
+        def failing_collector(data):
+            raise ValueError("Intentional failure for testing")
+
+        # Call collect
+        d = collect(self.response, failing_collector)
+
+        # The protocol created is _BodyBufferingProtocol, get the inner _BodyCollector
+        buffering_protocol = self.protocol
+        self.assertIsNotNone(buffering_protocol)
+        
+        body_collector = buffering_protocol.original
+        self.assertIsInstance(body_collector, _BodyCollector)
+
+        # Mock the transport that would be attached by Twisted
+        mock_transport = mock.Mock()
+        body_collector.transport = mock_transport
+
+        # Simulate receiving data - this should trigger the exception
+        # and close the transport
+        self.assertRaises(ValueError, buffering_protocol.dataReceived, b'test data')
+        
+        # Verify that the transport was closed
+        mock_transport.loseConnection.assert_called_once_with()
+
+    def test_collect_preserves_exception_type_and_message(self):
+        """
+        When the collector throws an exception, the same exception type
+        and message should be propagated.
+        """
+        # Create a collector that throws a specific exception
+        expected_exception = RuntimeError("Specific error message")
+        
+        def failing_collector(data):
+            raise expected_exception
+
+        # Call collect
+        d = collect(self.response, failing_collector)
+
+        # Get the inner _BodyCollector and attach mock transport
+        body_collector = self.protocol.original
+        body_collector.transport = mock.Mock()
+
+        # The same exception should be raised
+        with self.assertRaises(RuntimeError) as cm:
+            self.protocol.dataReceived(b'test data')
+        
+        self.assertEqual(str(cm.exception), "Specific error message")
+
+    def test_collect_normal_operation_unchanged(self):
+        """
+        Normal collect operation should be unchanged by the fix.
+        """
+        collected_data = []
+
+        d = collect(self.response, collected_data.append)
+
+        self.protocol.dataReceived(b'chunk1')
+        self.protocol.dataReceived(b'chunk2')
+        self.protocol.connectionLost(Failure(ResponseDone()))
+
+        self.assertEqual(self.successResultOf(d), None)
+        self.assertEqual(collected_data, [b'chunk1', b'chunk2'])
+
+
+if __name__ == '__main__':
+    import sys
+    from twisted.scripts.trial import run
+    # This allows running the test directly
+    run()

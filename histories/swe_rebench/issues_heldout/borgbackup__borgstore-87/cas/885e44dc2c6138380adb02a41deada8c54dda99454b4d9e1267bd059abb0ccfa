@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Test to accurately demonstrate the mkdir issue in store operations.
+"""
+
+import tempfile
+import time
+import os
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_mkdir_overhead():
+    """Test to show mkdir overhead in store operations"""
+    print("=== Demonstrating mkdir Overhead in Store Operations ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "store"
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False  # Important: don't pre-create
+        
+        # Track mkdir calls by patching the pathlib mkdir method
+        original_pathlib_mkdir = Path.mkdir
+        mkdir_calls = []
+        
+        def tracking_mkdir(self, *args, **kwargs):
+            mkdir_calls.append((str(self), args, kwargs))
+            print(f"  mkdir called on: {self}")
+            return original_pathlib_mkdir(self, *args, **kwargs)
+        
+        Path.mkdir = tracking_mkdir
+        
+        try:
+            store = Store(backend=backend, levels={"test/": [1]})
+            store.create()
+            print(f"Mkdir calls during create: {len(mkdir_calls)}")
+            mkdir_calls.clear()
+            
+            with store:
+                print("\nStoring first item...")
+                store.store("test/dir1/key1", b"data1")
+                print(f"Mkdir calls for first store: {len(mkdir_calls)}")
+                for call in mkdir_calls:
+                    print(f"  Called: mkdir({call[0]}, {call[2]})")
+                mkdir_calls.clear()
+                
+                print("\nStoring second item to same directory...")
+                store.store("test/dir1/key2", b"data2")
+                print(f"Mkdir calls for second store: {len(mkdir_calls)}")
+                for call in mkdir_calls:
+                    print(f"  Called: mkdir({call[0]}, {call[2]})")
+                mkdir_calls.clear()
+                
+                print("\nStoring item to new directory...")
+                store.store("test/dir2/key3", b"data3")
+                print(f"Mkdir calls for third store: {len(mkdir_calls)}")
+                for call in mkdir_calls:
+                    print(f"  Called: mkdir({call[0]}, {call[2]})")
+                    
+        finally:
+            # Restore original method
+            Path.mkdir = original_pathlib_mkdir
+
+
+def test_with_simulated_latency():
+    """Test with simulated mkdir latency"""
+    print("\n" + "="*60)
+    print("=== Testing with Simulated mkdir Latency ===\n")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "store2"
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False
+        
+        # Add latency to mkdir
+        original_pathlib_mkdir = Path.mkdir
+        
+        def slow_mkdir(self, *args, **kwargs):
+            print(f"  Slow mkdir: {self}")
+            time.sleep(0.1)  # 100ms delay
+            return original_pathlib_mkdir(self, *args, **kwargs)
+        
+        Path.mkdir = slow_mkdir
+        
+        try:
+            store = Store(backend=backend, levels={"demo/": [1]})
+            store.create()
+            
+            with store:
+                print("Measuring store with mkdir latency...")
+                
+                # First store to new directory
+                start = time.time()
+                store.store("demo/newdir/item1", b"test")
+                time1 = time.time() - start
+                print(f"  First store: {time1:.3f}s (includes mkdir)")
+                
+                # Second store to same directory
+                start = time.time()
+                store.store("demo/newdir/item2", b"test2")
+                time2 = time.time() - start
+                print(f"  Second store: {time2:.3f}s (mkdir with exist_ok=True)")
+                
+        finally:
+            Path.mkdir = original_pathlib_mkdir
+
+
+if __name__ == "__main__":
+    test_mkdir_overhead()
+    test_with_simulated_latency()

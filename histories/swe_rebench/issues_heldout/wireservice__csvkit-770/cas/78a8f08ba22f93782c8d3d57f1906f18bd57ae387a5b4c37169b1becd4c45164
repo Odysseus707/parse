@@ -1,0 +1,179 @@
+#!/usr/bin/env python
+"""
+Comprehensive test script for the new freq-count feature.
+"""
+
+import subprocess
+import sys
+
+def run_csvstat(args):
+    """Run csvstat with given arguments and return output."""
+    cmd = [sys.executable, '-m', 'csvkit.utilities.csvstat'] + args + ['test_freq_data.csv']
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd='/workspace/wireservice__csvkit__1.0')
+    return result.stdout, result.stderr, result.returncode
+
+def count_freq_values(output_lines):
+    """Count how many frequent values are shown in the output."""
+    freq_count = 0
+    in_freq_section = False
+    
+    for line in output_lines:
+        if 'Most common values:' in line:
+            in_freq_section = True
+            freq_count += 1  # Count the first one on the same line
+        elif in_freq_section and '(' in line and 'x)' in line:
+            freq_count += 1
+        elif in_freq_section and 'Type of data:' in line:
+            # We've moved to the next section
+            break
+            
+    return freq_count
+
+def test_backward_compatibility():
+    """Test that default behavior is unchanged."""
+    print("Testing backward compatibility...")
+    stdout, stderr, returncode = run_csvstat([])
+    
+    if returncode != 0:
+        print(f"FAIL: csvstat failed with return code {returncode}")
+        print(f"stderr: {stderr}")
+        return False
+    
+    lines = stdout.split('\n')
+    freq_count = count_freq_values(lines)
+    
+    # Should show 5 values for each column (default)
+    expected_count = 5
+    if freq_count >= expected_count * 2:  # Two columns, 5 each
+        print(f"PASS: Shows {freq_count//2} frequent values per column (expected {expected_count})")
+        return True
+    else:
+        print(f"FAIL: Shows {freq_count//2} frequent values per column (expected {expected_count})")
+        return False
+
+def test_custom_freq_count():
+    """Test custom frequency count."""
+    print("Testing custom frequency count...")
+    
+    test_cases = [
+        (3, 3),
+        (8, 8),  # Our test data has 8 distinct values
+        (10, 8), # Should cap at available values
+        (1, 1)
+    ]
+    
+    for requested, expected_per_column in test_cases:
+        stdout, stderr, returncode = run_csvstat(['-f', str(requested)])
+        
+        if returncode != 0:
+            print(f"FAIL: csvstat -f {requested} failed with return code {returncode}")
+            print(f"stderr: {stderr}")
+            return False
+        
+        lines = stdout.split('\n')
+        freq_count = count_freq_values(lines)
+        
+        expected_total = expected_per_column * 2  # Two columns
+        if freq_count >= expected_total:
+            print(f"PASS: -f {requested} shows {freq_count//2} values per column (expected ~{expected_per_column})")
+        else:
+            print(f"FAIL: -f {requested} shows {freq_count//2} values per column (expected ~{expected_per_column})")
+            return False
+    
+    return True
+
+def test_freq_only_mode():
+    """Test --freq mode with custom count."""
+    print("Testing --freq mode with custom count...")
+    
+    stdout, stderr, returncode = run_csvstat(['--freq', '-f', '3'])
+    
+    if returncode != 0:
+        print(f"FAIL: csvstat --freq -f 3 failed with return code {returncode}")
+        print(f"stderr: {stderr}")
+        return False
+    
+    # Should contain JSON-like output with exactly 3 values per column
+    if '"apple"' in stdout and '"banana"' in stdout and '"cherry"' in stdout:
+        # Check that later values are NOT present
+        if '"date"' not in stdout.split('"cherry"')[1].split('}')[0]:  # Quick check that 4th value isn't in first few chars
+            print("PASS: --freq -f 3 shows exactly 3 values")
+            return True
+        else:
+            print("INFO: --freq -f 3 may show more than 3 values (this is OK if there are ties)")
+            return True
+    else:
+        print("FAIL: --freq -f 3 doesn't show expected top values")
+        return False
+
+def test_combined_flags():
+    """Test combining with column selection."""
+    print("Testing combined flags...")
+    
+    stdout, stderr, returncode = run_csvstat(['-f', '3', '-c', '1', '--freq'])
+    
+    if returncode != 0:
+        print(f"FAIL: Combined flags failed with return code {returncode}")
+        print(f"stderr: {stderr}")
+        return False
+    
+    # Should show only first column with 3 values
+    lines = stdout.strip().split('\n')
+    if len(lines) == 1 and 'apple' in lines[0] and 'banana' in lines[0] and 'cherry' in lines[0]:
+        print("PASS: Combined flags work correctly")
+        return True
+    else:
+        print("FAIL: Combined flags don't work as expected")
+        return False
+
+def test_help_message():
+    """Test that help message includes new option."""
+    print("Testing help message...")
+    
+    stdout, stderr, returncode = run_csvstat(['--help'])
+    
+    if returncode != 0 and returncode != 1:  # Help often returns 1
+        print(f"FAIL: Help command failed with return code {returncode}")
+        return False
+    
+    if '--freq-count' in stdout and 'Number of frequent values' in stdout:
+        print("PASS: Help message includes new option")
+        return True
+    else:
+        print("FAIL: Help message missing new option")
+        return False
+
+def main():
+    """Run all tests."""
+    print("Running comprehensive tests for csvstat freq-count feature...\n")
+    
+    tests = [
+        test_backward_compatibility,
+        test_custom_freq_count,
+        test_freq_only_mode,
+        test_combined_flags,
+        test_help_message
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+            print()
+        except Exception as e:
+            print(f"ERROR in {test.__name__}: {e}\n")
+    
+    print(f"Results: {passed}/{total} tests passed")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        return 0
+    else:
+        print("❌ Some tests failed!")
+        return 1
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the cache filename length issue.
+"""
+
+import tempfile
+import shutil
+from pathlib import Path
+import os
+
+import black
+from black.mode import Mode
+
+
+def test_cache_filename_length():
+    """Test that demonstrates the cache filename length issue."""
+    
+    # Create a mode that would generate a long cache key
+    # Based on the error report, this seems to be a default mode
+    mode = Mode()
+    
+    print("Testing cache filename generation...")
+    print(f"Mode: {mode}")
+    
+    # Get the cache key
+    cache_key = mode.get_cache_key()
+    print(f"Cache key: {cache_key}")
+    print(f"Cache key length: {len(cache_key)}")
+    
+    # Get the full cache filename
+    from black.cache import get_cache_file, CACHE_DIR
+    
+    cache_file = get_cache_file(mode)
+    filename = cache_file.name
+    print(f"Full cache filename: {filename}")
+    print(f"Filename length: {len(filename)}")
+    
+    # Check if it exceeds common filesystem limits
+    ecryptfs_limit = 143
+    if len(filename) > ecryptfs_limit:
+        print(f"❌ Filename exceeds eCryptFS limit ({ecryptfs_limit}): {len(filename)} > {ecryptfs_limit}")
+        return True
+    else:
+        print(f"✅ Filename is within eCryptFS limit: {len(filename)} <= {ecryptfs_limit}")
+        return False
+
+
+def test_with_different_modes():
+    """Test cache filename lengths with different mode configurations."""
+    
+    print("\n=== Testing different mode configurations ===")
+    
+    modes_to_test = [
+        ("Default mode", Mode()),
+        ("With target versions", Mode(target_versions={black.TargetVersion.PY38, black.TargetVersion.PY39})),
+        ("With preview enabled", Mode(preview=True)),
+        ("With many features", Mode(preview=True, line_length=120, string_normalization=False)),
+        ("With cell magics", Mode(python_cell_magics={"time", "timeit"})),
+    ]
+    
+    from black.cache import get_cache_file
+    
+    for name, mode in modes_to_test:
+        cache_file = get_cache_file(mode)
+        filename = cache_file.name
+        print(f"{name}: {len(filename)} chars - {filename}")
+
+
+def simulate_ecryptfs_error():
+    """Simulate the actual error that occurs with long filenames."""
+    
+    print("\n=== Simulating eCryptFS error scenario ===")
+    
+    # Create a temporary directory to simulate cache directory
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cache_dir = Path(temp_dir) / "very_long_directory_name_that_makes_the_full_path_even_longer"
+        cache_dir.mkdir(parents=True)
+        
+        # Create a very long filename to simulate the issue
+        very_long_filename = "cache.-.130.0.0.0.0.1.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.0.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.pickle"
+        
+        long_filepath = cache_dir / very_long_filename
+        full_path_length = len(str(long_filepath))
+        
+        print(f"Full path length: {full_path_length}")
+        print(f"eCryptFS limit: 143")
+        print(f"Exceeds limit: {full_path_length > 143}")
+        
+        # Try to create the file (this might fail on systems with real eCryptFS)
+        try:
+            long_filepath.touch()
+            print("✅ File creation succeeded (might not fail on this system)")
+        except OSError as e:
+            if e.errno == 36:  # File name too long
+                print(f"❌ Got expected 'File name too long' error: {e}")
+                return True
+            else:
+                print(f"Got different OSError: {e}")
+        except Exception as e:
+            print(f"Got unexpected error: {e}")
+            
+    return False
+
+
+if __name__ == "__main__":
+    print("Reproducing Black cache filename length issue...")
+    
+    # Test basic case
+    exceeds_limit = test_cache_filename_length()
+    
+    # Test different configurations
+    test_with_different_modes()
+    
+    # Try to simulate the actual error
+    error_occurred = simulate_ecryptfs_error()
+    
+    print(f"\n=== Summary ===")
+    print(f"Cache filename exceeds limit: {exceeds_limit}")
+    print(f"Error simulation successful: {error_occurred}")
+    
+    if exceeds_limit or error_occurred:
+        print("❌ Issue reproduced!")
+        exit(1)
+    else:
+        print("✅ No issue found")
+        exit(0)

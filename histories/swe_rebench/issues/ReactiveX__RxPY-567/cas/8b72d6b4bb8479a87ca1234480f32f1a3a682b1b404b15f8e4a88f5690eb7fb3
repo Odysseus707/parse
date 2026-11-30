@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify the AsyncIOThreadSafeScheduler deadlock fix.
+Tests various scenarios that could trigger the deadlock.
+"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_scenario(name, test_func):
+    """Run a test scenario and report results"""
+    print(f"\n=== Testing {name} ===")
+    try:
+        result = test_func()
+        print(f"✓ {name}: PASSED")
+        return True
+    except Exception as e:
+        print(f"✗ {name}: FAILED - {e}")
+        return False
+
+def test_basic_delay_chain():
+    """Test the original deadlock scenario"""
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    src = Subject()
+    
+    results = []
+    def collect_results(msg):
+        results.append(msg)
+        if len(results) < 10:  # Limit to prevent infinite loop
+            src.on_next(msg + "0")
+    
+    obs = src.pipe(ops.delay(0.001, scheduler=scheduler), ops.delay(0.001, scheduler=scheduler))
+    obs.subscribe(collect_results)
+    
+    loop.call_soon(src.on_next, "Test")
+    
+    # Run for a short time - should not deadlock
+    loop.run_until_complete(asyncio.sleep(0.1))
+    loop.close()
+    
+    assert len(results) > 0, "Should have processed messages"
+    return True
+
+def test_cross_thread_scheduling():
+    """Test that cross-thread scheduling still works"""
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    results = []
+    
+    def schedule_from_thread():
+        def action(_, __):
+            results.append("scheduled")
+            
+        scheduler.schedule(action)
+    
+    thread = threading.Thread(target=schedule_from_thread)
+    thread.start()
+    thread.join()
+    
+    # Process scheduled actions
+    loop.call_later(0.01, loop.stop)
+    loop.run_forever()
+    loop.close()
+    
+    assert len(results) == 1, "Should have scheduled action from thread"
+    return True
+
+def test_dispose_behavior():
+    """Test that disposal still works correctly"""
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    called = []
+    def action(_, __):
+        called.append("called")
+    
+    # Schedule and immediately dispose
+    disposable = scheduler.schedule_relative(0.1, action)
+    disposable.dispose()
+    
+    # Run for a bit to see if anything gets called
+    loop.call_later(0.2, loop.stop)
+    loop.run_forever()
+    loop.close()
+    
+    assert len(called) == 0, "Disposed action should not be called"
+    return True
+
+def test_observe_on_threadsafe():
+    """Test observe_on with threadsafe scheduler"""
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    results = []
+    src = Subject()
+    
+    def collect(msg):
+        results.append(msg)
+        if len(results) < 5:
+            src.on_next(msg + "1")
+    
+    obs = src.pipe(ops.observe_on(scheduler))
+    obs.subscribe(collect)
+    
+    loop.call_soon(src.on_next, "start")
+    
+    loop.run_until_complete(asyncio.sleep(0.1))
+    loop.close()
+    
+    assert len(results) > 0, "Should have processed messages"
+    return True
+
+def main():
+    print("Testing AsyncIOThreadSafeScheduler deadlock fix...")
+    
+    tests = [
+        ("Basic delay chain", test_basic_delay_chain),
+        ("Cross-thread scheduling", test_cross_thread_scheduling),
+        ("Dispose behavior", test_dispose_behavior),
+        ("Observe on threadsafe", test_observe_on_threadsafe),
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for name, test_func in tests:
+        if test_scenario(name, test_func):
+            passed += 1
+    
+    print(f"\n=== Results ===")
+    print(f"Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All tests passed! Deadlock fix is working correctly.")
+        return 0
+    else:
+        print("❌ Some tests failed.")
+        return 1
+
+if __name__ == "__main__":
+    exit(main())

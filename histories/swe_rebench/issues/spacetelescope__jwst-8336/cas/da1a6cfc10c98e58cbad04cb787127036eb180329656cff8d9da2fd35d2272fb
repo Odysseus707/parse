@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Debug script to understand the intermediate state."""
+
+import os
+import sys
+import numpy as np
+
+# Set up CRDS environment
+os.environ['CRDS_PATH'] = '/tmp/crds_cache'
+os.environ['CRDS_SERVER_URL'] = 'https://jwst-crds.stsci.edu'
+
+# Add current directory to path
+sys.path.insert(0, '.')
+
+from jwst.charge_migration.tests.test_charge_migration import create_mod_arrays
+from stdatamodels.jwst.datamodels import dqflags
+
+GOOD = dqflags.group["GOOD"]
+DNU = dqflags.group["DO_NOT_USE"]
+CHLO = dqflags.group["CHARGELOSS"]
+
+CHLO_DNU = CHLO + DNU
+
+def debug_flag_pixels(data, gdq, signal_threshold):
+    """
+    Debug version of flag_pixels to see intermediate states.
+    """
+    n_ints, n_grps, n_rows, n_cols = gdq.shape
+
+    new_gdq = gdq.copy()   # Updated gdq
+
+    print("=== Initial state ===")
+    print("new_gdq shape:", new_gdq.shape)
+    print("any CHARGELOSS initially:", np.any(np.bitwise_and(new_gdq, CHLO)))
+
+    # Flag all exceedances with CHARGELOSS and NO_NOT_USE
+    chargeloss_pix = (data > signal_threshold) & (gdq != DNU)
+    new_gdq[chargeloss_pix] = np.bitwise_or(new_gdq[chargeloss_pix], CHLO | DNU)
+    
+    print("=== After threshold flagging ===")
+    chg_indices = np.argwhere(np.bitwise_and(new_gdq, CHLO))
+    print("CHARGELOSS indices after threshold:", chg_indices.tolist())
+
+    # Reset groups previously flagged as DNU
+    gdq_orig = gdq.copy()  # For resetting to previously flagged DNU
+    wh_gdq_DNU = np.bitwise_and(gdq_orig, DNU)
+
+    # Get indices for exceedances
+    arg_where = np.argwhere(new_gdq == CHLO_DNU)
+    
+    print("CHLO_DNU indices:", arg_where.tolist())
+
+    a_int = arg_where[:, 0]  # array of integrations
+    a_grp = arg_where[:, 1]  # array of groups
+    a_row = arg_where[:, 2]  # array of rows
+    a_col = arg_where[:, 3]  # array of columns
+
+    # Process the 4 nearest neighbors of each exceedance
+    # Pixel to the east
+    xx_max_p1 = a_col[a_col < (n_cols-1)] + 1
+    i_int = a_int[a_col < (n_cols-1)]
+    i_grp = a_grp[a_col < (n_cols-1)]
+    i_row = a_row[a_col < (n_cols-1)]
+
+    if len(xx_max_p1) > 0:
+        new_gdq[i_int, i_grp, i_row, xx_max_p1] = \
+            np.bitwise_or(new_gdq[i_int, i_grp, i_row, xx_max_p1], CHLO | DNU)
+
+    new_gdq[wh_gdq_DNU == 1] = gdq_orig[wh_gdq_DNU == 1]  # reset for earlier DNUs
+
+    # Pixel to the west
+    xx_m1 = a_col[a_col > 0] - 1
+    i_int = a_int[a_col > 0]
+    i_grp = a_grp[a_col > 0]
+    i_row = a_row[a_col > 0]
+
+    if len(xx_m1) > 0:
+        new_gdq[i_int, i_grp, i_row, xx_m1] = \
+            np.bitwise_or(new_gdq[i_int, i_grp, i_row, xx_m1], CHLO | DNU)
+
+    new_gdq[wh_gdq_DNU == 1] = gdq_orig[wh_gdq_DNU == 1]  # reset for earlier DNUs
+
+    # Pixel to the north
+    yy_m1 = a_row[a_row > 0] - 1
+    i_int = a_int[a_row > 0]
+    i_grp = a_grp[a_row > 0]
+    i_col = a_col[a_row > 0]
+
+    if len(yy_m1) > 0:
+        new_gdq[i_int, i_grp, yy_m1, i_col] = \
+            np.bitwise_or(new_gdq[i_int, i_grp, yy_m1, i_col], CHLO | DNU)
+
+    new_gdq[wh_gdq_DNU == 1] = gdq_orig[wh_gdq_DNU == 1]  # reset for earlier DNUs
+
+    # Pixel to the south
+    yy_max_p1 = a_row[a_row < (n_rows-1)] + 1
+    i_int = a_int[a_row < (n_rows-1)]
+    i_grp = a_grp[a_row < (n_rows-1)]
+    i_col = a_col[a_row < (n_rows-1)]
+
+    if len(yy_max_p1) > 0:
+        new_gdq[i_int, i_grp, yy_max_p1, i_col] = \
+            np.bitwise_or(new_gdq[i_int, i_grp, yy_max_p1, i_col], CHLO | DNU)
+
+    new_gdq[wh_gdq_DNU == 1] = gdq_orig[wh_gdq_DNU == 1]  # reset for earlier DNUs
+
+    print("=== After spatial neighbor flagging ===")
+    chg_indices = np.argwhere(np.bitwise_and(new_gdq, CHLO))
+    print("CHARGELOSS indices after spatial neighbors:", chg_indices.tolist())
+    
+    # NOW apply temporal propagation
+    print("=== Applying temporal propagation ===")
+    # Find all pixels that have been flagged as CHARGELOSS
+    chg_loss_indices = np.argwhere(np.bitwise_and(new_gdq, CHLO))
+    
+    print("CHARGELOSS indices to propagate from:", chg_loss_indices.tolist())
+    
+    # For each CHARGELOSS-flagged group, propagate the flag to all subsequent groups
+    # in the same integration and pixel
+    for int_idx, grp_idx, row_idx, col_idx in chg_loss_indices:
+        print(f"Propagating from int={int_idx}, grp={grp_idx}, row={row_idx}, col={col_idx}")
+        # Flag all subsequent groups in this integration and pixel
+        original_flags = new_gdq[int_idx, grp_idx:, row_idx, col_idx].copy()
+        new_gdq[int_idx, grp_idx:, row_idx, col_idx] = \
+            np.bitwise_or(new_gdq[int_idx, grp_idx:, row_idx, col_idx], CHLO | DNU)
+        new_flags = new_gdq[int_idx, grp_idx:, row_idx, col_idx]
+        print(f"  Changed flags from {original_flags} to {new_flags}")
+
+    return new_gdq
+
+# Test with simple case
+ngroups, nints, nrows, ncols = 6, 1, 2, 2
+ramp_model, pixdq, groupdq, err = create_mod_arrays(ngroups, nints, nrows, ncols)
+
+signal_threshold = 10000.
+
+# Pixel [0,0]: group 1 exceeds threshold
+ramp_model.data[0, 1, 0, 0] = 15000.
+# Pixel [0,1]: group 3 exceeds threshold
+ramp_model.data[0, 3, 0, 1] = 12000.
+# Pixel [1,0]: group 0 exceeds threshold (first group)
+ramp_model.data[0, 0, 1, 0] = 18000.
+# Pixel [1,1]: no exceedances
+ramp_model.data[0, :, 1, 1] = 5000.
+
+ramp_model.groupdq[0, :, :, :] = 0
+
+print("Input data:")
+for i in range(nrows):
+    for j in range(ncols):
+        data_vals = ramp_model.data[0, :, i, j]
+        exceeds = '*' if np.any(data_vals > signal_threshold) else ''
+        print(f'  Pixel [{i},{j}]: max={np.max(data_vals):.0f}{exceeds}')
+
+result_gdq = debug_flag_pixels(ramp_model.data, ramp_model.groupdq, signal_threshold)
+
+print("\nFinal result:")
+for i in range(nrows):
+    for j in range(ncols):
+        flags = result_gdq[0, :, i, j]
+        print(f'  Pixel [{i},{j}]: {flags}')

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""
+Test to verify that disposal still works correctly after our fix.
+"""
+
+import rx
+import rx.operators as ops
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+
+def test_disposal_still_works():
+    """Test that scheduled actions can still be cancelled properly."""
+    print("Testing disposal functionality...")
+    
+    # Create event loop and scheduler  
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    action_executed = threading.Event()
+    messages_received = []
+    
+    def action(scheduler, state):
+        messages_received.append(state)
+        action_executed.set()
+        print(f"Action executed with state: {state}")
+
+    # Schedule an action
+    disposable = scheduler.schedule_relative(0.1, action, "test_state")
+    
+    # Immediately dispose (cancel) it
+    disposable.dispose()
+    
+    # Run the loop for a bit
+    def run_loop():
+        loop.run_until_complete(asyncio.sleep(0.3))
+        
+    loop_thread = threading.Thread(target=run_loop)
+    loop_thread.daemon = True
+    loop_thread.start()
+    
+    # Wait for completion
+    loop_thread.join(timeout=1.0)
+    
+    if not action_executed.is_set():
+        print("SUCCESS: Action was properly cancelled and did not execute.")
+        return True
+    else:
+        print(f"FAILURE: Action executed despite being disposed: {messages_received}")
+        return False
+
+
+def test_delay_cancellation():
+    """Test that delay operations can still be cancelled."""
+    print("Testing delay cancellation...")
+    
+    # Create event loop and scheduler  
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+
+    messages_received = []
+    
+    def observer(value):
+        messages_received.append(value)
+        print(f"Observer received: {value}")
+
+    # Create a source and apply delay
+    source = rx.of("hello", "world")
+    delayed = source.pipe(ops.delay(0.2, scheduler=scheduler))
+    
+    # Subscribe and immediately dispose
+    subscription = delayed.subscribe(observer)
+    subscription.dispose()
+    
+    # Run the loop
+    def run_loop():
+        loop.run_until_complete(asyncio.sleep(0.5))
+        
+    loop_thread = threading.Thread(target=run_loop)
+    loop_thread.daemon = True
+    loop_thread.start()
+    
+    # Wait for completion
+    loop_thread.join(timeout=1.0)
+    
+    if len(messages_received) == 0:
+        print("SUCCESS: Delayed messages were properly cancelled.")
+        return True
+    else:
+        print(f"FAILURE: Messages were received despite cancellation: {messages_received}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = test_disposal_still_works()
+    success2 = test_delay_cancellation()
+    
+    if success1 and success2:
+        print("\nAll disposal tests passed!")
+        exit(0)
+    else:
+        print("\nSome disposal tests failed!")
+        exit(1)

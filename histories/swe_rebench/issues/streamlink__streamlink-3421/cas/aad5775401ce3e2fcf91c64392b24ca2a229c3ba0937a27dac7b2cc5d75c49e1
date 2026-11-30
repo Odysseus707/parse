@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+
+"""
+Debug the colon matching issue.
+"""
+
+import re
+from functools import partial
+
+def debug_colon_matching():
+    """Debug the colon matching issue"""
+    
+    # The string after fix_quotes and fix_unquoted_values
+    test_string = '''[
+                {
+                    "sources": [
+                        {
+                            "type": "application/x-mpegurl",
+                            "src": "https://d8u31iyce9xic.cloudfront.net/596/1/part1.m3u8?Policy=xyz",
+                            "title": "Deconstructed: Drawing People - Lesson 1",
+                            "playlistTitle": "Part 1"
+                        }
+                    ]
+                }
+            ]'''
+    
+    print("=== Debugging Colon Matching ===")
+    print("Input string:")
+    print(test_string)
+    
+    # Original regex from plugin
+    js_to_json_original = partial(re.compile(r'(?!<")(\w+):(?!/)').sub, r'"\1":')
+    
+    # Apply the transformation
+    result = js_to_json_original(test_string)
+    print(f"\nAfter js_to_json:")
+    print(result)
+    
+    # The issue is that the negative lookbehind (?!<") is not working as expected
+    # It should NOT match "title": because there's a " before the :
+    # But it IS matching because the lookbehind logic is wrong
+    
+    # Let's test the regex pattern directly
+    pattern = r'(?!<")(\w+):(?!/)'
+    print(f"\nTesting pattern: {pattern}")
+    
+    # Find all matches
+    matches = list(re.finditer(pattern, test_string))
+    print(f"Found {len(matches)} matches:")
+    for i, match in enumerate(matches):
+        print(f"  Match {i+1}: '{match.group()}' at position {match.start()}-{match.end()}")
+        if match.lastindex and match.lastindex >= 1:
+            print(f"    Group 1: '{match.group(1)}'")
+    
+    # The problem is the negative lookahead (?!<")
+    # This checks that the character immediately before the match is NOT a "
+    # But we want to check if we're inside a quoted string
+    
+    # Better approach: use a more careful pattern
+    # Let's try a different approach that avoids matching inside quoted strings
+    
+    print(f"\n=== Testing Alternative Approach ===")
+    
+    # Split the string and process parts that are not inside quotes
+    def safe_js_to_json(text):
+        """Convert JS-style object to JSON, avoiding quoted strings"""
+        result = ""
+        in_quotes = False
+        quote_char = None
+        i = 0
+        
+        while i < len(text):
+            char = text[i]
+            
+            if not in_quotes:
+                # Check for quotes
+                if char in ['"', "'"]:
+                    in_quotes = True
+                    quote_char = char
+                    result += char
+                # Check for unquoted keys (word followed by colon, not followed by /)
+                elif i + 1 < len(text) and text[i:i+2] != '//' and re.match(r'\w', char):
+                    # Look ahead to see if this is a key
+                    # Find the word and check if it's followed by a colon
+                    word_match = re.match(r'\w+', text[i:])
+                    if word_match:
+                        word = word_match.group()
+                        colon_pos = i + len(word)
+                        if colon_pos < len(text) and text[colon_pos] == ':' and \
+                           (colon_pos + 1 >= len(text) or text[colon_pos + 1] != '/'):
+                            # This is an unquoted key, quote it
+                            result += f'"{word}":'
+                            i += len(word) + 1  # Skip word and colon
+                            continue
+                        else:
+                            result += char
+                    else:
+                        result += char
+                else:
+                    result += char
+            else:
+                # Inside quotes - just copy characters
+                result += char
+                # Check for end of quote (handle escaped quotes)
+                if char == quote_char and (i == 0 or text[i-1] != '\\'):
+                    in_quotes = False
+                    quote_char = None
+                    
+            i += 1
+            
+        return result
+    
+    safe_result = safe_js_to_json(test_string)
+    print(f"Safe conversion result:")
+    print(safe_result)
+    
+    # Even simpler approach - just make the original regex more restrictive
+    print(f"\n=== Testing Restrictive Regex ===")
+    # Only match word: at the start of line or after {,[, or space/comma
+    restrictive_pattern = r'([{\[,])\s*(\w+):'
+    restrictive_js_to_json = partial(re.compile(restrictive_pattern).sub, r'\1 "\2":')
+    
+    restrictive_result = restrictive_js_to_json(test_string)
+    print(f"Restrictive pattern result:")
+    print(restrictive_result)
+
+if __name__ == "__main__":
+    debug_colon_matching()

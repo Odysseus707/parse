@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+
+"""
+Final verification that the fix addresses the exact issue described.
+"""
+
+import datetime
+from unittest.mock import patch
+from dateutil.tz import tzutc
+
+from sceptre.plan.actions import StackActions
+from sceptre.stack import Stack
+
+
+def test_exact_issue_examples():
+    """Test with the exact examples from the GitHub issue"""
+    
+    # Create a stack instance
+    stack = Stack(
+        name="sbox-01/sbucket",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="sbox-01-sbucket",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+    
+    actions = StackActions(stack)
+    
+    # Mock the exact events from the issue description
+    with patch.object(actions, 'describe_events') as mock_describe_events:
+        mock_describe_events.return_value = {
+            "StackEvents": [
+                # SUCCESS case from issue
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookblock",
+                    "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+                    "HookStatusReason": "Hook succeeded with message: Hook Successfully completed",
+                    "HookFailureMode": "FAIL",  # This caused confusion
+                },
+                # FAILURE case from issue  
+                {
+                    "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+                    "LogicalResourceId": "Bucket",
+                    "ResourceType": "AWS::S3::Bucket",
+                    "ResourceStatus": "CREATE_IN_PROGRESS",
+                    "HookType": "sample::Generic::Megahookwarn",
+                    "HookStatus": "HOOK_COMPLETE_FAILED",
+                    "HookStatusReason": "Hook failed with message: Rule [\n[CT.S3.PR.1]: Require an Amazon S3 bucket to have block public access settings configured\n[FIX]: The parameters 'BlockPublicAcls', 'BlockPublicPolicy', 'IgnorePublicAcls', 'RestrictPublicBuckets' must be set to \"true\" under the bucket-level 'PublicAccessBlockConfiguration'.\n] failed.",
+                    "HookFailureMode": "FAIL",  # This also caused confusion
+                }
+            ]
+        }
+        
+        # Capture log output
+        import logging
+        import io
+        
+        # Set up logging capture
+        log_stream = io.StringIO()
+        handler = logging.StreamHandler(log_stream)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        try:
+            # Call the method that logs events
+            actions._log_new_events(datetime.datetime(2024, 9, 17, 1, 47, 0, 0, tzinfo=tzutc()))
+            
+            # Get the logged output
+            log_output = log_stream.getvalue()
+            
+            print("=== ISSUE RESOLUTION VERIFICATION ===")
+            print("Comparing BEFORE (problematic) vs AFTER (fixed):\n")
+            
+            lines = log_output.strip().split('\n')
+            
+            # Check success case
+            success_line = None
+            failure_line = None
+            
+            for line in lines:
+                if "Hook Successfully completed" in line:
+                    success_line = line
+                elif "] failed." in line:
+                    failure_line = line
+                    
+            print("🟢 SUCCESS CASE:")
+            print("  BEFORE (confusing): Hook succeeded with message: Hook Successfully completed FAIL")
+            print(f"  AFTER  (fixed):    {success_line}")
+            
+            if success_line and "FAIL" not in success_line.replace("HOOK_COMPLETE_SUCCEEDED", "").replace("HOOK_COMPLETE_FAILED", ""):
+                print("  ✅ FIXED: No confusing 'FAIL' appended to success message")
+            else:
+                print("  ❌ STILL BROKEN: 'FAIL' still appears in success message")
+                
+            print()
+            print("🔴 FAILURE CASE:")  
+            print("  BEFORE (confusing): ] failed. FAIL")
+            print(f"  AFTER  (fixed):    {failure_line}")
+            
+            if failure_line and failure_line.count("FAIL") <= (failure_line.count("HOOK_COMPLETE_FAILED") + failure_line.count("HOOK_COMPLETE_SUCCEEDED")):
+                print("  ✅ FIXED: No extra 'FAIL' appended to failure message")
+            else:
+                print("  ❌ STILL BROKEN: Extra 'FAIL' still appears in failure message")
+                
+            print()
+            print("=== SUMMARY ===")
+            success_fixed = success_line and "FAIL" not in success_line.replace("HOOK_COMPLETE_SUCCEEDED", "").replace("HOOK_COMPLETE_FAILED", "")
+            failure_fixed = failure_line and failure_line.count("FAIL") <= (failure_line.count("HOOK_COMPLETE_FAILED") + failure_line.count("HOOK_COMPLETE_SUCCEEDED"))
+            
+            if success_fixed and failure_fixed:
+                print("🎉 SUCCESS: Both confusing cases have been resolved!")
+                print("   Users will no longer be confused by hook status messages.")
+                return True
+            else:
+                print("❌ ISSUE: Some confusion remains in hook status messages.")
+                return False
+                
+        finally:
+            logger.removeHandler(handler)
+
+
+if __name__ == "__main__":
+    print("Final Verification of CloudFormation Hook Status Message Fix")
+    print("=" * 65)
+    success = test_exact_issue_examples()
+    exit(0 if success else 1)

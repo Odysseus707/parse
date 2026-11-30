@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the projection issue
+"""
+
+import numpy as np
+from simpeg import maps
+from simpeg.electromagnetics import frequency_domain as fdem
+
+def debug_projection():
+    """Debug the projection issue"""
+    print("Debugging projection issue...")
+    
+    # Frequencies being observed in Hz
+    frequencies = np.array([382, 1822, 7970, 35920, 130100], dtype=float)
+
+    # Define a single receiver with multiple locations 
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # Shape (2, 3) - two points
+    receiver_orientation = "z"
+    data_type = "ppm"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="real",
+        )
+    )
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type=data_type,
+            component="imag",
+        )
+    )
+
+    # Define the source list
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    # Define a 1D FDEM survey
+    survey = fdem.survey.Survey(source_list)
+
+    # Defining a 1D Layered Earth Model
+    thicknesses = np.array([10.0, 10.0, 20.0])
+    sigma = np.array([0.001, 0.01, 0.1, 0.1])
+
+    # Define simulation
+    simulation = fdem.Simulation1DLayered(
+        survey=survey, thicknesses=thicknesses, sigmaMap=maps.IdentityMap(nP=sigma.size)
+    )
+    
+    # First check survey properties
+    print(f"Survey nD (total data count): {survey.nD}")
+    print(f"Number of sources: {survey.nSrc}")
+    
+    for i_src, src in enumerate(survey.source_list):
+        print(f"Source {i_src}:")
+        print(f"  Frequency: {src.frequency}")
+        print(f"  Number of receivers: {len(src.receiver_list)}")
+        for i_rx, rx in enumerate(src.receiver_list):
+            print(f"    Receiver {i_rx}:")
+            print(f"      locations.shape: {rx.locations.shape}")
+            print(f"      nD: {rx.nD}")
+            print(f"      component: {rx.component}")
+    
+    # Now let's manually compute fields up to the projection point
+    simulation._compute_coefficients()
+    simulation.model = sigma
+    
+    # Fields computation (up to the point before projection)
+    C0s = simulation._C0s
+    C1s = simulation._C1s
+    W = simulation._W
+
+    frequencies_array = np.array(survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+
+    import geoana.kernels.tranverse_electric_reflections as rTE_module
+    rTE = rTE_module.rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    rTE = rTE[i_freq]
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    v_intermediate = (C0s * rTE) @ simulation._fhtfilt.j0 + (C1s * rTE) @ simulation._fhtfilt.j1
+    v = W @ v_intermediate
+    
+    print(f"\nBefore projection:")
+    print(f"v shape: {v.shape}")
+    print(f"Expected total data points: {survey.nD}")
+    
+    # Let's trace through _project_to_data to see what goes wrong
+    i_dat = 0
+    i_v = 0
+    if v.ndim == 1:
+        out = np.zeros(survey.nD)
+    else:
+        out = np.zeros((survey.nD, v.shape[1]))
+        
+    print(f"out shape: {out.shape}")
+    
+    for i_src, src in enumerate(survey.source_list):
+        class_name = type(src).__name__
+        is_wire_loop = class_name == "LineCurrent"
+        print(f"\nProcessing source {i_src} ({class_name}), is_wire_loop={is_wire_loop}")
+        
+        for i_rx, rx in enumerate(src.receiver_list):
+            print(f"  Processing receiver {i_rx}:")
+            print(f"    rx.nD: {rx.nD}")
+            print(f"    rx.locations.shape[0]: {rx.locations.shape[0]}")
+            i_dat_p1 = i_dat + rx.nD
+            i_v_p1 = i_v + rx.locations.shape[0]
+            print(f"    i_dat: {i_dat}, i_dat_p1: {i_dat_p1}")
+            print(f"    i_v: {i_v}, i_v_p1: {i_v_p1}")
+            
+            if i_v_p1 > v.shape[0]:
+                print(f"    ERROR: i_v_p1 ({i_v_p1}) > v.shape[0] ({v.shape[0]})")
+                return
+                
+            v_slice = v[i_v:i_v_p1]
+            print(f"    v_slice shape: {v_slice.shape}")
+            
+            # Check hPrimary
+            try:
+                h_primary = src.hPrimary(simulation)
+                print(f"    hPrimary result: {h_primary}")
+                if len(h_primary) > i_rx:
+                    print(f"    hPrimary[{i_rx}]: {h_primary[i_rx]}")
+                    print(f"    hPrimary[{i_rx}] shape: {h_primary[i_rx].shape if hasattr(h_primary[i_rx], 'shape') else 'scalar'}")
+                else:
+                    print(f"    hPrimary doesn't have index {i_rx}")
+            except Exception as e:
+                print(f"    hPrimary error: {e}")
+            
+            i_dat = i_dat_p1
+            i_v = i_v_p1
+            
+            if i_dat > survey.nD:
+                print(f"  ERROR: i_dat ({i_dat}) > survey.nD ({survey.nD})")
+                return
+
+if __name__ == "__main__":
+    debug_projection()

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""
+Test the new fast-path/slow-path approach for directory creation.
+"""
+
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.backends.posixfs import PosixFS
+from borgstore.store import Store
+
+
+def test_new_approach():
+    """Test that the new approach works correctly."""
+    
+    print("=== Testing New Fast-Path/Slow-Path Approach ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store_path = Path(tmpdir) / "test_store"
+        
+        # Test with precreate_dirs = False (should be default now)
+        print("\n--- Test: precreate_dirs = False (new default) ---")
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False  # Explicitly set to False
+        
+        # Use nesting level 2 for reasonable test
+        store = Store(backend=backend, levels={"data": [2]})
+        
+        start_time = time.time()
+        store.create()  # Should be very fast now
+        create_time = time.time() - start_time
+        print(f"Store creation time: {create_time:.4f}s")
+        
+        # Test storing items - directories should be created on demand
+        start_time = time.time()
+        with store:
+            # Store some items - this should trigger directory creation on demand
+            for i in range(10):
+                key = f"data/{i:08x}"  # Creates hex keys like "data/00000001"
+                store.store(key, f"value_{i}".encode())
+                
+            # Verify we can load them back
+            for i in range(10):
+                key = f"data/{i:08x}"
+                value = store.load(key)
+                assert value == f"value_{i}".encode(), f"Value mismatch for {key}"
+                
+        store_time = time.time() - start_time
+        print(f"Storing and loading 10 items time: {store_time:.4f}s")
+        
+        # Test that subsequent operations are faster (directories already exist)
+        start_time = time.time()
+        with store:
+            for i in range(10, 20):
+                key = f"data/{i:08x}"
+                store.store(key, f"value_{i}".encode())
+        subsequent_time = time.time() - start_time
+        print(f"Storing 10 more items time: {subsequent_time:.4f}s")
+        
+        store.destroy()
+        
+        print("\n--- Test: precreate_dirs = True (backward compatibility) ---")
+        backend2 = PosixFS(store_path)
+        backend2.precreate_dirs = True  # Test backward compatibility
+        
+        store2 = Store(backend=backend2, levels={"data": [1]})  # Level 1 for faster test
+        
+        start_time = time.time()
+        store2.create()  # Should still work with precreate_dirs=True
+        create_time = time.time() - start_time
+        print(f"Store creation time (precreate_dirs=True): {create_time:.4f}s")
+        
+        with store2:
+            # Should work normally
+            store2.store("data/testkey", b"testvalue")
+            value = store2.load("data/testkey")
+            assert value == b"testvalue"
+            
+        store2.destroy()
+        
+        print("\n✅ All tests passed!")
+
+
+if __name__ == "__main__":
+    test_new_approach()

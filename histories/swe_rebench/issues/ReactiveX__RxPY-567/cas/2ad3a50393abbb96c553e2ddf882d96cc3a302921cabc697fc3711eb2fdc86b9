@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Final verification that the exact issue from the bug report is fixed"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import logging
+import sys
+import threading
+
+# Setup logging like in the original issue
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='[%(threadName)s|%(levelname).5s|%(name).32s:%(lineno)d] %(message)s'
+)
+
+logger = logging.getLogger('repro')
+
+def print_threads_traces(_):
+    import traceback
+    print("\n*** STACKTRACE - START ***\n")
+    code = []
+    for threadId, stack in sys._current_frames().items():
+        code.append("\n# ThreadID: %s" % threadId)
+        for filename, lineno, name, line in traceback.extract_stack(stack):
+            code.append('File: "%s", line %d, in %s' % (filename,
+                                                        lineno, name))
+            if line:
+                code.append("  %s" % (line.strip()))
+
+    for line in code:
+        print(line)
+    print("\n*** STACKTRACE - END ***\n")
+
+print("=== Final Verification Test ===")
+print("Testing the exact scenario from the issue report...")
+
+loop = asyncio.new_event_loop()
+scheduler = AsyncIOThreadSafeScheduler(loop)
+
+src = Subject()
+
+processed_count = 0
+max_messages = 5
+
+def log_and_push_another_one(msg):
+    global processed_count
+    logger.info(msg)
+    processed_count += 1
+    if processed_count < max_messages:  # Prevent infinite loop
+        src.on_next(msg + "0")
+    logger.info('Done')
+
+# Two delays are needed to break the cycle of action self-rescheduling in delay.py.
+# That will cause setting cancelable.disposable = mad, which will cause previous
+# disposable to be disposed, which will cause scheduler to wait for confirmation,
+# which causes deadlock.
+obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+obs.subscribe(log_and_push_another_one)
+
+# After few seconds print stack trace of each thread, in another thread.
+rx.of(1).pipe(ops.delay(3.0)).subscribe(print_threads_traces)
+
+loop.call_soon(src.on_next, "Message0")
+
+# Stop the loop after enough time to process everything
+async def stop_loop():
+    await asyncio.sleep(5)
+    print("Stopping event loop...")
+    loop.stop()
+
+loop.create_task(stop_loop())
+
+print("Starting event loop...")
+try:
+    start_time = loop.time()
+    loop.run_forever()
+    elapsed = loop.time() - start_time
+    print(f"✓ SUCCESS: Event loop completed in {elapsed:.2f} seconds")
+    print(f"✓ Processed {processed_count} messages")
+    print("✓ No deadlock occurred!")
+    
+    if processed_count >= max_messages:
+        print("✓ All expected messages were processed")
+        exit(0)
+    else:
+        print("⚠ Warning: Not all expected messages were processed")
+        exit(1)
+        
+except Exception as e:
+    print(f"✗ FAILED: Exception occurred: {e}")
+    import traceback
+    traceback.print_exc()
+    exit(1)
+finally:
+    loop.close()

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the S3 encryption check fix.
+"""
+
+import tempfile
+import os
+from checkov.cloudformation.runner import Runner
+from checkov.runner_filter import RunnerFilter
+from checkov.cloudformation.checks.resource.aws.S3Encryption import check
+
+def test_edge_cases():
+    """Test edge cases to ensure robustness."""
+    
+    # Edge case templates
+    edge_case_templates = [
+        # Empty ServerSideEncryptionConfiguration
+        """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  EmptyConfigBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration: {}
+""",
+        # ServerSideEncryptionConfiguration without Rules
+        """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  NoRulesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        SomeOtherField: value
+""",
+        # Rules is not a list
+        """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  RulesNotListBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules: "not a list"
+""",
+        # Rule is not a dict
+        """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  RuleNotDictBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules:
+          - "not a dict"
+""",
+        # Valid structure with multiple rules
+        """
+AWSTemplateFormatVersion: 2010-09-09
+Resources:
+  MultipleRulesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      ServerSideEncryptionConfiguration:
+        Rules:
+          - ApplyServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+          - BucketKeyEnabled: true
+"""
+    ]
+    
+    expected_results = [
+        {'passed': 0, 'failed': 1},  # Empty config should fail
+        {'passed': 0, 'failed': 1},  # No rules should fail
+        {'passed': 0, 'failed': 1},  # Rules not list should fail
+        {'passed': 0, 'failed': 1},  # Rule not dict should fail
+        {'passed': 1, 'failed': 0},  # Valid multiple rules should pass
+    ]
+    
+    for i, template in enumerate(edge_case_templates):
+        print(f"\nTesting edge case {i+1}...")
+        
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.yaml', delete=False) as f:
+            f.write(template)
+            temp_file = f.name
+
+        try:
+            runner = Runner()
+            report = runner.run(
+                root_folder=None,
+                files=[temp_file],
+                runner_filter=RunnerFilter(checks=[check.id])
+            )
+            
+            summary = report.get_summary()
+            expected = expected_results[i]
+            
+            print(f"  Expected: {expected['passed']} passed, {expected['failed']} failed")
+            print(f"  Actual: {summary['passed']} passed, {summary['failed']} failed")
+            
+            assert summary['passed'] == expected['passed'], f"Edge case {i+1}: Expected {expected['passed']} passed, got {summary['passed']}"
+            assert summary['failed'] == expected['failed'], f"Edge case {i+1}: Expected {expected['failed']} failed, got {summary['failed']}"
+            
+            print(f"  ✓ Edge case {i+1} passed")
+            
+        finally:
+            os.unlink(temp_file)
+    
+    print("\n✓ All edge cases passed!")
+
+if __name__ == "__main__":
+    test_edge_cases()

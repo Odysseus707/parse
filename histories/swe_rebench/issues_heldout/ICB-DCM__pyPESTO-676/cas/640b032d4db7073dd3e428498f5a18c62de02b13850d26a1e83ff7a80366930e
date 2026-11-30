@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""
+Debug the validation intervals implementation to understand the issue.
+"""
+
+import numpy as np
+import pypesto
+import pypesto.optimize as optimize
+import pypesto.profile as profile
+from scipy.stats import chi2
+
+
+def aggregated_quadratic_objective(optima_points, weights=None):
+    """Create aggregated quadratic objective."""
+    if weights is None:
+        weights = [1.0] * len(optima_points)
+    
+    def f(x):
+        total = 0
+        for i, (opt_point, weight) in enumerate(zip(optima_points, weights)):
+            total += weight * (x[0] - opt_point)**2
+        return total
+    
+    def grad(x):
+        total = 0
+        for i, (opt_point, weight) in enumerate(zip(optima_points, weights)):
+            total += 2 * weight * (x[0] - opt_point)
+        return np.array([total])
+    
+    return pypesto.Objective(fun=f, grad=grad)
+
+
+def debug_validation_calculation():
+    """Debug the validation calculation step by step."""
+    print("=== Debugging Validation Calculation ===")
+    
+    lb = np.array([-10.0])
+    ub = np.array([10.0])
+    
+    # Training data: optimum at x=0
+    problem_training = pypesto.Problem(
+        aggregated_quadratic_objective([0.0], [1.0]),
+        lb, ub
+    )
+    
+    # Fit training data
+    result_training = optimize.minimize(problem_training, n_starts=1)
+    x_opt_training = result_training.optimize_result.get_for_key('x')[0]
+    fval_training = result_training.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Training optimum: x={x_opt_training[0]:.6f}, fval={fval_training:.6f}")
+    
+    # Full data: training at 0 + validation at 3 (with equal weights)
+    problem_full = pypesto.Problem(
+        aggregated_quadratic_objective([0.0, 3.0], [1.0, 1.0]),
+        lb, ub
+    )
+    
+    # Fit full data
+    result_full = optimize.minimize(problem_full, n_starts=1)
+    x_opt_full = result_full.optimize_result.get_for_key('x')[0]
+    fval_full_opt = result_full.optimize_result.get_for_key('fval')[0]
+    
+    print(f"Full data optimum: x={x_opt_full[0]:.6f}, fval={fval_full_opt:.6f}")
+    
+    # Manually calculate what the function should be doing
+    print("\n--- Manual Calculation Steps ---")
+    
+    # Step 1: Get nllh_new (optimal fit to full data) - this should be fval_full_opt
+    nllh_new = fval_full_opt
+    print(f"nllh_new (full data optimum fval): {nllh_new:.6f}")
+    
+    # Step 2: Get nllh_old (training optimum evaluated on full data)
+    nllh_old = problem_full.objective(x_opt_training)
+    print(f"nllh_old (training optimum on full data): {nllh_old:.6f}")
+    
+    # Step 3: Calculate difference
+    diff = nllh_new - nllh_old
+    print(f"Difference (nllh_new - nllh_old): {diff:.6f}")
+    
+    # Step 4: Apply chi2 formula (non-lsq case)
+    significance_manual = chi2.sf(2 * abs(diff), 1)
+    print(f"Manual significance (chi2.sf(2*|diff|, 1)): {significance_manual:.6f}")
+    
+    # What if diff is negative? That would be the issue!
+    if diff < 0:
+        print("WARNING: Difference is negative!")
+        print("This means full data fit is BETTER than training optimum evaluated on full data")
+        print("But the theory assumes nllh_new >= nllh_old")
+    
+    # Now call the actual function to see what it does
+    print("\n--- Actual Function Call ---")
+    significance_actual = profile.validation_profile_significance(
+        problem_full,
+        result_training,
+        result_full
+    )
+    print(f"Actual function significance: {significance_actual:.6f}")
+    
+    # Let's trace through the actual function logic
+    print("\n--- Tracing Actual Function Logic ---")
+    
+    # Extract values the same way the function does
+    nllh_new_func = result_full.optimize_result.get_for_key('fval')[0]
+    nllh_old_func = problem_full.objective(
+        problem_full.get_reduced_vector(
+            result_training.optimize_result.get_for_key('x')[0]
+        )
+    )
+    
+    print(f"Function nllh_new: {nllh_new_func:.6f}")
+    print(f"Function nllh_old: {nllh_old_func:.6f}")
+    print(f"Function difference: {nllh_new_func - nllh_old_func:.6f}")
+    
+    # Check the condition that triggers warning
+    if nllh_new_func > nllh_old_func:
+        print("WARNING TRIGGERED: nllh_new > nllh_old")
+    else:
+        print("OK: nllh_new <= nllh_old")
+
+
+if __name__ == "__main__":
+    debug_validation_calculation()

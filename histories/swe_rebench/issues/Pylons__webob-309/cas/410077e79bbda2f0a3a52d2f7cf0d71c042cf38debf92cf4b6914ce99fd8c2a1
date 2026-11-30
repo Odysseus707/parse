@@ -1,0 +1,141 @@
+#!/usr/bin/env python
+"""
+Test the actual library fix.
+"""
+
+import io
+from webob.request import Request
+
+def test_actual_fix():
+    """Test using the actual fixed library code."""
+    
+    # Create a multipart body with a field that has no name attribute
+    body = b'''\
+--FOO\r
+Content-Disposition: form-data\r
+\r
+123\r
+--FOO--\r
+'''
+
+    environ = {
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+        'wsgi.input': io.BytesIO(body),
+    }
+    
+    print("Testing actual library fix...")
+    
+    # Temporarily patch _encode_multipart to handle None names
+    import webob.request
+    
+    # Save original
+    original_encode = webob.request._encode_multipart
+    
+    def patched_encode_multipart(vars, content_type, fout=None):
+        """Version that handles None names properly."""
+        # Import needed modules
+        import binascii
+        import os
+        from webob.compat import PY2, bytes_, native_, StringIO, text_type
+        from webob.request import CRLF, _get_multipart_boundary
+        
+        buf = StringIO()
+        w = buf.write
+        wt = lambda t: w(text_type(t))
+
+        boundary = _get_multipart_boundary(content_type)
+        if not boundary:
+            boundary = native_(binascii.hexlify(os.urandom(10)))
+            content_type += ('; boundary=%s' % boundary)
+            
+        for name, value in vars:
+            w('--')
+            wt(boundary)
+            w(CRLF)
+            # Handle None names properly instead of asserting
+            if name is not None:
+                wt('Content-Disposition: form-data; name="%s"' % name)
+            else:
+                wt('Content-Disposition: form-data')
+            filename = None
+            if getattr(value, 'filename', None):
+                filename = value.filename
+            elif isinstance(value, (list, tuple)):
+                filename, value = value
+                if hasattr(value, 'read'):
+                    value = value.read()
+            if filename:
+                wt('; filename="%s"' % filename)
+            w(CRLF)
+            # Rest is the same...
+            if isinstance(value, str):
+                value = bytes_(value, 'utf8')
+            if getattr(value, 'type', None):
+                wt('Content-type: %s' % value.type)
+                if value.type_options.get('charset'):
+                    wt('; charset="%s"' % value.type_options['charset'])
+                other_opts = [
+                    '%s="%s"' % (k, v)
+                    for k, v in value.type_options.items()
+                    if k != 'charset'
+                ]
+                if other_opts:
+                    wt(';' + '; '.join(other_opts))
+                w(CRLF)
+                w(CRLF)
+                if hasattr(value, 'value'):
+                    w(bytes_(value.value))
+                elif hasattr(value, 'file') and hasattr(value.file, 'read'):
+                    value.file.seek(0)
+                    w(bytes_(value.file.read()))
+                else:
+                    w(bytes_(value))
+            else:
+                w(CRLF)
+                if value:
+                    w(bytes_(value))
+            w(CRLF)
+        w('--')
+        wt(boundary)
+        w('--')
+        w(CRLF)
+        
+        if fout is None:
+            from io import BytesIO
+            fout = BytesIO()
+        data = bytes_(buf.getvalue())
+        fout.write(data)
+        fout.seek(0)
+        return content_type, fout
+    
+    # Apply patch
+    webob.request._encode_multipart = patched_encode_multipart
+    
+    try:
+        request = Request(environ)
+        
+        # This should now work with our fix
+        print("Calling request.decode('latin1')...")
+        decoded_request = request.decode('latin1')
+        print("SUCCESS: Library fix works!")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+    finally:
+        # Restore original
+        webob.request._encode_multipart = original_encode
+
+if __name__ == '__main__':
+    success = test_actual_fix()
+    if success:
+        print("\nLibrary fix works correctly!")
+        exit(0)
+    else:
+        print("\nLibrary fix failed.")
+        exit(1)

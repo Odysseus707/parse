@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where empty instance name leads to 
+termination of ALL instances in the region.
+"""
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import terminate, start, stop, describe, launch
+from aec.util.errors import NoInstancesError
+
+# Mock AWS environment
+@mock_ec2
+def test_empty_name_issue():
+    print("=== Testing Empty Name Issue ===")
+    
+    # Setup mock config
+    region = "ap-southeast-2"
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    # Launch multiple instances to demonstrate the issue
+    print("Launching test instances...")
+    instance1 = launch(mock_config, "test-instance-1", ami=ami_id)
+    instance2 = launch(mock_config, "test-instance-2", ami=ami_id)
+    instance3 = launch(mock_config, "test-instance-3", ami=ami_id)
+    
+    instance_ids_before = [inst["InstanceId"] for inst in describe(mock_config)]
+    print(f"Created instances: {instance_ids_before}")
+    print(f"Total instances before test: {len(instance_ids_before)}")
+    
+    # Show what happens with describe when given empty name
+    print("\n--- Testing describe with empty name ---")
+    all_instances = describe(mock_config, name="")
+    print(f"describe(config, name='') returns {len(all_instances)} instances")
+    for inst in all_instances:
+        print(f"  - {inst['InstanceId']}: {inst['Name']} ({inst['State']})")
+    
+    # Test the actual issue: what happens when we call terminate with empty name
+    print("\n--- Testing terminate with empty name (THE BUG) ---")
+    try:
+        result = terminate(mock_config, "")  # This should be prevented!
+        print(f"TERMINATE RESULT: {result}")
+        
+        # Check how many instances remain
+        remaining_instances = describe(mock_config)
+        print(f"Remaining instances: {len(remaining_instances)}")
+        for inst in remaining_instances:
+            print(f"  - {inst['InstanceId']}: {inst['Name']} ({inst['State']})")
+            
+        if len(remaining_instances) < len(instance_ids_before):
+            print("❌ BUG CONFIRMED: Empty name caused termination of instances!")
+        else:
+            print("✅ No instances were terminated")
+            
+    except Exception as e:
+        print(f"Exception occurred: {e}")
+        print(f"Exception type: {type(e)}")
+    
+    print("\n--- Testing start with empty name ---")
+    try:
+        result = start(mock_config, "")  # This could also be problematic
+        print(f"START RESULT: {result}")
+    except NoInstancesError as e:
+        print(f"✅ Correctly rejected empty name: {e}")
+    except Exception as e:
+        print(f"Other exception: {e}")
+    
+    print("\n--- Testing stop with empty name ---")
+    try:
+        result = stop(mock_config, "")  # This could also be problematic  
+        print(f"STOP RESULT: {result}")
+    except NoInstancesError as e:
+        print(f"✅ Correctly rejected empty name: {e}")
+    except Exception as e:
+        print(f"Other exception: {e}")
+
+if __name__ == "__main__":
+    test_empty_name_issue()

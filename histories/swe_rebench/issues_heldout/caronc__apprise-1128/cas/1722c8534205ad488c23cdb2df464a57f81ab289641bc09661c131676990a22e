@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for Matrix transaction ID fix.
+Tests multiple scenarios to ensure robustness.
+"""
+
+import sys
+import os
+
+# Add the apprise module to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from unittest.mock import patch, Mock
+import requests
+import json
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_multiple_messages_sequential():
+    """Test sending multiple messages sequentially"""
+    
+    print("=== Testing Multiple Sequential Messages ===\n")
+    
+    # Mock response data
+    mock_response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',  
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    # Create mock response
+    mock_response = Mock()
+    mock_response.content = json.dumps(mock_response_data).encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track all URLs called
+    all_called_urls = []
+    
+    def track_put_requests(url, *args, **kwargs):
+        all_called_urls.append(url)
+        return mock_response
+        
+    def track_post_requests(url, *args, **kwargs):
+        all_called_urls.append(url)
+        return mock_response
+        
+    def track_get_requests(url, *args, **kwargs):
+        all_called_urls.append(url)
+        return mock_response
+    
+    # Apply patches
+    with patch('requests.put', side_effect=track_put_requests), \
+         patch('requests.post', side_effect=track_post_requests), \
+         patch('requests.get', side_effect=track_get_requests):
+        
+        # Create Matrix notification instance
+        obj = NotifyMatrix(
+            host='localhost',
+            user='testuser',
+            password='testpass',
+            targets=['#general']
+        )
+        
+        # Send 5 messages sequentially
+        results = []
+        for i in range(5):
+            result = obj.send(body=f"Test message #{i+1}")
+            results.append(result)
+            print(f"Message {i+1}: {'✓ Success' if result else '✗ Failed'}")
+        
+        # Extract transaction IDs from message send URLs
+        txn_urls = [url for url in all_called_urls if '/send/m.room.message/' in url]
+        txn_ids = []
+        for url in txn_urls:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            txn_ids.append(int(txn_id))
+        
+        print(f"\nTransaction IDs used: {txn_ids}")
+        
+        # Verify they are sequential and unique
+        expected_ids = list(range(1, 6))
+        if txn_ids == expected_ids:
+            print("✅ Transaction IDs are sequential and unique")
+            return True
+        else:
+            print(f"❌ Expected {expected_ids}, got {txn_ids}")
+            return False
+
+
+def test_multiple_instances_independent():
+    """Test that different instances have independent counters"""
+    
+    print("\n=== Testing Independent Instance Counters ===\n")
+    
+    # Mock response data
+    mock_response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',  
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    # Create mock response
+    mock_response = Mock()
+    mock_response.content = json.dumps(mock_response_data).encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track all URLs called
+    instance1_urls = []
+    instance2_urls = []
+    
+    def track_requests_instance1(url, *args, **kwargs):
+        instance1_urls.append(url)
+        return mock_response
+        
+    def track_requests_instance2(url, *args, **kwargs):
+        instance2_urls.append(url)
+        return mock_response
+    
+    # Test with two separate instances
+    with patch('requests.put'), patch('requests.post'), patch('requests.get'):
+        # Instance 1
+        with patch('requests.put', side_effect=track_requests_instance1), \
+             patch('requests.post', side_effect=track_requests_instance1), \
+             patch('requests.get', side_effect=track_requests_instance1):
+            
+            obj1 = NotifyMatrix(
+                host='localhost',
+                user='testuser1',
+                password='testpass1',
+                targets=['#room1']
+            )
+            
+            obj1.send(body="Instance 1 message")
+        
+        # Instance 2  
+        with patch('requests.put', side_effect=track_requests_instance2), \
+             patch('requests.post', side_effect=track_requests_instance2), \
+             patch('requests.get', side_effect=track_requests_instance2):
+            
+            obj2 = NotifyMatrix(
+                host='localhost',
+                user='testuser2', 
+                password='testpass2',
+                targets=['#room2']
+            )
+            
+            obj2.send(body="Instance 2 message")
+    
+    # Extract transaction IDs
+    txn_ids_1 = []
+    for url in instance1_urls:
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            txn_ids_1.append(int(txn_id))
+            
+    txn_ids_2 = []
+    for url in instance2_urls:
+        if '/send/m.room.message/' in url:
+            txn_id = url.split('/send/m.room.message/')[-1].split('?')[0]
+            txn_ids_2.append(int(txn_id))
+    
+    print(f"Instance 1 transaction IDs: {txn_ids_1}")
+    print(f"Instance 2 transaction IDs: {txn_ids_2}")
+    
+    # Both should start from 1 since they're independent instances
+    if txn_ids_1 == [1] and txn_ids_2 == [1]:
+        print("✅ Independent instances correctly start counters at 1")
+        return True
+    else:
+        print("❌ Instance counters not behaving independently")
+        return False
+
+
+def test_v2_unaffected():
+    """Test that Matrix V2 is unaffected by the changes"""
+    
+    print("\n=== Testing V2 API Unaffected ===\n")
+    
+    # Mock response data
+    mock_response_data = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',  
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    # Create mock response
+    mock_response = Mock()
+    mock_response.content = json.dumps(mock_response_data).encode('utf-8')
+    mock_response.status_code = requests.codes.ok
+    
+    # Track all URLs called
+    called_urls = []
+    
+    def track_put_requests(url, *args, **kwargs):
+        called_urls.append(url)
+        return mock_response
+        
+    def track_post_requests(url, *args, **kwargs):
+        called_urls.append(url)
+        return mock_response
+        
+    def track_get_requests(url, *args, **kwargs):
+        called_urls.append(url)
+        return mock_response
+    
+    # Apply patches
+    with patch('requests.put', side_effect=track_put_requests), \
+         patch('requests.post', side_effect=track_post_requests), \
+         patch('requests.get', side_effect=track_get_requests):
+        
+        # Create Matrix notification instance with V2
+        obj = NotifyMatrix(
+            host='localhost',
+            user='testuser',
+            password='testpass',
+            targets=['#general'],
+            version='2'  # V2 API
+        )
+        
+        print(f"Matrix version: {obj.version}")
+        print(f"Using V2 API: {obj.version == '2'}\n")
+        
+        # Send a message
+        result = obj.send(body="V2 test message")
+        print(f"V2 message result: {'✓ Success' if result else '✗ Failed'}")
+        
+        # Check URLs - should NOT contain transaction IDs
+        message_urls = [url for url in called_urls if '/send/m.room.message' in url]
+        print(f"Message URLs: {message_urls}")
+        
+        # V2 URLs should not have transaction IDs
+        v2_correct = all('/send/m.room.message/' not in url or 
+                        '/send/m.room.message' == url.split('/')[-1]  # No txn ID
+                        for url in message_urls)
+        
+        if v2_correct:
+            print("✅ V2 API correctly unaffected by transaction ID changes")
+            return True
+        else:
+            print("❌ V2 API incorrectly affected")
+            return False
+
+
+if __name__ == "__main__":
+    success1 = test_multiple_messages_sequential()
+    success2 = test_multiple_instances_independent() 
+    success3 = test_v2_unaffected()
+    
+    overall_success = success1 and success2 and success3
+    print(f"\n=== Overall Result: {'✅ ALL TESTS PASSED' if overall_success else '❌ SOME TESTS FAILED'} ===")
+    sys.exit(0 if overall_success else 1)

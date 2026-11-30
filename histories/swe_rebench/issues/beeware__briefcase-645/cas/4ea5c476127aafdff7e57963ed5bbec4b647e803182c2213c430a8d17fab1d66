@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Reproduction script for the artifact accumulation issue.
+
+This script simulates the issue where old dist-info folders and .so files
+accumulate in the app_packages directory when running briefcase update -d.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from unittest.mock import MagicMock
+
+# Import briefcase modules
+import sys
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from briefcase.commands.create import CreateCommand
+from briefcase.config import AppConfig
+
+
+class MockCreateCommand(CreateCommand):
+    """Mock command to simulate the issue"""
+    
+    platform = 'linux'
+    output_format = 'appimage'
+    
+    def __init__(self, base_path, app_packages_path):
+        super().__init__()
+        self.base_path = Path(base_path)
+        self.platform_path = self.base_path / 'platform'
+        self._app_packages_path = Path(app_packages_path)
+        
+        # Mock external services
+        self.subprocess = MagicMock()
+        self.shutil = shutil
+        self.os = os
+        
+    def bundle_path(self, app):
+        return self.platform_path / f'{app.app_name}.bundle'
+        
+    def app_packages_path(self, app):
+        return self._app_packages_path
+    
+    def verify_tools(self):
+        pass
+
+
+def simulate_old_artifacts(app_packages_path):
+    """Simulate old package artifacts that would be left behind"""
+    app_packages_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create old dist-info folders
+    (app_packages_path / "requests-2.25.1.dist-info").mkdir(exist_ok=True)
+    (app_packages_path / "urllib3-1.26.2.dist-info").mkdir(exist_ok=True)
+    
+    # Create old .so files
+    (app_packages_path / "old_module.so").touch()
+    (app_packages_path / "another_old.so").touch()
+    
+    # Create some regular package files
+    (app_packages_path / "requests").mkdir(exist_ok=True)
+    (app_packages_path / "requests" / "__init__.py").touch()
+    
+    print(f"Created old artifacts in {app_packages_path}")
+    print(f"Contents before update: {list(app_packages_path.iterdir())}")
+
+
+def main():
+    # Create temporary directories
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_path = Path(temp_dir)
+        app_packages_path = base_path / "app_packages"
+        
+        print("=== Simulating Briefcase Update Issue ===")
+        
+        # First, simulate having old artifacts
+        simulate_old_artifacts(app_packages_path)
+        
+        # Create mock command
+        command = MockCreateCommand(base_path, app_packages_path)
+        
+        # Create app config
+        app = AppConfig(
+            app_name='testapp',
+            bundle='com.example',
+            version='0.0.1',
+            description='Test app',
+            sources=['src/testapp'],
+            requires=['requests>=2.26.0']  # Updated version
+        )
+        
+        print("\n=== Running install_app_dependencies (simulating briefcase update -d) ===")
+        
+        # This is what happens when briefcase update -d runs
+        # It will install new versions but leave old artifacts
+        command.install_app_dependencies(app)
+        
+        print(f"\nContents after update: {list(app_packages_path.iterdir())}")
+        
+        # Show the problem: old artifacts are still there
+        remaining_artifacts = [item.name for item in app_packages_path.iterdir()]
+        old_dist_infos = [item for item in remaining_artifacts if 'dist-info' in item and '2.25.1' in item]
+        old_so_files = [item for item in remaining_artifacts if item.endswith('.so')]
+        
+        print(f"\n=== ISSUE DEMONSTRATION ===")
+        print(f"Old dist-info folders remaining: {old_dist_infos}")
+        print(f"Old .so files remaining: {old_so_files}")
+        
+        if old_dist_infos or old_so_files:
+            print("❌ PROBLEM: Old artifacts were not cleaned up!")
+            print("This is the issue described in the bug report.")
+        else:
+            print("✅ No old artifacts found - issue may be fixed.")
+            
+
+if __name__ == "__main__":
+    main()

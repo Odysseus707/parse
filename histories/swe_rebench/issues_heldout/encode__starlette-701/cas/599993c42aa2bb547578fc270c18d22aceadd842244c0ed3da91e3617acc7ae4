@@ -1,0 +1,122 @@
+edit r1/reproduce_issue.py
+- #!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with unnamed Mounts stripping path arguments
+from calls to child routes in url_path_for.
+"""
+
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Route, Router
+from starlette.staticfiles import StaticFiles
+import tempfile
+import os
+
+# Create a temporary directory structure for testing
+temp_dir = tempfile.mkdtemp()
+static_dir = os.path.join(temp_dir, "static")
+os.makedirs(static_dir)
+with open(os.path.join(static_dir, "test.css"), "w") as f:
+    f.write("/* test css */")
+
+print(f"Created temp directory: {temp_dir}")
+
+# Create the app structure as described in the issue
+app = Starlette()
+
+# Add the mount structure from the issue
+app.mount('/stuff', app=Router(routes=[
+    Mount('/static', app=StaticFiles(directory=static_dir), name='static'),
+]))
+
+print("=== Testing url_path_for with unnamed mount ===")
+
+try:
+    # This should work but currently fails
+    result = app.url_path_for('static', path='test.css')
+    print(f"SUCCESS: app.url_path_for('static', path='test.css') = {result}")
+except Exception as e:
+    print(f"FAILED: app.url_path_for('static', path='test.css') raised {type(e).__name__}: {e}")
+
+try:
+    # This should work (direct access to child router)
+    result = app.routes[0].routes[0].url_path_for('static', path='test.css')
+    print(f"SUCCESS: Direct access works: {result}")
+except Exception as e:
+    print(f"FAILED: Direct access failed: {type(e).__name__}: {e}")
+
+# Clean up
+import shutil
+shutil.rmtree(temp_dir)
+print(f"Cleaned up temp directory: {temp_dir}")
++ #!/usr/bin/env python3
+
+"""
+Script to reproduce the issue with unnamed Mounts stripping path arguments
+from calls to child routes in url_path_for.
+"""
+
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Route, Router
+
+
+def dummy_endpoint(request):
+    return PlainTextResponse("dummy")
+
+
+# Create the app structure as described in the issue, but with regular Routes
+app = Starlette()
+
+# Simulate the mount structure - outer unnamed mount, inner named mount with path parameter
+# We'll simulate what StaticFiles would do by having a mount that expects a path parameter
+inner_routes = [
+    Mount('/files', app=Router(routes=[
+        Route('/{path:path}', dummy_endpoint, name='files_handler')
+    ]), name='files')
+]
+
+app.mount('/stuff', app=Router(routes=inner_routes))
+
+print("=== Testing url_path_for with unnamed mount ===")
+print("App routes structure:")
+for i, route in enumerate(app.routes):
+    print(f"  Route {i}: {route} (name: {getattr(route, 'name', 'None')})")
+    if hasattr(route, 'routes'):
+        for j, subroute in enumerate(route.routes):
+            print(f"    Sub-route {j}: {subroute} (name: {getattr(subroute, 'name', 'None')})")
+
+try:
+    # This should work but currently fails due to path stripping
+    result = app.url_path_for('files', path='css/test.css')
+    print(f"SUCCESS: app.url_path_for('files', path='css/test.css') = {result}")
+except Exception as e:
+    print(f"FAILED: app.url_path_for('files', path='css/test.css') raised {type(e).__name__}: {e}")
+
+try:
+    # This should work (direct access to child router) 
+    result = app.routes[0].routes[0].url_path_for('files', path='css/test.css')
+    print(f"SUCCESS: Direct access works: {result}")
+except Exception as e:
+    print(f"FAILED: Direct access failed: {type(e).__name__}: {e}")
+
+print("\n=== Testing with a simpler case ===")
+
+# Let's also test with the exact pattern from the existing tests
+mounted = Router([Mount("/users", Router([Route("/{path:path}", dummy_endpoint, name="user_handler")]), name="users")])
+
+try:
+    result = mounted.url_path_for("users", path="/a")
+    print(f"SUCCESS: Named mount with path works: {result}")
+except Exception as e:
+    print(f"FAILED: Named mount failed: {type(e).__name__}: {e}")
+
+# Now test with unnamed mount delegating to named mount
+unnamed_mounted = Router([Mount("/prefix", mounted)])  # No name for outer mount
+
+try:
+    result = unnamed_mounted.url_path_for("users", path="/a") 
+    print(f"SUCCESS: Unnamed->Named mount delegation works: {result}")
+except Exception as e:
+    print(f"FAILED: Unnamed->Named mount delegation failed: {type(e).__name__}: {e}")

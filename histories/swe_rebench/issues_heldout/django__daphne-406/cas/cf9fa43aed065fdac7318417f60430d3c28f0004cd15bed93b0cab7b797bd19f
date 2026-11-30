@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""
+Test to verify that connectionLost no longer raises AttributeError after our fix.
+This simulates the exact scenario from the GitHub issue.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+import unittest.mock as mock
+from daphne.http_protocol import WebRequest
+from twisted.internet.error import ConnectionLost
+
+
+def test_connection_lost_no_attribute_error():
+    """Test that connectionLost works without raising AttributeError."""
+    
+    print("=== Testing connectionLost with our fix ===")
+    
+    # Create a realistic test scenario
+    with mock.patch('daphne.http_protocol.http.Request.__init__', return_value=None):
+        with mock.patch('daphne.http_protocol.logger') as mock_logger:
+            
+            # Create a mock channel
+            channel = mock.Mock()
+            channel.factory = mock.Mock()
+            channel.factory.server = mock.Mock()
+            channel.factory.server.protocol_connected = mock.Mock()
+            
+            # Create WebRequest - this now initializes client_addr to None
+            request = WebRequest(channel)
+            
+            # Verify client_addr is initialized
+            print(f"client_addr initialized to: {request.client_addr}")
+            print(f"server_addr initialized to: {request.server_addr}")
+            
+            # Verify both attributes exist
+            assert hasattr(request, 'client_addr'), "client_addr should exist"
+            assert hasattr(request, 'server_addr'), "server_addr should exist"
+            
+            # Mock the server.protocol_disconnected method
+            request.server.protocol_disconnected = mock.Mock()
+            
+            # Mock application_queue as None (common case)
+            request.application_queue = None
+            
+            # Call connectionLost - this should NOT raise AttributeError anymore
+            try:
+                reason = ConnectionLost("Test connection lost")
+                request.connectionLost(reason)
+                print("✓ connectionLost completed successfully without AttributeError")
+            except AttributeError as e:
+                if 'client_addr' in str(e):
+                    print(f"✗ Still getting client_addr AttributeError: {e}")
+                    return False
+                else:
+                    print(f"Got different AttributeError (unexpected): {e}")
+                    return False
+            except Exception as e:
+                print(f"Got other exception (this might be OK): {e}")
+                # Other exceptions are OK, we only care about fixing the AttributeError
+            
+            # Verify the debug log was called with the None value
+            mock_logger.debug.assert_any_call("HTTP disconnect for %s", None)
+            print("✓ Logger was called with None client_addr as expected")
+            
+            return True
+
+
+def test_finish_method_also_works():
+    """Test that finish method also works without AttributeError."""
+    
+    print("\n=== Testing finish method with our fix ===")
+    
+    with mock.patch('daphne.http_protocol.http.Request.__init__', return_value=None):
+        with mock.patch('daphne.http_protocol.http.Request.finish', return_value=None):
+            with mock.patch('daphne.http_protocol.logger') as mock_logger:
+                
+                # Create WebRequest
+                channel = mock.Mock()
+                channel.factory = mock.Mock()
+                channel.factory.server = mock.Mock()
+                channel.factory.server.protocol_connected = mock.Mock()
+                
+                request = WebRequest(channel)
+                
+                # Mock required attributes
+                request.server.protocol_disconnected = mock.Mock()
+                request.application_queue = None
+                
+                # Call finish - this should also work
+                try:
+                    request.finish()
+                    print("✓ finish completed successfully without AttributeError")
+                except AttributeError as e:
+                    if 'client_addr' in str(e):
+                        print(f"✗ Still getting client_addr AttributeError in finish: {e}")
+                        return False
+                    else:
+                        print(f"Got different AttributeError in finish (unexpected): {e}")
+                        return False
+                except Exception as e:
+                    print(f"Got other exception in finish (this might be OK): {e}")
+                
+                # Verify logging
+                mock_logger.debug.assert_any_call("HTTP close for %s", None)
+                print("✓ Logger was called with None client_addr in finish as expected")
+                
+                return True
+
+
+if __name__ == "__main__":
+    print("Testing that our fix resolves the connectionLost AttributeError...\n")
+    
+    success1 = test_connection_lost_no_attribute_error()
+    success2 = test_finish_method_also_works()
+    
+    if success1 and success2:
+        print("\n🎉 SUCCESS: Our fix resolves the AttributeError issue!")
+        print("Both connectionLost() and finish() methods now work correctly.")
+        sys.exit(0)
+    else:
+        print("\n❌ FAILURE: The fix did not work as expected.")
+        sys.exit(1)

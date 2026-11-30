@@ -1,0 +1,101 @@
+edit r7/poetry_plugin_mono_repo_deps/plugin.py
+- def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
++ def del_dict_keys(d: dict[str, Any], keys: list[str]) -> None:
+    """Delete all keys from the passed dict, if they exist."""
+    for key in keys:
+        if key in d:
+            del d[key]
+
+
+def modify_pyproject_toml_content(pyproject_content: str, config: Config, poetry: Poetry) -> str:
+    """
+    Modify pyproject.toml content to replace path dependencies with named dependencies.
+    
+    Args:
+        pyproject_content: Original pyproject.toml content as string
+        config: Plugin configuration
+        poetry: Poetry instance to access locked packages
+    
+    Returns:
+        Modified pyproject.toml content as string
+    """
+    import tomlkit
+    
+    # Parse the TOML content
+    doc = tomlkit.parse(pyproject_content)
+    
+    # Get the poetry dependencies section
+    poetry_section = doc.get("tool", {}).get("poetry", {})
+    if not poetry_section:
+        return pyproject_content
+    
+    dependencies = poetry_section.get("dependencies", {})
+    if not dependencies:
+        return pyproject_content
+    
+    # Get locked repository for version lookup
+    try:
+        locked_repository = poetry._locker.locked_repository()
+    except Exception:
+        # If we can't access locked repository, return original content
+        return pyproject_content
+    
+    # Process each dependency
+    modified = False
+    for dep_name, dep_value in dependencies.items():
+        # Check if this is a path dependency that should be replaced
+        if isinstance(dep_value, dict) and "path" in dep_value:
+            dep_obj = Dependency(dep_name, "*")
+            dep_obj._source_type = "directory" if "develop" in dep_value else "file"
+            if "develop" in dep_value:
+                dep_obj._develop = dep_value.get("develop", False)
+            
+            if is_to_be_replaced_dependency(config, dep_obj):
+                # Find the locked package to get version
+                package = find_package(locked_repository, dep_name)
+                if package is not None:
+                    # Replace with named dependency
+                    version_constraint = config.constraint + package.version.text
+                    dependencies[dep_name] = version_constraint
+                    modified = True
+    
+    if modified:
+        return tomlkit.dumps(doc)
+    else:
+        return pyproject_content
+
+
+@contextmanager
+def modified_pyproject_toml(config: Config, poetry: Poetry) -> Generator[None, None, None]:
+    """
+    Context manager that temporarily modifies pyproject.toml during build.
+    
+    Args:
+        config: Plugin configuration
+        poetry: Poetry instance
+    """
+    pyproject_path = poetry.pyproject_path
+    original_content = None
+    
+    try:
+        # Read original content
+        if pyproject_path.exists():
+            original_content = pyproject_path.read_text()
+            
+            # Modify content
+            modified_content = modify_pyproject_toml_content(original_content, config, poetry)
+            
+            # Write modified content if it changed
+            if modified_content != original_content:
+                pyproject_path.write_text(modified_content)
+        
+        yield
+        
+    finally:
+        # Restore original content
+        if original_content is not None and pyproject_path.exists():
+            pyproject_path.write_text(original_content)

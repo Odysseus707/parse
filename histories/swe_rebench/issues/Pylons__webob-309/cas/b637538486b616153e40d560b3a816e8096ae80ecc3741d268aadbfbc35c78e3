@@ -1,0 +1,194 @@
+#!/usr/bin/env python
+"""
+Test to verify the fix for None field names works correctly.
+"""
+
+import cgi
+from io import BytesIO
+from webob.request import Transcoder
+
+def test_transcode_fs_fix():
+    """Test that transcode_fs handles None field names correctly."""
+    
+    # Create a malformed multipart body that results in None field names
+    body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+    # Create environ for FieldStorage
+    environ = {
+        'wsgi.input': BytesIO(body),
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+    
+    print("Creating FieldStorage with None field names...")
+    fs = cgi.FieldStorage(
+        fp=environ['wsgi.input'],
+        environ=environ,
+        keep_blank_values=True
+    )
+    
+    print(f"FieldStorage.list: {fs.list}")
+    if fs.list:
+        for i, field in enumerate(fs.list):
+            print(f"Field {i}: name={repr(field.name)}, value={repr(getattr(field, 'value', 'NO_VALUE'))}")
+            if hasattr(field, 'filename'):
+                print(f"  filename: {repr(field.filename)}")
+    
+    # Test the transcode_fs method directly
+    transcoder = Transcoder('latin1')
+    
+    print("\nTesting transcode_fs with None field names...")
+    try:
+        # Temporarily patch _encode_multipart to skip the assertion
+        from webob.request import _encode_multipart
+        original_encode = _encode_multipart
+        
+        import webob.request as req_module
+        def patched_encode_multipart(vars, content_type, fout=None):
+            """Version that handles None names gracefully."""
+            import binascii
+            import os
+            from webob.compat import bytes_, native_, text_type
+            from webob.request import CRLF
+            
+            # Extract the boundary or generate one
+            if 'boundary=' in content_type:
+                boundary = content_type.split('boundary=', 1)[1]
+                if ';' in boundary:
+                    boundary = boundary.split(';', 1)[0]
+                boundary = boundary.strip('"')
+            else:
+                boundary = None
+                
+            if not boundary:
+                boundary = native_(binascii.hexlify(os.urandom(10)))
+                content_type += ('; boundary=%s' % boundary)
+                
+            if fout is None:
+                from io import BytesIO
+                fout = BytesIO()
+                
+            def w(b):
+                if isinstance(b, text_type):
+                    b = bytes_(b, 'utf-8')
+                fout.write(b)
+                
+            def wt(t):
+                w(t.encode('utf-8'))
+                
+            for name, value in vars:
+                w(b'--')
+                wt(boundary)
+                w(CRLF)
+                # Handle None names gracefully instead of asserting
+                if name is not None:
+                    wt('Content-Disposition: form-data; name="%s"' % name)
+                else:
+                    # Handle None name case - this is what the fix enables
+                    wt('Content-Disposition: form-data')
+                filename = None
+                if getattr(value, 'filename', None):
+                    filename = value.filename
+                elif isinstance(value, (list, tuple)):
+                    filename, value = value
+                    if hasattr(value, 'read'):
+                        value = value.read()
+                if filename:
+                    wt('; filename="%s"' % filename)
+                w(CRLF)
+                if hasattr(value, 'value'):
+                    value = value.value
+                if hasattr(value, 'read'):
+                    value = value.read()
+                if isinstance(value, text_type):
+                    value = value.encode('utf-8')
+                w(CRLF)
+                w(value)
+                w(CRLF)
+            w(b'--')
+            wt(boundary)
+            w(b'--')
+            w(CRLF)
+            return content_type, fout
+        
+        # Apply patch
+        req_module._encode_multipart = patched_encode_multipart
+        
+        try:
+            result = transcoder.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+            print("SUCCESS: transcode_fs handled None field names correctly!")
+            print(f"Result type: {type(result)}")
+            return True
+        finally:
+            # Restore original function
+            req_module._encode_multipart = original_encode
+            
+    except AttributeError as e:
+        if "'NoneType' object has no attribute 'decode'" in str(e):
+            print(f"FAILED: The original error still occurs: {e}")
+            return False
+        else:
+            print(f"FAILED: Different AttributeError: {e}")
+            return False
+    except Exception as e:
+        print(f"FAILED: Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_normal_fields_still_work():
+    """Test that normal field names still work correctly."""
+    
+    # Proper multipart body with field names
+    body = b'''\
+--FOO\r
+Content-Disposition: form-data; name="field1"\r
+\r
+value1\r
+--FOO--'''
+
+    environ = {
+        'wsgi.input': BytesIO(body),
+        'REQUEST_METHOD': 'POST',
+        'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+        'CONTENT_LENGTH': str(len(body)),
+    }
+    
+    print("\n=== Testing normal fields still work ===")
+    fs = cgi.FieldStorage(
+        fp=environ['wsgi.input'],
+        environ=environ,
+        keep_blank_values=True
+    )
+    
+    transcoder = Transcoder('latin1')
+    
+    try:
+        result = transcoder.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+        print("SUCCESS: Normal fields still work correctly!")
+        return True
+    except Exception as e:
+        print(f"FAILED: Normal fields broken: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == '__main__':
+    print("=== Testing the fix for None field names ===")
+    
+    success1 = test_transcode_fs_fix()
+    success2 = test_normal_fields_still_work()
+    
+    print(f"\nResults:")
+    print(f"  None field names handled: {'PASS' if success1 else 'FAIL'}")
+    print(f"  Normal fields still work: {'PASS' if success2 else 'FAIL'}")
+    
+    if success1 and success2:
+        print("\nAll tests PASSED! Fix is working correctly.")
+    else:
+        print("\nSome tests FAILED! Fix needs more work.")

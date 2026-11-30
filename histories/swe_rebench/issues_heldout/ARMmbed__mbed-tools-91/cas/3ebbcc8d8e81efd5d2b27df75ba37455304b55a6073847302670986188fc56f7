@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""
+Test edge cases to verify the fixes work properly.
+"""
+
+import tempfile
+import pathlib
+from unittest.mock import patch
+
+from mbed_tools.project._internal import git_utils
+from mbed_tools.project.exceptions import VersionControlError
+
+
+def test_url_normalization_edge_cases():
+    """Test various URL normalization edge cases."""
+    print("=== Testing URL Normalization Edge Cases ===")
+    
+    edge_cases = [
+        # URLs that should be normalized
+        ("https://github.com/ARMmbed/mbed-os-example-blinky/", "https://github.com/ARMmbed/mbed-os-example-blinky"),
+        (" https://github.com/ARMmbed/mbed-os-example-blinky/ ", "https://github.com/ARMmbed/mbed-os-example-blinky"),
+        ("https://github.com/ARMmbed/mbed-os-example-blinky.git/", "https://github.com/ARMmbed/mbed-os-example-blinky.git"),
+        
+        # URLs that should remain unchanged
+        ("https://github.com/ARMmbed/mbed-os-example-blinky", "https://github.com/ARMmbed/mbed-os-example-blinky"),
+        ("git@github.com:ARMmbed/mbed-os-example-blinky.git", "git@github.com:ARMmbed/mbed-os-example-blinky.git"),
+        ("file:///path/to/repo", "file:///path/to/repo"),
+    ]
+    
+    for input_url, expected in edge_cases:
+        normalized = git_utils._normalize_git_url(input_url)
+        status = "✓" if normalized == expected else "✗"
+        print(f"{status} {input_url!r} → {normalized!r} (expected: {expected!r})")
+
+
+def test_error_message_improvements():
+    """Test that error messages are now more helpful."""
+    print("\n=== Testing Error Message Improvements ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dst_path = pathlib.Path(tmpdir) / "test"
+        
+        # Test with completely empty stderr (simulating some edge cases)
+        print("\n--- Testing with completely empty stderr ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError("git clone", 128, stderr=b"")
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/mbed-os/", dst_path)
+                print("✗ UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                error_msg = str(e)
+                print(f"Error: {error_msg}")
+                
+                # Verify the error message is complete and helpful
+                if "Cloning git repository from url" in error_msg and "failed" in error_msg:
+                    if "No additional error details from VCS" in error_msg:
+                        print("✓ Error message is complete and provides helpful fallback text")
+                    else:
+                        print("✗ Error message missing helpful fallback text")
+                else:
+                    print("✗ Error message format is not helpful")
+        
+        # Test with actual error details
+        print("\n--- Testing with actual error details ---")
+        with patch('mbed_tools.project._internal.git_utils.git.Repo.clone_from') as mock_clone:
+            mock_clone.side_effect = git_utils.git.exc.GitCommandError(
+                "git clone", 
+                128, 
+                stderr=b"fatal: repository 'https://github.com/ARMmbed/nonexistent' not found"
+            )
+            
+            try:
+                repo = git_utils.clone("https://github.com/ARMmbed/nonexistent", dst_path)
+                print("✗ UNEXPECTED: Clone succeeded!")
+            except VersionControlError as e:
+                error_msg = str(e)
+                print(f"Error: {error_msg}")
+                
+                # Verify the actual error details are included
+                if "repository 'https://github.com/ARMmbed/nonexistent' not found" in error_msg:
+                    print("✓ Actual error details are preserved in the message")
+                else:
+                    print("✗ Actual error details are missing")
+
+
+if __name__ == "__main__":
+    print("Testing edge cases for the mbedtools clone fixes...")
+    
+    test_url_normalization_edge_cases()
+    test_error_message_improvements()
+    
+    print("\n=== Summary ===")
+    print("Edge case testing completed. The fixes should handle:")
+    print("1. Various URL formats and normalization edge cases")
+    print("2. Empty/error stderr scenarios gracefully")
+    print("3. Provide helpful error messages in all cases")

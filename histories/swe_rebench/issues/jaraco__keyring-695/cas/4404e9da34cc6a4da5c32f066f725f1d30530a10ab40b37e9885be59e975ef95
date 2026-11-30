@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+
+"""
+Test the exact CLI scenario from the issue report.
+"""
+
+import sys
+import io
+from contextlib import redirect_stdout, redirect_stderr
+import keyring
+from keyring.backend import KeyringBackend
+from keyring.cli import CommandLineTool
+
+
+class MockKeyring(KeyringBackend):
+    """Mock keyring that mimics real backend behavior."""
+    
+    priority = 100
+    
+    def __init__(self):
+        self.passwords = {}
+        
+    def get_password(self, service, username):
+        key = (service, username)
+        return self.passwords.get(key)
+        
+    def set_password(self, service, username, password):
+        key = (service, username)
+        self.passwords[key] = password
+        
+    def delete_password(self, service, username):
+        key = (service, username)
+        if key in self.passwords:
+            del self.passwords[key]
+            
+    def get_credential(self, service, username):
+        # Most backends return None when they can't find a credential
+        # This forces the CLI to use the get_password path
+        return None
+
+
+def simulate_cli_commands():
+    """Simulate the exact commands from the issue."""
+    print("=== Simulating CLI commands from issue ===")
+    
+    # Set up mock keyring
+    mock_keyring = MockKeyring()
+    keyring.set_keyring(mock_keyring)
+    
+    # Simulate: keyring set aaaa bbbb
+    print("$ keyring set aaaa bbbb")
+    mock_keyring.set_password('aaaa', 'bbbb', 'mypassword')
+    print("[Password set successfully]")
+    
+    # Simulate: keyring get aaaa bbbb
+    print("$ keyring get aaaa bbbb")
+    
+    # Create CLI instance
+    cli = CommandLineTool()
+    cli.service = 'aaaa'
+    cli.username = 'bbbb'
+    cli.get_mode = 'password'  # default mode
+    cli.output_format = 'plain'  # default format
+    
+    # Capture output
+    stdout_capture = io.StringIO()
+    
+    try:
+        with redirect_stdout(stdout_capture):
+            credential = cli._get_password()  # This creates AnonymousCredential
+            if credential is None:
+                print("[No password found]")
+                return False
+            cli._emit_plain(credential)  # This was failing before the fix
+        
+        output = stdout_capture.getvalue().strip()
+        print(output)
+        
+        if output == 'mypassword':
+            print("✓ SUCCESS: Password retrieved correctly!")
+            return True
+        else:
+            print(f"✗ FAILED: Unexpected output: {repr(output)}")
+            return False
+            
+    except Exception as e:
+        print(f"✗ FAILED: Exception occurred: {e}")
+        return False
+
+
+def simulate_json_output():
+    """Test JSON output format."""
+    print("\n=== Testing JSON output format ===")
+    
+    # Set up mock keyring
+    mock_keyring = MockKeyring()
+    keyring.set_keyring(mock_keyring)
+    
+    # Set password
+    mock_keyring.set_password('testservice', 'testuser', 'testpassword')
+    
+    # Create CLI instance
+    cli = CommandLineTool()
+    cli.service = 'testservice'
+    cli.username = 'testuser'
+    cli.output_format = 'json'
+    
+    # Capture output
+    stdout_capture = io.StringIO()
+    
+    try:
+        with redirect_stdout(stdout_capture):
+            credential = cli._get_password()  # Creates AnonymousCredential
+            cli._emit_json(credential)
+        
+        output = stdout_capture.getvalue().strip()
+        print(f"$ keyring --output=json get testservice testuser")
+        print(output)
+        
+        # Parse JSON to verify
+        import json
+        parsed = json.loads(output)
+        expected = {'username': None, 'password': 'testpassword'}
+        
+        if parsed == expected:
+            print("✓ SUCCESS: JSON output correct!")
+            return True
+        else:
+            print(f"✗ FAILED: JSON mismatch. Expected: {expected}, Got: {parsed}")
+            return False
+            
+    except Exception as e:
+        print(f"✗ FAILED: Exception occurred: {e}")
+        return False
+
+
+if __name__ == "__main__":
+    success1 = simulate_cli_commands()
+    success2 = simulate_json_output()
+    
+    if success1 and success2:
+        print("\n🎉 ALL TESTS PASSED - Issue is fixed!")
+        sys.exit(0)
+    else:
+        print("\n❌ SOME TESTS FAILED")
+        sys.exit(1)

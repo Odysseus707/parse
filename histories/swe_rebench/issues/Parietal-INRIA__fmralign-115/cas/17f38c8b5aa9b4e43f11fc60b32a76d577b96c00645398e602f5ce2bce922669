@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""
+More detailed script to reproduce the inconsistency between 3D inputs and 4D templates issue.
+"""
+
+import numpy as np
+from nibabel.nifti1 import Nifti1Image
+from fmralign.template_alignment import TemplateAlignment
+from nilearn.maskers import NiftiMasker
+from nilearn.image import load_img, concat_imgs
+
+def create_test_data():
+    """Create test 3D and 4D images for testing."""
+    # Create a simple 3D brain-like image
+    shape_3d = (10, 10, 10)
+    data_3d = np.random.rand(*shape_3d)
+    affine = np.eye(4)
+    img_3d = Nifti1Image(data_3d, affine)
+    
+    # Create mask
+    mask_data = np.ones(shape_3d[:3])  # 3D mask
+    mask_img = Nifti1Image(mask_data, affine)
+    
+    return img_3d, mask_img
+
+def test_transform_with_3d_inputs():
+    """Test the transform method with 3D inputs - this should trigger the issue."""
+    print("Testing TemplateAlignment transform with 3D inputs...")
+    
+    # Create test data
+    img_3d, mask_img = create_test_data()
+    
+    # Create training data: 2 subjects, each with 3 contrasts (3D images)
+    subject1_data = [img_3d] * 3  # 3 different 3D images for subject 1
+    subject2_data = [img_3d] * 3  # 3 different 3D images for subject 2
+    
+    try:
+        masker = NiftiMasker(mask_img=mask_img)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker, n_pieces=1)
+        
+        print("Fitting TemplateAlignment with list of lists of 3D images...")
+        algo.fit([subject1_data, subject2_data])
+        print(f"Template created with shape: {algo.template.shape}")
+        
+        # Now test the problematic transform method with 3D inputs
+        print("\nTesting transform with 3D inputs...")
+        # New subject data - also 3D images
+        new_subject_data = [img_3d] * 2  # Only 2 images for training
+        train_index = [0, 1]  # Use first 2 images for training
+        test_index = [2]      # Predict the 3rd image
+        
+        print("Calling transform with 3D list inputs...")
+        predicted = algo.transform(new_subject_data, train_index, test_index)
+        print("SUCCESS: Transform worked with 3D inputs")
+        print(f"Predicted shape: {[p.shape for p in predicted]}")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in transform with 3D inputs: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_transform_with_mixed_dimensions():
+    """Test transform with mixed 3D and 4D to trigger shape error."""
+    print("\n\nTesting transform with mixed dimensions...")
+    
+    # Create test data
+    img_3d, mask_img = create_test_data()
+    
+    # Create 4D version
+    data_4d = np.stack([img_3d.get_fdata()] * 3, axis=-1)  # 3 timepoints
+    img_4d = Nifti1Image(data_4d, img_3d.affine)
+    
+    # Training data with 4D images
+    training_data = [img_4d] * 2  # 2 subjects with 4D data each
+    
+    try:
+        masker = NiftiMasker(mask_img=mask_img)
+        algo = TemplateAlignment(alignment_method="identity", mask=masker, n_pieces=1)
+        
+        print("Fitting TemplateAlignment with 4D images...")
+        algo.fit(training_data)
+        print(f"Template created with shape: {algo.template.shape}")
+        
+        # Now try to transform with 3D inputs - this should trigger the shape issue
+        print("\nTesting transform with 3D inputs (mismatch)...")
+        new_subject_3d_data = [img_3d] * 2  # 2 3D images
+        train_index = [0, 1]
+        test_index = [2]  # This won't work since we only have 2 images
+        
+        # Actually, let's make it 3 images to match expectation
+        new_subject_3d_data = [img_3d] * 3  # 3 3D images
+        train_index = [0, 1]
+        test_index = [2]
+        
+        print("Calling transform with 3D list inputs...")
+        predicted = algo.transform(new_subject_3d_data, train_index, test_index)
+        print("Transform completed")
+        return True
+        
+    except Exception as e:
+        print(f"ERROR in mixed dimension test: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_shape_check_logic():
+    """Test the specific shape checking logic that might be problematic."""
+    print("\n\nTesting the problematic shape check logic...")
+    
+    img_3d, mask_img = create_test_data()
+    
+    # The problematic line is in template_alignment.py line 452:
+    # elif load_img(imgs[0]).shape[-1] != len(train_index):
+    
+    print("3D image shape:", img_3d.shape)
+    print("3D image shape[-1]:", img_3d.shape[-1])
+    
+    # If we have a list of 3D images, imgs[0] is a 3D image
+    # shape[-1] would be the z-dimension, not timepoints!
+    # But the code expects it to be the number of timepoints (like in 4D)
+    
+    train_index = [0, 1]  # Expecting 2 timepoints
+    print("Expected timepoints from train_index:", len(train_index))
+    print("Actual shape[-1] of 3D image:", img_3d.shape[-1])
+    
+    if img_3d.shape[-1] != len(train_index):
+        print("THIS WOULD TRIGGER THE ERROR!")
+        print("The code assumes imgs[0] is 4D but it's actually 3D")
+        return True
+    else:
+        print("No issue detected in this specific case")
+        return False
+
+if __name__ == "__main__":
+    print("=" * 70)
+    print("DETAILED TEST OF 3D vs 4D TEMPLATE ALIGNMENT ISSUE")
+    print("=" * 70)
+    
+    success1 = test_transform_with_3d_inputs()
+    success2 = test_transform_with_mixed_dimensions()
+    issue_detected = test_shape_check_logic()
+    
+    print("\n" + "=" * 70)
+    print("SUMMARY:")
+    print(f"3D transform test: {'PASS' if success1 else 'FAIL'}")
+    print(f"Mixed dimension test: {'PASS' if success2 else 'FAIL'}")
+    print(f"Issue detected in shape logic: {'YES' if issue_detected else 'NO'}")
+    print("=" * 70)

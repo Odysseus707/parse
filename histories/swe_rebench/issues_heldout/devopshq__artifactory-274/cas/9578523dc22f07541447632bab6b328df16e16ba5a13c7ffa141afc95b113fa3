@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""
+Final verification using logic equivalent to the original issue reproducer
+"""
+
+import io
+from artifactory import _ArtifactoryAccessor, ArtifactoryPath
+
+
+def simulate_original_issue():
+    """
+    Simulate the exact scenario from the issue description to verify the fix
+    """
+    
+    print("=== Final Verification: Original Issue Scenario ===")
+    
+    # Create the accessor (equivalent to what ArtifactoryPath uses internally)
+    accessor = _ArtifactoryAccessor()
+    
+    # Capture the URL that would be called
+    called_urls = []
+    original_method = accessor.rest_put_stream
+    
+    def capture_url(url, *args, **kwargs):
+        called_urls.append(url)
+        return ("OK", 201)
+    
+    accessor.rest_put_stream = capture_url
+    
+    try:
+        # Recreate the exact call from the issue:
+        # artifactory_path.deploy_file("test.tar", explode_archive=True, parameters={"deb.architecture": "amd64"})
+        
+        # This internally calls the deploy method, so let's simulate that directly
+        path_obj = ArtifactoryPath("http://example.com/artifactory/repo/test.tar")
+        file_obj = io.BytesIO(b"fake tar content")
+        
+        # This is what deploy_file ultimately calls
+        accessor.deploy(
+            pathobj=path_obj,
+            fobj=file_obj,
+            parameters={"deb.architecture": "amd64"},
+            explode_archive=True
+        )
+        
+        if called_urls:
+            url = called_urls[0]
+            print(f"Generated URL: {url}")
+            
+            # Check the fix
+            if "?deb.architecture=amd64" in url and ";deb.architecture=amd64" not in url:
+                print("✅ SUCCESS: Using query parameters (fix applied)")
+                
+                # Verify clean filename
+                import urllib.parse
+                parsed = urllib.parse.urlparse(url)
+                filename = parsed.path.split('/')[-1]
+                
+                if filename == "test.tar":
+                    print("✅ SUCCESS: Clean filename preserved")
+                    print("✅ ISSUE RESOLVED: Artifactory will correctly detect '.tar' extension")
+                    return True
+                else:
+                    print(f"❌ FAILED: Filename corrupted - '{filename}'")
+                    return False
+            else:
+                print("❌ FAILED: Still using matrix parameters that cause the issue")
+                return False
+        else:
+            print("❌ FAILED: No URL was generated")
+            return False
+            
+    finally:
+        # Restore original method
+        accessor.rest_put_stream = original_method
+
+
+def show_before_after():
+    """
+    Show what the behavior was before vs after the fix
+    """
+    print("\n=== Before vs After the Fix ===")
+    
+    base_url = "http://example.com/artifactory/repo/test.tar"
+    parameters = {"deb.architecture": "amd64"}
+    
+    print("BEFORE (caused the issue):")
+    print(f"  URL: {base_url};deb.architecture=amd64")
+    print(f"  Filename seen by Artifactory: 'test.tar;deb.architecture=amd64'")
+    print(f"  Extension detected: 'architecture=amd64' ❌ INVALID")
+    
+    print("\nAFTER (with the fix):")
+    print(f"  URL: {base_url}?deb.architecture=amd64")  
+    print(f"  Filename seen by Artifactory: 'test.tar' ✅ CLEAN")
+    print(f"  Extension detected: 'tar' ✅ VALID")
+
+
+if __name__ == "__main__":
+    success = simulate_original_issue()
+    show_before_after()
+    
+    print(f"\n=== FINAL RESULT ===")
+    if success:
+        print("🎉 FIX VERIFIED: The original issue is resolved!")
+    else:
+        print("💥 FIX FAILED: The issue persists")

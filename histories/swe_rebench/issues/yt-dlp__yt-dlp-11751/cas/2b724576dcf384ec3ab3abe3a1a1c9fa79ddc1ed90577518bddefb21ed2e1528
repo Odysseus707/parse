@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+
+import re
+
+def test_exact_patterns_from_youtube_tests():
+    """Look at the actual test data to understand the patterns"""
+    
+    print("EXAMINING EXISTING TEST CASES")
+    print("=" * 50)
+    
+    # Let's look at what the existing signature tests use
+    # From the test file, I can see patterns like:
+    test_cases = [
+        # From the test signatures, typical patterns might be:
+        ('c&&a.set(b,d(e));', 'd'),
+        ('a&&b.set(c,encodeURIComponent(func(d)));', 'func'),
+    ]
+    
+    # The working patterns from lines 3123-3124:
+    pattern1 = r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>[a-zA-Z0-9$]+)\('
+    pattern2 = r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*encodeURIComponent\s*\(\s*(?P<sig>[a-zA-Z0-9$]+)\('
+    
+    # The problematic patterns (before my fix):
+    old_pattern1 = r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*(?P<sig>[a-zA-Z0-9$]+)\('
+    old_pattern2 = r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*(?P<sig>[a-zA-Z0-9$]+)\('
+    
+    print("Testing existing patterns with typical cases:")
+    for js_code, expected in test_cases:
+        print(f"\nJavaScript: {js_code}")
+        print(f"Expected: {expected}")
+        
+        # Test working patterns
+        match1 = re.search(pattern1, js_code)
+        if match1:
+            result = match1.group('sig')
+            print(f"  Working pattern 1: '{result}' ({'✅' if result == expected else '❌'})")
+        else:
+            print(f"  Working pattern 1: No match")
+            
+        match2 = re.search(pattern2, js_code)
+        if match2:
+            result = match2.group('sig')
+            print(f"  Working pattern 2: '{result}' ({'✅' if result == expected else '❌'})")
+        else:
+            print(f"  Working pattern 2: No match")
+        
+        # Test old problematic patterns
+        old1 = re.search(old_pattern1, js_code)
+        if old1:
+            result = old1.group('sig')
+            print(f"  Old pattern 1: '{result}' ({'✅' if result == expected else '❌'})")
+        else:
+            print(f"  Old pattern 1: No match")
+            
+        old2 = re.search(old_pattern2, js_code)
+        if old2:
+            result = old2.group('sig')
+            print(f"  Old pattern 2: '{result}' ({'✅' if result == expected else '❌'})")
+        else:
+            print(f"  Old pattern 2: No match")
+
+def understand_the_real_issue():
+    """Re-read the issue description to understand exactly what went wrong"""
+    
+    print("\n" + "=" * 70)
+    print("UNDERSTANDING THE EXACT ISSUE FROM ERROR LOGS")
+    print("=" * 70)
+    
+    # From the error logs in the issue:
+    error_logs = """
+    [debug] [youtube] Extracting signature function js_3bb1f723_110
+    [youtube] yaie5Uia4k8: Downloading player 3bb1f723
+    WARNING: [youtube] yaie5Uia4k8: Signature extraction failed: Some formats may be missing
+    [debug] [youtube] Could not find JS function "decodeURIComponent"; please report this issue
+    """
+    
+    print("From the issue error logs:")
+    print(error_logs.strip())
+    print()
+    
+    # The key insights:
+    # 1. It was trying to extract function "js_3bb1f723_110" 
+    # 2. It failed and said "Could not find JS function 'decodeURIComponent'"
+    # 3. This means the regex captured "decodeURIComponent" instead of "js_3bb1f723_110"
+    
+    # So the problem patterns are the fallback ones that don't expect encodeURIComponent
+    # When they encounter it, they capture it instead of the real function
+    
+    print("Analysis:")
+    print("1. The regex captured 'decodeURIComponent' as the function name")
+    print("2. Then JSInterpreter tried to find a function named 'decodeURIComponent'")
+    print("3. But there's no such function - causing 'Could not find JS function'")
+    print("4. The fix is to make fallback patterns handle encodeURIComponent gracefully")
+
+def test_correct_fix():
+    """Implement the correct fix"""
+    
+    print("\n" + "=" * 50)
+    print("IMPLEMENTING CORRECT FIX")
+    print("=" * 50)
+    
+    # The real issue: fallback patterns that don't expect encodeURIComponent
+    # When they see: c&&a.set(b,encodeURIComponent(func(c)));
+    # They match:    c&&a.set(b,enc
+    # And capture:   encodeURIComponent
+    
+    # The fix: make the fallback patterns skip past encodeURIComponent if present
+    
+    # Test case from the issue
+    js_code = 'c&&a.set(b,encodeURIComponent(js_3bb1f723_110(c)));'
+    expected = 'js_3bb1f723_110'
+    
+    print(f"Test case: {js_code}")
+    print(f"Expected: {expected}")
+    print()
+    
+    # The correct approach: make the fallback patterns more robust
+    # Instead of: r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*(?P<sig>[a-zA-Z0-9$]+)\('
+    # Use:        r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*(?:encodeURIComponent\s*\(\s*)?(?P<sig>[a-zA-Z0-9$]+)\('
+    
+    # But my implementation had a flaw. Let me debug why:
+    my_broken_pattern = r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*(?:encodeURIComponent\s*\(\s*)?(?P<sig>[a-zA-Z0-9$]+)\('
+    
+    print("My broken pattern analysis:")
+    print(f"Pattern: {my_broken_pattern}")
+    
+    # The issue is with [^,]+ - it's matching too much
+    # In 'c&&a.set(b,encodeURIComponent(js_3bb1f723_110(c)));'
+    # [^,]+ matches 'b,encodeURIComponent(js_3bb1f723_110(c)' 
+    # This includes the comma inside encodeURIComponent!
+    
+    better_approach = r'\b[cs]\s*&&\s*[a-zA-Z0-9$]+\.set\([^,)]+\s*,\s*(?:encodeURIComponent\s*\(\s*)?([a-zA-Z0-9$]+)\s*\('
+    
+    print(f"Better pattern: {better_approach}")
+    
+    match = re.search(better_approach, js_code)
+    if match:
+        result = match.group(1)
+        print(f"Result: '{result}' ({'✅' if result == expected else '❌'})")
+    else:
+        print("Result: No match ❌")
+
+def final_correct_fix():
+    """Implement the actually correct fix"""
+    
+    print("\n" + "=" * 50) 
+    print("FINAL CORRECT FIX")
+    print("=" * 50)
+    
+    # The issue was that [^,]+ was matching too broadly
+    # Need to use [^,)]+ to stop at either comma OR closing parenthesis
+    
+    patterns_to_fix = [
+        # Pattern 10 (line 3133)
+        (r'\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*(?P<sig>[a-zA-Z0-9$]+)\(',
+         r'\b[cs]\s*&&\s*[a-zA-Z0-9$]+\.set\([^,)]+\s*,\s*(?:encodeURIComponent\s*\(\s*)?(?P<sig>[a-zA-Z0-9$]+)\('),
+         
+        # Pattern 11 (line 3134)  
+        (r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*(?P<sig>[a-zA-Z0-9$]+)\(',
+         r'\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9$]+\.set\([^,)]+\s*,\s*(?:encodeURIComponent\s*\(\s*)?(?P<sig>[a-zA-Z0-9$]+)\('),
+    ]
+    
+    test_cases = [
+        ('c&&a.set(b,encodeURIComponent(js_3bb1f723_110(c)));', 'js_3bb1f723_110'),
+        ('d&&x.set(param,encodeURIComponent(func(data)));', 'func'),
+        ('c&&a.set(b,cde(f));', 'cde'),  # Backwards compatibility
+    ]
+    
+    for i, (old_pattern, new_pattern) in enumerate(patterns_to_fix):
+        print(f"\nFixing Pattern {i+10+1}:")
+        print(f"  Old: {old_pattern}")
+        print(f"  New: {new_pattern}")
+        
+        for js_code, expected in test_cases:
+            old_match = re.search(old_pattern, js_code)
+            new_match = re.search(new_pattern, js_code)
+            
+            old_result = old_match.group('sig') if old_match else "NO MATCH"
+            new_result = new_match.group('sig') if new_match else "NO MATCH"
+            
+            old_status = "✅" if old_result == expected else "❌"
+            new_status = "✅" if new_result == expected else "❌"
+            
+            print(f"    '{js_code}'")
+            print(f"      Old: {old_result} {old_status}")
+            print(f"      New: {new_result} {new_status}")
+
+if __name__ == "__main__":
+    test_exact_patterns_from_youtube_tests()
+    understand_the_real_issue()
+    test_correct_fix()
+    final_correct_fix()

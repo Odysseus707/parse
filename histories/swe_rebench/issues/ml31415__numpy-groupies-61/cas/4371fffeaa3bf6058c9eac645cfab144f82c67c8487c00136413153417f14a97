@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+
+import numpy as np
+
+# Find the exact root cause
+x = np.array([
+    [ 1.,  2.],  # row 0 -> group 1
+    [ 4.,  4.],  # row 1 -> group 2
+    [ 5.,  2.],  # row 2 -> group 2  
+    [np.nan, 3.], # row 3 -> group 0
+    [ 8.,  7.]]  # row 4 -> group 1
+)
+group_idx = np.array([1, 2, 2, 0, 1])
+axis = 0
+
+print("=== FINDING THE ROOT CAUSE ===")
+
+# What SHOULD the mapping be?
+print("Correct mapping should be:")
+correct_group_indices = []
+for i in range(x.shape[0]):  # rows
+    for j in range(x.shape[1]):  # cols
+        group_num = group_idx[i]
+        col_num = j
+        flat_index = group_num * x.shape[1] + col_num  # C-order: group*cols + col
+        correct_group_indices.append(flat_index)
+        print(f"  x[{i},{j}] = {x[i,j]} (group {group_idx[i]}, col {j}) -> flat_index {flat_index}")
+
+print(f"Correct group indices: {correct_group_indices}")
+print()
+
+# What we're actually getting:
+print("What we actually get:")
+actual_group_indices = [1, 4, 2, 5, 2, 5, 0, 3, 1, 4]
+print(f"Actual group indices: {actual_group_indices}")
+print()
+
+print("Differences:")
+for i, (correct, actual) in enumerate(zip(correct_group_indices, actual_group_indices)):
+    row = i // x.shape[1]
+    col = i % x.shape[1] 
+    if correct != actual:
+        print(f"  Position {i} (x[{row},{col}]): expected {correct}, got {actual}")
+
+print()
+print("Analysis:")
+print("The pattern shows that the row/column coordinates are getting swapped in the indexing!")
+
+# Let me check what the ravel_multi_index is actually doing by reversing the axes
+print()
+print("=== CHECKING AXIS ORDER IN RAVEL_MULTI_INDEX ===")
+
+# Current (wrong) approach: [group_idx_axis, other_axis] with sizes [num_groups, other_dim]  
+# This treats group_idx as axis 0, other indices as axis 1
+
+# What if we swap the order?
+from numpy_groupies.utils_numpy import _ravel_group_idx
+
+# Let's manually do it correctly
+ndim_a = x.ndim  # 2
+size_in = int(np.max(group_idx)) + 1  # 3
+group_idx_in = group_idx
+group_idx_list = []
+size_list = []
+
+print("Current approach (seems to be wrong):")
+for ii, s in enumerate(x.shape):
+    if ii == axis:  # axis = 0, so ii=0 is the grouping axis
+        ii_idx = group_idx_in.reshape((5, 1))  # shape [5, 1]
+        print(f"  Axis {ii} (grouping): group_idx reshaped to {ii_idx.shape}")
+    else:  # ii=1, the other axis  
+        ii_idx = np.arange(s).reshape((1, 2))  # shape [1, 2]
+        print(f"  Axis {ii} (other): arange({s}) reshaped to {ii_idx.shape}")
+    
+    group_idx_list.append(ii_idx)
+    size_list.append(size_in if ii == axis else s)
+
+print(f"  Size list: {size_list}")  # [3, 2]
+print(f"  Indices shapes: {[idx.shape for idx in group_idx_list]}")  # [(5,1), (1,2)]
+
+result_current = np.ravel_multi_index(group_idx_list, size_list, order='C')
+print(f"  Result:\n{result_current}")
+print(f"  Raveled: {result_current.ravel()}")
+
+print()
+print("What if we swap the order of indices and sizes?")
+# Swap the order
+swapped_indices = [group_idx_list[1], group_idx_list[0]]  # [(1,2), (5,1)] 
+swapped_sizes = [size_list[1], size_list[0]]  # [2, 3]
+
+print(f"  Swapped indices shapes: {[idx.shape for idx in swapped_indices]}")  
+print(f"  Swapped sizes: {swapped_sizes}")
+
+try:
+    result_swapped = np.ravel_multi_index(swapped_indices, swapped_sizes, order='C')
+    print(f"  Result:\n{result_swapped}")
+    print(f"  Raveled: {result_swapped.ravel()}")
+except Exception as e:
+    print(f"  Error: {e}")
+
+print()
+print("Actually, let me think about this differently...")
+print("The issue might be in which axis gets which role")
+
+# Correct conceptual approach:
+# We want result[group_num, col_num] to contain the aggregated values for that group and column
+# So when we process x[row, col], we know it belongs to group group_idx[row]
+# Therefore it should contribute to result[group_idx[row], col]
+# The flat index for result[group_idx[row], col] in C-order is group_idx[row] * num_cols + col
+
+print()
+print("=== MANUAL CORRECT CALCULATION ===")
+num_groups = 3
+num_cols = 2
+
+manual_correct = []
+manual_actual = list(actual_group_indices)
+
+for row in range(x.shape[0]):
+    for col in range(x.shape[1]):
+        group_num = group_idx[row]
+        correct_flat = group_num * num_cols + col
+        actual_flat = manual_actual[row * num_cols + col]
+        manual_correct.append(correct_flat)
+        print(f"x[{row},{col}] (value {x[row,col]}) -> group {group_num}, col {col}")
+        print(f"  Correct flat index: {correct_flat} (group*cols + col)")
+        print(f"  Actual flat index:  {actual_flat}")
+        print(f"  Match: {correct_flat == actual_flat}")
+        print()
+
+print(f"Expected correct indices: {manual_correct}")
+print(f"Actual indices from code: {manual_actual}")
+print(f"Match: {manual_correct == manual_actual}")

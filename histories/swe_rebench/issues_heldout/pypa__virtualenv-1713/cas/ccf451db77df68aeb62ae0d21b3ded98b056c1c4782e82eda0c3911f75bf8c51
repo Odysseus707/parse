@@ -1,0 +1,129 @@
+#!/usr/bin/env python
+"""
+Proper reproduction of the issue by installing the local dev version.
+"""
+
+import os
+import sys
+import tempfile
+import subprocess
+import shutil
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, and return code."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    return result
+
+
+def main():
+    """Reproduce the exact issue by ensuring we use the local dev version."""
+    
+    # Create a temporary directory for our test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in: {temp_path}")
+        
+        # Step 1: Create first environment (using system python like in the issue)
+        print("\n=== Step 1: Create first environment ===")
+        one_env = temp_path / "one"
+        result = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if result.returncode != 0:
+            print("Failed to create first environment")
+            return 1
+            
+        # Step 2: Install LOCAL virtualenv in first environment (editable install)
+        print("\n=== Step 2: Install LOCAL virtualenv in first environment ===")
+        result = run_cmd([
+            str(one_env / "bin" / "python"), "-m", "pip", "install", "-e", 
+            str(Path.cwd())
+        ])
+        if result.returncode != 0:
+            print("Failed to install local virtualenv in first environment")
+            return 1
+            
+        # Verify we have the right version
+        result = run_cmd([
+            str(one_env / "bin" / "python"), "-m", "virtualenv", "--version"
+        ])
+            
+        # Step 3: Create second environment with --no-pip using the installed virtualenv
+        print("\n=== Step 3: Create second environment with --no-pip ===")
+        two_env = temp_path / "two"
+        result = run_cmd([
+            str(one_env / "bin" / "python"), "-m", "virtualenv", str(two_env), "--no-pip", "-v"
+        ])
+        if result.returncode != 0:
+            print("Failed to create second environment")
+            return 1
+            
+        # Step 4: Check if pip is installed (it shouldn't be!)
+        print("\n=== Step 4: Check if pip is installed ===")
+        
+        # Try to run pip --version in the second environment
+        result = run_cmd([str(two_env / "bin" / "python"), "-m", "pip", "--version"])
+        
+        if result.returncode == 0:
+            print("❌ ISSUE REPRODUCED: pip is installed despite --no-pip flag!")
+            print("This confirms the bug reported in the issue.")
+            return 1  # Issue reproduced
+        else:
+            print("✅ GOOD: pip is correctly NOT installed")
+            
+        # Let's also check if pip executable exists
+        pip_executable = two_env / "bin" / "pip" 
+        if pip_executable.exists():
+            print("❌ ISSUE: pip executable exists despite --no-pip flag!")
+            # Try to run it
+            result = run_cmd([str(pip_executable), "--version"])
+            if result.returncode == 0:
+                print("❌ CONFIRMED: pip executable is functional!")
+                return 1
+            else:
+                print("⚠️  pip executable exists but is not functional")
+        else:
+            print("✅ GOOD: pip executable correctly does NOT exist")
+            
+        # Test all three flags
+        print("\n=== Step 5: Test all --no-* flags ===")
+        three_env = temp_path / "three"
+        result = run_cmd([
+            str(one_env / "bin" / "python"), "-m", "virtualenv", str(three_env), 
+            "--no-pip", "--no-setuptools", "--no-wheel", "-v"
+        ])
+        if result.returncode != 0:
+            print("Failed to create third environment")
+            return 1
+            
+        # Check each individually
+        checks = [
+            ("pip", [str(three_env / "bin" / "python"), "-m", "pip", "--version"]),
+            ("setuptools", [str(three_env / "bin" / "python"), "-c", "import setuptools"]),
+            ("wheel", [str(three_env / "bin" / "python"), "-c", "import wheel"])
+        ]
+        
+        issue_found = False
+        for name, cmd in checks:
+            result = run_cmd(cmd)
+            if result.returncode == 0:
+                print(f"❌ ISSUE: {name} is installed despite --no-{name} flag!")
+                issue_found = True
+            else:
+                print(f"✅ GOOD: {name} correctly NOT installed")
+                
+        if issue_found:
+            return 1
+            
+    print("\n✅ All tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the GitLab plugin crash when specifying non-existent master/target group.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from unittest.mock import Mock, MagicMock
+import gitlab
+from _repobee.ext.gitlab import GitLabAPI
+from _repobee import exception
+
+def test_nonexistent_group_crash():
+    """Reproduce the IndexError crash when group doesn't exist."""
+    print("Testing GitLabAPI initialization with non-existent group...")
+    
+    # Create a mock GitLab instance that returns empty list for groups.search
+    mock_gitlab = Mock()
+    mock_gitlab.groups.list.return_value = []  # Empty list = group not found
+    
+    # Mock auth to succeed
+    mock_gitlab.auth.return_value = None
+    mock_gitlab.user.username = "testuser"
+    
+    # Patch the GitLab constructor to return our mock
+    original_gitlab_constructor = gitlab.Gitlab
+    
+    def mock_gitlab_constructor(*args, **kwargs):
+        return mock_gitlab
+    
+    # Monkey patch for this test
+    gitlab.Gitlab = mock_gitlab_constructor
+    
+    try:
+        # This should crash with IndexError according to the bug report
+        api = GitLabAPI("https://fake-gitlab.com", "fake-token", "non-existent-group")
+        print("ERROR: Expected crash did not occur!")
+        return False
+    except IndexError as e:
+        print(f"SUCCESS: Reproduced the IndexError: {e}")
+        return True
+    except exception.NotFoundError as e:
+        print(f"FIXED: Got proper NotFoundError instead: {e}")
+        return False
+    except Exception as e:
+        print(f"UNEXPECTED: Got different exception: {type(e).__name__}: {e}")
+        return False
+    finally:
+        # Restore original constructor
+        gitlab.Gitlab = original_gitlab_constructor
+
+def test_existing_group_works():
+    """Test that existing group works normally."""
+    print("\nTesting GitLabAPI initialization with existing group...")
+    
+    # Create a mock GitLab instance that returns a group
+    mock_gitlab = Mock()
+    
+    # Create a mock group
+    mock_group = Mock()
+    mock_group.path = "existing-group"
+    mock_group.id = 123
+    
+    # Mock groups.list to return our group when searched
+    mock_gitlab.groups.list.return_value = [mock_group]
+    
+    # Mock auth to succeed
+    mock_gitlab.auth.return_value = None
+    mock_gitlab.user.username = "testuser"
+    
+    # Patch the GitLab constructor to return our mock
+    original_gitlab_constructor = gitlab.Gitlab
+    
+    def mock_gitlab_constructor(*args, **kwargs):
+        return mock_gitlab
+    
+    # Monkey patch for this test
+    gitlab.Gitlab = mock_gitlab_constructor
+    
+    try:
+        # This should work fine
+        api = GitLabAPI("https://fake-gitlab.com", "fake-token", "existing-group")
+        print("SUCCESS: Existing group works correctly")
+        return True
+    except Exception as e:
+        print(f"ERROR: Existing group failed: {type(e).__name__}: {e}")
+        return False
+    finally:
+        # Restore original constructor
+        gitlab.Gitlab = original_gitlab_constructor
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("REPRODUCING GITLAB PLUGIN CRASH ISSUE")
+    print("=" * 60)
+    
+    # Test the crash reproduction
+    crash_reproduced = test_nonexistent_group_crash()
+    
+    # Test that normal case still works
+    existing_works = test_existing_group_works()
+    
+    print("\n" + "=" * 60)
+    print("SUMMARY:")
+    print(f"Crash reproduced: {crash_reproduced}")
+    print(f"Existing group works: {existing_works}")
+    
+    if crash_reproduced:
+        print("\nIssue confirmed - ready to implement fix!")
+        sys.exit(0)
+    else:
+        print("\nIssue not reproduced - may already be fixed or test incorrect")
+        sys.exit(1)

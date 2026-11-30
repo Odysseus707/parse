@@ -1,0 +1,251 @@
+edit r1/test_reproduce_issue.py
+- #!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Script to reproduce the socket cleanup issue in ESLProtocol.connect
+when socket is already closed.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_socket_cleanup_on_send_failure():
+    """Test that socket is properly cleaned up when send fails."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = socket.error("Socket is closed")
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    
+    # Mock the sock_file as well
+    session.sock_file = mock.MagicMock()
+    
+    print("Created OutboundSession with mock socket")
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    # Try to connect - this should fail with OutboundSessionHasGoneAway
+    try:
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("Got expected OutboundSessionHasGoneAway exception")
+        print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+        
+        # Check if the async response was properly cleaned up
+        # Before the fix, this would still contain the pending async response
+        if len(session._commands_sent) > 0:
+            print("ISSUE: _commands_sent still contains pending responses!")
+            print(f"Pending responses: {len(session._commands_sent)}")
+            return False
+        else:
+            print("GOOD: _commands_sent was properly cleaned up")
+            
+        # Also check if socket cleanup happened
+        # This is harder to test without actually checking file descriptors
+        # but we can at least verify the methods were called
+        return True
+    except Exception as e:
+        print(f"Unexpected exception: {type(e).__name__}: {e}")
+        return False
+
+
+def test_socket_cleanup_detailed():
+    """More detailed test showing the resource leak."""
+    
+    # Create a real socket and close it to simulate the condition
+    real_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    real_sock.close()  # Close it immediately
+    
+    # Create an OutboundSession with the closed socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, real_sock)
+    
+    # Replace sock_file with a mock
+    session.sock_file = mock.MagicMock()
+    session.connected = True  # Make sure it thinks it's connected
+    
+    print("Created OutboundSession with closed real socket")
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    # Try to connect - this should fail
+    try:
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except esl.OutboundSessionHasGoneAway:
+        print("Got expected OutboundSessionHasGoneAway exception")
+        print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+        
+        # Check if cleanup happened
+        if len(session._commands_sent) > 0:
+            print("ISSUE: Resource leak detected!")
+            print(f"Number of leaked async responses: {len(session._commands_sent)}")
+            return False
+        else:
+            print("GOOD: No resource leak detected")
+            return True
+    except Exception as e:
+        print(f"Unexpected exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
++ #!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Script to reproduce the socket cleanup issue in ESLProtocol.connect
+when socket is already closed.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+def test_socket_cleanup_on_send_failure():
+    """Test that socket is properly cleaned up when send fails."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = socket.error("Socket is closed")
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    
+    # Mock the sock_file as well
+    session.sock_file = mock.MagicMock()
+    session.connected = True  # Make sure it thinks it's connected
+    
+    print("Created OutboundSession with mock socket")
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    # Try to connect - this should fail with OutboundSessionHasGoneAway
+    try:
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except (esl.OutboundSessionHasGoneAway, socket.error):
+        print("Got expected exception (either OutboundSessionHasGoneAway or socket.error)")
+        print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+        
+        # Check if the async response was properly cleaned up
+        # Before the fix, this would still contain the pending async response
+        if len(session._commands_sent) > 0:
+            print("ISSUE: _commands_sent still contains pending responses!")
+            print(f"Pending responses: {len(session._commands_sent)}")
+            return False
+        else:
+            print("GOOD: _commands_sent was properly cleaned up")
+            return True
+    except Exception as e:
+        print(f"Unexpected exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_socket_cleanup_with_async_response_leak():
+    """Test showing the async response leak in _commands_sent."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = socket.error("Socket is closed")
+    
+    # Create an OutboundSession with the mock socket
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    
+    # Mock the sock_file as well
+    session.sock_file = mock.MagicMock()
+    session.connected = True  # Make sure it thinks it's connected
+    
+    print("Created OutboundSession to test async response leak")
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    
+    # Add some existing commands to make it more realistic
+    from gevent.event import AsyncResult
+    existing_cmd = AsyncResult()
+    session._commands_sent.append(existing_cmd)
+    print(f"After adding existing command, _commands_sent length: {len(session._commands_sent)}")
+    
+    # Try to send a command - this should fail
+    try:
+        session.send('test_command')
+        print("ERROR: send() should have failed!")
+        return False
+    except (esl.OutboundSessionHasGoneAway, socket.error):
+        print("Got expected exception on send()")
+        print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+        
+        # The issue: we added one more async response in send() but it wasn't cleaned up
+        # So we should have 2 entries now, but ideally should still have just 1
+        if len(session._commands_sent) > 1:
+            print("ISSUE: Async response leak detected!")
+            print(f"Expected 1 command, but found {len(session._commands_sent)}")
+            print("The failed send() added an async response that wasn't cleaned up")
+            return False
+        elif len(session._commands_sent) == 1:
+            print("GOOD: No async response leak detected")
+            return True
+        else:
+            print("UNEXPECTED: Commands sent list is empty")
+            return False
+    except Exception as e:
+        print(f"Unexpected exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def test_real_scenario_from_stack_trace():
+    """Test simulating the exact scenario from the stack trace."""
+    
+    # Create a mock socket that will raise an exception on send
+    mock_sock = mock.MagicMock()
+    mock_sock.send.side_effect = socket.error("Socket closed")
+    
+    # Create an OutboundSession with the mock socket (like in real usage)
+    client_address = ('127.0.0.1', 12345)
+    session = esl.OutboundSession(client_address, mock_sock)
+    
+    # Mock the sock_file as well
+    session.sock_file = mock.MagicMock()
+    session.connected = True
+    session._outbound_connected = False  # Not yet connected
+    
+    print("Testing real scenario: OutboundSession.connect() with closed socket")
+    print(f"Initial _commands_sent length: {len(session._commands_sent)}")
+    print(f"Initial _outbound_connected: {session._outbound_connected}")
+    
+    # This simulates what happens in the stack trace:
+    # _accept_call -> _handle_call -> session.connect()
+    try:
+        session.connect()
+        print("ERROR: connect() should have failed!")
+        return False
+    except (esl.OutboundSessionHasGoneAway, socket.error):
+        print("Got expected exception from connect()")
+        print(f"_commands_sent length after failure: {len(session._commands_sent)}")
+        print(f"_outbound_connected after failure: {session._outbound_connected}")
+        
+        # Check for resource leaks
+        if len(session._commands_sent) > 0:
+            print("ISSUE: Resource leak - async responses not cleaned up!")
+            print(f"Number of leaked async responses: {len(session._commands_sent)}")
+            return False
+        else:
+            print("GOOD: Resources properly cleaned up")
+            return True
+    except Exception as e:
+        print(f"Unexpected exception: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Debug script to understand the real URLError in pebble context."""
+
+import sys
+import os
+import socket
+import urllib.error
+import urllib.request
+sys.path.insert(0, '/workspace/canonical__operator__2.7')
+
+# Let's simulate what happens in the _UnixSocketHandler
+class DebugUnixSocketConnection:
+    def __init__(self, host, socket_path):
+        self.socket_path = socket_path
+        
+    def connect(self):
+        print(f"Attempting to connect to socket: {self.socket_path}")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.connect(self.socket_path)
+        except Exception as e:
+            print(f"Exception during connect:")
+            print(f"  type: {type(e)}")
+            print(f"  str: {str(e)}")
+            print(f"  repr: {repr(e)}")
+            if hasattr(e, 'filename'):
+                print(f"  filename: {e.filename}")
+            if hasattr(e, 'errno'):
+                print(f"  errno: {e.errno}")
+            raise
+
+# Test this
+try:
+    conn = DebugUnixSocketConnection('localhost', '/non/existent/pebble.socket')
+    conn.connect()
+except Exception as e:
+    print(f"\nCaught final exception:")
+    print(f"  type: {type(e)}")
+    print(f"  str: {str(e)}")
+
+print("\n" + "="*50)
+
+# Now let's test with urllib error wrapping
+import traceback
+
+def debug_http_open():
+    socket_path = '/non/existent/pebble.socket'
+    
+    class DebugUnixSocketHandler(urllib.request.AbstractHTTPHandler):
+        def __init__(self, socket_path):
+            super().__init__()
+            self.socket_path = socket_path
+            
+        def http_open(self, req):
+            print(f"http_open called with socket_path: {self.socket_path}")
+            # This mimics what _UnixSocketHandler does
+            from ops.pebble import _UnixSocketConnection
+            try:
+                return self.do_open(_UnixSocketConnection, req, socket_path=self.socket_path)
+            except Exception as e:
+                print(f"Exception in http_open:")
+                print(f"  type: {type(e)}")
+                print(f"  str: {str(e)}")
+                print(f"  args: {e.args}")
+                if hasattr(e, 'reason'):
+                    print(f"  reason: {e.reason}")
+                    print(f"  reason type: {type(e.reason)}")
+                    if hasattr(e.reason, '__cause__'):
+                        print(f"  reason.__cause__: {e.reason.__cause__}")
+                traceback.print_exc()
+                raise
+    
+    # Create opener and try request
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(DebugUnixSocketHandler(socket_path))
+    
+    req = urllib.request.Request('http://localhost/v1/system-info')
+    try:
+        response = opener.open(req)
+    except Exception as e:
+        print(f"\nFinal URLError:")
+        print(f"  type: {type(e)}")
+        print(f"  str: {str(e)}")
+        print(f"  args: {e.args}")
+        if hasattr(e, 'reason'):
+            print(f"  reason: {e.reason}")
+            print(f"  reason type: {type(e.reason)}")
+        return e
+
+error = debug_http_open()

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""
+Test script to reproduce the missing dimensions parameter issue in OpenAI Embedders.
+This script verifies that the dimensions parameter is not currently supported and 
+will be used to test the fix.
+"""
+
+import os
+import sys
+from unittest.mock import Mock, patch
+
+# Add the haystack module to the path
+sys.path.insert(0, '/workspace/deepset-ai__haystack__2.0')
+
+from haystack.components.embedders.openai_text_embedder import OpenAITextEmbedder
+from haystack.components.embedders.openai_document_embedder import OpenAIDocumentEmbedder
+from haystack.utils import Secret
+
+
+def test_current_behavior():
+    """Test the current behavior - dimensions parameter should not be supported"""
+    print("=== Testing Current Behavior ===")
+    
+    # Test 1: OpenAITextEmbedder initialization
+    print("1. Testing OpenAITextEmbedder constructor...")
+    try:
+        # This should fail because dimensions parameter doesn't exist yet
+        embedder = OpenAITextEmbedder(
+            api_key=Secret.from_token("fake-key"),
+            model="text-embedding-3-small",
+            dimensions=512  # This parameter should not exist yet
+        )
+        print("   ERROR: Constructor accepted dimensions parameter - this shouldn't happen yet!")
+        return False
+    except TypeError as e:
+        if "dimensions" in str(e):
+            print(f"   EXPECTED: Constructor correctly rejects dimensions parameter: {e}")
+        else:
+            print(f"   UNEXPECTED ERROR: {e}")
+            return False
+    
+    # Test 2: Check if dimensions attribute exists
+    print("2. Checking if dimensions attribute exists...")
+    embedder = OpenAITextEmbedder(api_key=Secret.from_token("fake-key"))
+    if hasattr(embedder, 'dimensions'):
+        print("   ERROR: dimensions attribute already exists!")
+        return False
+    else:
+        print("   EXPECTED: No dimensions attribute found")
+        
+    print("Current behavior verified - dimensions parameter is not supported\n")
+    return True
+
+
+def test_openai_client_call():
+    """Test how the OpenAI client is called currently"""
+    print("=== Testing OpenAI Client Call Pattern ===")
+    
+    with patch('haystack.components.embedders.openai_text_embedder.OpenAI') as mock_openai:
+        # Setup mock
+        mock_client = Mock()
+        mock_openai.return_value = mock_client
+        mock_response = Mock()
+        mock_response.data = [Mock(embedding=[0.1, 0.2, 0.3])]
+        mock_response.model = "text-embedding-3-small"
+        mock_response.usage = Mock(prompt_tokens=3, total_tokens=3)
+        mock_client.embeddings.create.return_value = mock_response
+        
+        # Create embedder
+        embedder = OpenAITextEmbedder(api_key=Secret.from_token("fake-key"), model="text-embedding-3-small")
+        
+        # Run the embedder
+        result = embedder.run("test text")
+        
+        # Check what parameters were passed to the OpenAI client
+        call_args = mock_client.embeddings.create.call_args
+        print(f"OpenAI client called with: {call_args}")
+        
+        if call_args and 'dimensions' in call_args.kwargs:
+            print(f"   ERROR: dimensions parameter is already being passed: {call_args.kwargs['dimensions']}")
+            return False
+        else:
+            print("   EXPECTED: No dimensions parameter passed to OpenAI client")
+            
+    print("Client call pattern verified\n")
+    return True
+
+
+def test_desired_behavior():
+    """Test what the desired behavior should be after the fix"""
+    print("=== Testing Desired Behavior (Will Fail Until Fixed) ===")
+    
+    try:
+        # This should work after the fix
+        embedder = OpenAITextEmbedder(
+            api_key=Secret.from_token("fake-key"),
+            model="text-embedding-3-small",
+            dimensions=512
+        )
+        
+        # Check that dimensions is stored
+        if hasattr(embedder, 'dimensions') and embedder.dimensions == 512:
+            print("   SUCCESS: dimensions parameter is properly stored")
+        else:
+            print("   ERROR: dimensions parameter not stored correctly")
+            return False
+            
+        # Check serialization
+        data = embedder.to_dict()
+        if 'dimensions' in data['init_parameters'] and data['init_parameters']['dimensions'] == 512:
+            print("   SUCCESS: dimensions parameter is serialized")
+        else:
+            print("   ERROR: dimensions parameter not serialized")
+            return False
+            
+        print("Desired behavior test completed\n")
+        return True
+        
+    except Exception as e:
+        print(f"   EXPECTED FAILURE (before fix): {e}\n")
+        return False
+
+
+if __name__ == "__main__":
+    print("Testing OpenAI Embedders Dimensions Parameter Support\n")
+    
+    success = True
+    success &= test_current_behavior()
+    success &= test_openai_client_call()  
+    test_desired_behavior()  # This is expected to fail until we implement the fix
+    
+    if success:
+        print("✓ All current behavior tests passed - ready to implement fix")
+    else:
+        print("✗ Some tests failed - investigate")
+        
+    sys.exit(0 if success else 1)

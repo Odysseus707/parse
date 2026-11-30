@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""
+Test for PyArrow dtype support in sanitize_dataframe.
+This test can be integrated into the official test suite.
+"""
+
+import pytest
+import json
+
+pd = pytest.importorskip("pandas")
+pa = pytest.importorskip("pyarrow")
+
+from altair.utils.core import sanitize_dataframe
+
+
+@pytest.mark.skipif(not hasattr(pd, 'ArrowDtype'), reason="Requires pandas ArrowDtype support")
+def test_sanitize_dataframe_pyarrow_dtypes():
+    """Test that sanitize_dataframe handles PyArrow-backed dtypes correctly."""
+    
+    # Test PyArrow timestamp dtype
+    table = pa.table({
+        'timestamp_col': [1609459200000, 1609545600000, 1609632000000],  # milliseconds
+        'int_col': [1, 2, 3],
+        'float_col': [1.0, 2.0, 3.0]
+    }, schema=pa.schema([
+        ('timestamp_col', pa.timestamp('ms')),
+        ('int_col', pa.int64()),
+        ('float_col', pa.float64())
+    ]))
+    
+    df = table.to_pandas(types_mapper=pd.ArrowDtype)
+    
+    # This should not raise an exception
+    df_clean = sanitize_dataframe(df)
+    
+    # All columns should be converted to object dtype for JSON serialization
+    assert all(str(dtype) == 'object' for dtype in df_clean.dtypes)
+    
+    # Should be serializable to JSON
+    s = json.dumps(df_clean.to_dict(orient='records'))
+    assert isinstance(s, str)
+    assert len(s) > 0
+
+
+@pytest.mark.skipif(not hasattr(pd, 'ArrowDtype'), reason="Requires pandas ArrowDtype support")
+def test_sanitize_dataframe_pyarrow_dtypes_with_nulls():
+    """Test PyArrow dtypes handling with null values."""
+    
+    # Test with nulls and special float values
+    table = pa.table({
+        'int_with_null': pa.array([1, 2, None], type=pa.int64()),
+        'float_with_special': pa.array([1.0, float('inf'), float('nan')], type=pa.float64()),
+        'timestamp_with_null': pa.array([1609459200000, None, 1609632000000], type=pa.timestamp('ms'))
+    })
+    
+    df = table.to_pandas(types_mapper=pd.ArrowDtype)
+    
+    # This should not raise an exception
+    df_clean = sanitize_dataframe(df)
+    
+    # Should handle nulls and special values appropriately
+    records = df_clean.to_dict(orient='records')
+    
+    # Check that inf and nan are handled
+    assert records[1]['float_with_special'] is None  # inf -> None
+    assert records[2]['float_with_special'] is None  # nan -> None
+    
+    # Should be serializable to JSON
+    s = json.dumps(records)
+    assert isinstance(s, str)
+
+
+if __name__ == "__main__":
+    # Run the tests directly
+    test_sanitize_dataframe_pyarrow_dtypes()
+    test_sanitize_dataframe_pyarrow_dtypes_with_nulls()
+    print("All PyArrow dtype tests passed!")

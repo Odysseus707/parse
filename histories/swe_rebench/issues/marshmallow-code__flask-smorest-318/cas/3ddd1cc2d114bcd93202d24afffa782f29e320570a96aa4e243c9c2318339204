@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test to verify that all status codes without bodies are handled correctly
+"""
+
+import json
+from flask import Flask
+from flask_smorest import Api, Blueprint
+
+
+def test_no_body_status_codes_comprehensive():
+    """Test that all status codes without bodies are correctly documented"""
+    print("=== Comprehensive Test for No-Body Status Codes ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        "API_TITLE": "Test API",
+        "API_VERSION": "v1",
+        "OPENAPI_VERSION": "3.0.2",
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    # Create a blueprint with various routes to trigger different responses
+    blp = Blueprint("test", "test", url_prefix="/test")
+    
+    @blp.route("/resource", methods=["GET"])
+    @blp.etag  # This should cause 304 to be documented
+    def get_resource():
+        return {"message": "Hello World"}
+    
+    api.register_blueprint(blp)
+    
+    # Get the OpenAPI spec
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        
+        # Check the paths for 304 documentation
+        paths = spec_dict.get("paths", {})
+        print(f"API Paths: {list(paths.keys())}")
+        
+        if paths:
+            # Get the first path and its GET operation
+            first_path = list(paths.keys())[0]
+            operations = paths[first_path]
+            print(f"Operations for {first_path}: {list(operations.keys())}")
+            
+            if "get" in operations:
+                get_op = operations["get"]
+                responses = get_op.get("responses", {})
+                print(f"Documented responses for GET {first_path}: {list(responses.keys())}")
+                
+                # Check if 304 is documented and what it contains
+                if "304" in responses:
+                    response_304 = responses["304"]
+                    print(f"\n304 response documentation:")
+                    print(json.dumps(response_304, indent=2))
+                    
+                    # Check if it references a response with schema
+                    if "$ref" in response_304:
+                        ref = response_304["$ref"]
+                        print(f"304 references: {ref}")
+                        # Extract component name from ref
+                        if ref.startswith("#/components/responses/"):
+                            component_name = ref.split("/")[-1]
+                            print(f"Checking component: {component_name}")
+                            
+                            # Force load the lazy component by accessing it
+                            components = spec_dict.get("components", {}).get("responses", {})
+                            if component_name in components:
+                                component_def = components[component_name]
+                                print(f"Component definition:")
+                                print(json.dumps(component_def, indent=2))
+                                
+                                # Check if it has a schema (which it shouldn't according to HTTP spec)
+                                has_content = "content" in component_def
+                                print(f"\nDoes 304 response component have content? {has_content}")
+                                
+                                if not has_content:
+                                    print("✅ 304 response correctly documented without payload")
+                                else:
+                                    print("❌ ISSUE: 304 response still has payload!")
+                else:
+                    print("304 response not documented in operation")
+        
+        # Also check the global responses section
+        responses_section = spec_dict.get("components", {}).get("responses", {})
+        print(f"\nGlobal response definitions: {sorted(list(responses_section.keys()))}")
+        
+        # Test that we can manually access the components for various no-body codes
+        no_body_test_codes = ["NOT_MODIFIED", "NO_CONTENT", "CONTINUE"]
+        
+        print(f"\nTesting manual access to no-body response components:")
+        for code_name in no_body_test_codes:
+            try:
+                # Try to access the component to force lazy loading
+                component = api.spec.components.responses.get(code_name)
+                if component:
+                    print(f"  {code_name}: successfully accessed")
+                    # Convert to dict to see the actual content
+                    component_dict = dict(component)
+                    has_content = "content" in component_dict
+                    print(f"    Has content: {has_content}")
+                    if not has_content:
+                        print(f"    ✅ {code_name} correctly has no content")
+                    else:
+                        print(f"    ❌ {code_name} incorrectly has content")
+                else:
+                    print(f"  {code_name}: not found/accessed")
+            except Exception as e:
+                print(f"  {code_name}: error accessing - {e}")
+
+
+def test_regular_status_codes_still_have_content():
+    """Test that regular status codes still have content/schema"""
+    print("\n=== Testing Regular Status Codes Still Have Content ===")
+    
+    # Create Flask app
+    app = Flask(__name__)
+    app.config.update({
+        "API_TITLE": "Test API",
+        "API_VERSION": "v1",
+        "OPENAPI_VERSION": "3.0.2",
+    })
+    
+    # Initialize API
+    api = Api(app)
+    
+    with app.app_context():
+        spec_dict = api.spec.to_dict()
+        responses_section = spec_dict.get("components", {}).get("responses", {})
+        
+        # Test some regular status codes that should have content
+        regular_codes = ["BAD_REQUEST", "UNAUTHORIZED", "NOT_FOUND", "INTERNAL_SERVER_ERROR"]
+        
+        print(f"Testing regular response components:")
+        for code_name in regular_codes:
+            try:
+                # Try to access the component to force lazy loading
+                component = api.spec.components.responses.get(code_name)
+                if component:
+                    print(f"  {code_name}: successfully accessed")
+                    # Convert to dict to see the actual content
+                    component_dict = dict(component)
+                    has_content = "content" in component_dict
+                    print(f"    Has content: {has_content}")
+                    if has_content:
+                        print(f"    ✅ {code_name} correctly has content")
+                    else:
+                        print(f"    ❌ {code_name} unexpectedly missing content")
+                else:
+                    print(f"  {code_name}: not found/accessed")
+            except Exception as e:
+                print(f"  {code_name}: error accessing - {e}")
+
+
+if __name__ == "__main__":
+    test_no_body_status_codes_comprehensive()
+    test_regular_status_codes_still_have_content()

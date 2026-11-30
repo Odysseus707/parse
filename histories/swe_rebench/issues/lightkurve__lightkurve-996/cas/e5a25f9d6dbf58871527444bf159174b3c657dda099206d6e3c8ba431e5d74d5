@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Final verification that the original issue is fixed."""
+
+import lightkurve as lk
+import numpy as np
+from lightkurve.collections import LightCurveCollection
+import traceback
+
+print("Final verification of the fix...")
+
+# Simulate the exact scenario that would have caused the original error
+# by creating light curves with the exact column type mismatch
+
+print("\n=== Creating realistic test scenario ===")
+
+# Create multiple light curves that might come from different data sources
+# and could have mixed column types
+
+light_curves = []
+
+# Light curve 1: typical downloaded data
+lc1 = lk.LightCurve(
+    time=np.arange(100),
+    flux=np.random.normal(1.0, 0.01, 100),
+    flux_err=np.full(100, 0.01),
+    centroid_col=np.random.normal(50.0, 0.1, 100),  # This might be Column
+    quality=np.zeros(100, dtype=int)  # This might be Column
+)
+
+# Light curve 2: from different pipeline that produces QColumn
+lc2 = lk.LightCurve(
+    time=np.arange(100, 200),
+    flux=np.random.normal(1.0, 0.01, 100),
+    flux_err=np.full(100, 0.01),
+)
+
+# Manually ensure lc2 has QColumn to simulate the issue
+from lightkurve.lightcurve import QColumn
+from astropy.table import Column
+
+# Remove and re-add columns to force specific types
+if 'centroid_col' in lc2.colnames:
+    lc2.remove_column('centroid_col')
+if 'quality' in lc2.colnames:
+    lc2.remove_column('quality')
+
+# Add them back as QColumn to create the conflict
+qcol_centroid = QColumn(np.random.normal(50.0, 0.1, 100), name='centroid_col')
+qcol_quality = QColumn(np.zeros(100, dtype=int), name='quality')
+lc2.add_column(qcol_centroid)
+lc2.add_column(qcol_quality)
+
+light_curves = [lc1, lc2]
+
+print("Column types in LC1:")
+for colname in lc1.colnames:
+    if colname in ['centroid_col', 'quality']:
+        col = lc1[colname]
+        print(f"  {colname}: {type(col).__name__}")
+
+print("Column types in LC2:")
+for colname in lc2.colnames:
+    if colname in ['centroid_col', 'quality']:
+        col = lc2[colname]
+        print(f"  {colname}: {type(col).__name__}")
+
+print("\n=== Testing the stitch operation ===")
+try:
+    # This is essentially what download_all().stitch() does
+    lcc = LightCurveCollection(light_curves)
+    stitched = lcc.stitch()
+    
+    print("SUCCESS: Stitch operation completed!")
+    print(f"Result length: {len(stitched)}")
+    print(f"Result columns: {stitched.colnames}")
+    
+    # Check that we have consistent types in the result
+    print("\nResult column types:")
+    for colname in stitched.colnames:
+        col = stitched[colname]
+        print(f"  {colname}: {type(col).__name__}")
+        
+    # Test that we can do further operations
+    cleaned = stitched.remove_nans()
+    print(f"After remove_nans(): {len(cleaned)} points")
+    
+    print("\n✅ ORIGINAL ISSUE IS FIXED!")
+    
+except Exception as e:
+    print(f"❌ FAILED: {type(e).__name__}: {e}")
+    if "unmergeable object classes" in str(e):
+        print("The original issue still exists!")
+    traceback.print_exc()
+
+print("\nDone.")

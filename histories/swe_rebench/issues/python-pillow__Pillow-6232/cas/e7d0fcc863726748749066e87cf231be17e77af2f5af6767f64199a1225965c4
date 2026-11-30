@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+
+"""Debug script to understand the colormap issue"""
+
+import os
+from PIL import Image
+import tempfile
+
+def create_problematic_palette_bmp():
+    """Create a palette BMP that might trigger the colormap issue"""
+    # Create a simple 256-color palette image
+    img = Image.new('P', (50, 50), color=0)
+    
+    # Create a proper 256-color palette (768 values total)
+    palette = []
+    for i in range(256):
+        # RGB values for each palette entry
+        palette.extend([i, (i * 2) % 256, (i * 3) % 256])
+    
+    img.putpalette(palette)
+    
+    # Draw a simple pattern
+    for x in range(0, 50, 5):
+        for y in range(0, 50, 5):
+            if (x + y) % 10 == 0:
+                img.putpixel((x, y), 128)
+    
+    temp_dir = tempfile.mkdtemp()
+    bmp_path = os.path.join(temp_dir, "test_palette.bmp")
+    img.save(bmp_path, "BMP")
+    
+    return bmp_path, temp_dir
+
+def debug_colormap_issue(bmp_path):
+    """Debug the colormap issue"""
+    print("Debugging colormap issue...")
+    
+    with Image.open(bmp_path) as im:
+        print(f"Image mode: {im.mode}")
+        print(f"Image size: {im.size}")
+        print(f"Image info: {im.info}")
+        
+        if im.mode == "P":
+            if hasattr(im, 'palette') and im.palette:
+                palette_data = im.palette.palette
+                print(f"Raw palette data length: {len(palette_data)}")
+                print(f"First 12 palette values: {palette_data[:12]}")
+                
+                # Check what getpalette returns
+                lut = im.im.getpalette("RGB", "RGB;L")
+                print(f"LUT from getpalette: {len(lut)} values")
+                print(f"First 12 LUT values: {lut[:12]}")
+                
+                # What gets stored in COLORMAP
+                colormap = tuple(v * 256 for v in lut)
+                print(f"Colormap tuple length: {len(colormap)}")
+                print(f"First 12 colormap values: {colormap[:12]}")
+                
+                if len(colormap) != 768:
+                    print(f"ISSUE: Colormap has {len(colormap)} items, but libtiff expects 768!")
+                    
+                    # Try to save with tiff_lzw to trigger the error
+                    try:
+                        tiff_path = bmp_path.replace(".bmp", "_debug.tiff")
+                        im.save(tiff_path, format="TIFF", compression="tiff_lzw")
+                        print("Unexpectedly succeeded in saving with tiff_lzw")
+                    except ValueError as e:
+                        if "Requiring 768 items for Colormap" in str(e):
+                            print(f"Got expected colormap error: {e}")
+                            return True
+                        else:
+                            print(f"Got unexpected ValueError: {e}")
+                            return False
+                    except Exception as e:
+                        print(f"Got unexpected error: {e}")
+                        return False
+                else:
+                    print("Colormap has correct length (768)")
+                    return False
+            else:
+                print("No palette found")
+                return False
+        else:
+            print("Not a palette image")
+            return False
+
+def main():
+    bmp_path, temp_dir = create_problematic_palette_bmp()
+    
+    try:
+        issue_found = debug_colormap_issue(bmp_path)
+        if issue_found:
+            print("Successfully reproduced colormap issue!")
+        else:
+            print("Could not reproduce colormap issue")
+    finally:
+        try:
+            os.unlink(bmp_path)
+            os.rmdir(temp_dir)
+        except:
+            pass
+
+if __name__ == "__main__":
+    main()

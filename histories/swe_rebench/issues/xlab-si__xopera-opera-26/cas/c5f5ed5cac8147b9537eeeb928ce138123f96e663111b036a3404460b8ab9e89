@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+
+"""
+Script to reproduce the file accessibility issue in TOSCA orchestrator.
+
+The issue: Some files linked to the main TOSCA yaml are not accessible to the orchestrator.
+In the case of the CSAR-tree, the orchestrator ignores the referenced file defined in the 
+main TOSCA yaml and returns a "[Path] Path <path to the file> does not exist." error.
+"""
+
+import os
+import tempfile
+import shutil
+from pathlib import Path
+from opera.parser import tosca
+from opera.error import ParseError
+
+
+def create_test_scenario():
+    """Create a test scenario that reproduces the issue."""
+    
+    # Create a temporary directory structure
+    temp_dir = tempfile.mkdtemp(prefix="opera_test_")
+    print(f"Created test directory: {temp_dir}")
+    
+    try:
+        # Create the main service template
+        main_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+imports:
+  - subfolder/secondary_template.yaml
+
+node_types:
+  test_type:
+    derived_from: tosca.nodes.Root
+    interfaces:
+      Standard:
+        operations:
+          create: scripts/create.sh
+
+topology_template:
+  node_templates:
+    test_node:
+      type: test_type
+"""
+        
+        # Create secondary template in subfolder
+        secondary_template = """
+tosca_definitions_version: tosca_simple_yaml_1_3
+
+node_types:
+  secondary_type:
+    derived_from: tosca.nodes.Root
+    interfaces:
+      Standard:
+        operations:
+          configure: scripts/configure.sh
+"""
+        
+        # Create the directory structure
+        main_dir = Path(temp_dir)
+        subfolder_dir = main_dir / "subfolder"
+        scripts_dir = main_dir / "scripts"
+        secondary_scripts_dir = subfolder_dir / "scripts"
+        
+        subfolder_dir.mkdir()
+        scripts_dir.mkdir()
+        secondary_scripts_dir.mkdir()
+        
+        # Write the templates
+        main_file = main_dir / "service.yaml"
+        main_file.write_text(main_template)
+        
+        secondary_file = subfolder_dir / "secondary_template.yaml"
+        secondary_file.write_text(secondary_template)
+        
+        # Create referenced script files
+        create_script = scripts_dir / "create.sh"
+        create_script.write_text("#!/bin/bash\necho 'Creating...'")
+        
+        configure_script = secondary_scripts_dir / "configure.sh"
+        configure_script.write_text("#!/bin/bash\necho 'Configuring...'")
+        
+        print(f"Directory structure:")
+        for root, dirs, files in os.walk(temp_dir):
+            level = root.replace(temp_dir, '').count(os.sep)
+            indent = ' ' * 2 * level
+            print(f"{indent}{os.path.basename(root)}/")
+            subindent = ' ' * 2 * (level + 1)
+            for file in files:
+                print(f"{subindent}{file}")
+                
+        return temp_dir, main_file.name
+        
+    except Exception as e:
+        shutil.rmtree(temp_dir)
+        raise e
+
+
+def test_file_accessibility():
+    """Test the file accessibility issue."""
+    
+    temp_dir, main_filename = create_test_scenario()
+    
+    try:
+        print(f"\nTesting file accessibility...")
+        print(f"Working directory: {temp_dir}")
+        print(f"Main template: {main_filename}")
+        
+        # Change to the test directory
+        original_cwd = os.getcwd()
+        os.chdir(temp_dir)
+        
+        try:
+            # Try to load the service template
+            base_path = Path.cwd()
+            template_name = Path(main_filename)
+            
+            print(f"Loading TOSCA template from {base_path / template_name}")
+            ast = tosca.load(base_path, template_name)
+            print("SUCCESS: Template loaded successfully!")
+            
+            # Try to get the template
+            template = ast.get_template({})
+            print("SUCCESS: Template instantiated successfully!")
+            
+        except ParseError as e:
+            print(f"PARSE ERROR: {e}")
+            return False
+        except Exception as e:
+            print(f"UNEXPECTED ERROR: {e}")
+            return False
+        finally:
+            os.chdir(original_cwd)
+            
+        return True
+        
+    finally:
+        # Clean up
+        shutil.rmtree(temp_dir)
+
+
+if __name__ == "__main__":
+    print("Reproducing TOSCA file accessibility issue...")
+    success = test_file_accessibility()
+    if success:
+        print("\nNo issue reproduced - files were accessible.")
+    else:
+        print("\nIssue reproduced - file accessibility problem detected.")

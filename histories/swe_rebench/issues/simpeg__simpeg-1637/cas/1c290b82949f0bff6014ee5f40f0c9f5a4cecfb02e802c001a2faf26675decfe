@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""
+Debug script to understand the shapes in the problematic line.
+"""
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+from scipy.constants import mu_0
+
+def create_simulation_with_maps(thicknesses, sigma, survey):
+    """Create simulation with proper mappings"""
+    nlayers = len(thicknesses) + 1
+    
+    # Create wire map for parameters
+    wire_map = maps.Wires(
+        ("sigma", nlayers),
+        ("mu", nlayers), 
+        ("thicknesses", nlayers - 1),
+    )
+    
+    sigma_map = maps.ExpMap(nP=nlayers) * wire_map.sigma
+    mu_map = maps.ExpMap(nP=nlayers) * wire_map.mu
+    thicknesses_map = maps.ExpMap(nP=nlayers - 1) * wire_map.thicknesses
+    
+    # Create model vector
+    m_1D = np.r_[
+        np.log(sigma), np.log(np.ones(nlayers) * mu_0), np.log(thicknesses)
+    ]
+    
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        sigmaMap=sigma_map,
+        muMap=mu_map,
+        thicknessesMap=thicknesses_map,
+    )
+    
+    return simulation, m_1D
+
+def debug_single_receiver():
+    """Debug single receiver case"""
+    print("=== SINGLE RECEIVER DEBUG ===")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([10.0, 0.0, 30.0])  # Single receiver
+    
+    # Create receiver and source
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    # Create simulation with maps
+    simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+    
+    # Trigger coefficient computation
+    simulation._compute_coefficients()
+    
+    print(f"C0s shape: {simulation._C0s.shape}")
+    print(f"C1s shape: {simulation._C1s.shape}")
+    print(f"W shape: {simulation._W.shape}")
+    print(f"_fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"_fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+
+def debug_multiple_receivers():
+    """Debug multiple receiver case"""
+    print("\n=== MULTIPLE RECEIVERS DEBUG ===")
+    
+    # Model parameters  
+    thicknesses = np.array([20.0, 40.0])
+    sigma = np.array([0.001, 0.01, 0.1])
+    
+    # Survey parameters
+    frequencies = [1e3]
+    source_location = np.array([0.0, 0.0, 30.0])
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # Two receivers
+    
+    # Create receivers and source
+    receiver = fdem.receivers.PointMagneticFieldSecondary(
+        receiver_locations, orientation="z", component="both"
+    )
+    source = fdem.sources.MagDipole(
+        [receiver], frequency=frequencies[0], location=source_location
+    )
+    survey = fdem.Survey([source])
+    
+    # Create simulation with maps
+    simulation, m_1D = create_simulation_with_maps(thicknesses, sigma, survey)
+    
+    # Trigger coefficient computation
+    simulation._compute_coefficients()
+    
+    print(f"C0s shape: {simulation._C0s.shape}")
+    print(f"C1s shape: {simulation._C1s.shape}")
+    print(f"W shape: {simulation._W.shape}")
+    print(f"_fhtfilt.j0 shape: {simulation._fhtfilt.j0.shape}")
+    print(f"_fhtfilt.j1 shape: {simulation._fhtfilt.j1.shape}")
+    
+    # Now let's see what happens in the fields method
+    simulation.model = m_1D
+    frequencies_array = np.array(simulation.survey.frequencies)
+    unique_lambs = simulation._unique_lambs
+    i_freq = simulation._i_freq
+    inv_lambs = simulation._inv_lambs
+
+    sig = simulation.compute_complex_sigma(frequencies_array)
+    mu = simulation.compute_complex_mu(frequencies_array)
+
+    print(f"frequencies_array shape: {frequencies_array.shape}")
+    print(f"sig shape: {sig.shape}")
+    print(f"mu shape: {mu.shape}")
+    print(f"unique_lambs shape: {unique_lambs.shape}")
+    print(f"i_freq shape: {i_freq.shape}")
+    print(f"inv_lambs shape: {inv_lambs.shape}")
+    
+    # Import the rTE function to see what it produces
+    from geoana.kernels.tranverse_electric_reflections import rTE_forward
+    rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+    print(f"rTE shape before indexing: {rTE.shape}")
+    
+    rTE = rTE[i_freq]
+    print(f"rTE shape after i_freq indexing: {rTE.shape}")
+    
+    rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+    print(f"rTE shape after take_along_axis: {rTE.shape}")
+    
+    print(f"C0s shape: {simulation._C0s.shape}")
+    print(f"(C0s * rTE) shape: {(simulation._C0s * rTE).shape}")
+
+if __name__ == "__main__":
+    debug_single_receiver()
+    debug_multiple_receivers()

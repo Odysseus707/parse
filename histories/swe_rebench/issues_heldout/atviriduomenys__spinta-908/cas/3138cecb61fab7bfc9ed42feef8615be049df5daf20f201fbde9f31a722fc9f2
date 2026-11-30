@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""
+Test script to verify that post_process_refs works correctly.
+"""
+
+from spinta.manifests.xsd2.helpers import XSDReader, State, XSDProperty, XSDType, XSDModel, XSDDatasetResource
+from lxml import etree
+import tempfile
+import os
+
+def test_post_process_refs_basic():
+    """Test basic reference resolution functionality."""
+    
+    # Create a simple XSD with type reference
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <!-- Complex type that will be referenced -->
+    <xs:complexType name="AddressType">
+        <xs:sequence>
+            <xs:element name="street" type="xs:string"/>
+            <xs:element name="city" type="xs:string"/>
+        </xs:sequence>
+    </xs:complexType>
+    
+    <!-- Element that references the complex type -->
+    <xs:element name="person">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="name" type="xs:string"/>
+                <xs:element name="address" type="AddressType"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>'''
+
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_file = f.name
+
+    try:
+        print("=== Testing post_process_refs ===")
+        
+        # Create XSD reader and parse
+        reader = XSDReader(temp_file, "test_dataset")
+        reader.start()
+        
+        print(f"Total models created: {len(reader.models)}")
+        print(f"Top-level element models: {list(reader.top_level_element_models.keys())}")
+        print(f"Top-level complex type models: {list(reader.top_level_complex_type_models.keys())}")
+        
+        # Find the person model (created from element)
+        person_model = None
+        for model in reader.models:
+            if hasattr(model, 'xsd_name') and model.xsd_name == 'person':
+                person_model = model
+                break
+        
+        if not person_model:
+            print("ERROR: Could not find person model")
+            return False
+            
+        print(f"\nPerson model properties:")
+        address_prop = None
+        for prop_name, prop in person_model.properties.items():
+            print(f"  {prop_name}: type={prop.type.name}, xsd_ref_to={getattr(prop, 'xsd_ref_to', None)}, xsd_type_to={getattr(prop, 'xsd_type_to', None)}, ref_model={getattr(prop, 'ref_model', None)}")
+            if prop_name == 'address':
+                address_prop = prop
+        
+        if not address_prop:
+            print("ERROR: Could not find address property")
+            return False
+            
+        print(f"\nBefore post-processing:")
+        print(f"  address property xsd_type_to: {getattr(address_prop, 'xsd_type_to', None)}")
+        print(f"  address property ref_model: {getattr(address_prop, 'ref_model', None)}")
+        
+        # Manually trigger post-processing to see the effect
+        # (it's already called in start(), but let's verify it works)
+        reader._post_process_refs()
+        
+        print(f"\nAfter post-processing:")
+        print(f"  address property xsd_type_to: {getattr(address_prop, 'xsd_type_to', None)}")
+        print(f"  address property ref_model: {getattr(address_prop, 'ref_model', None)}")
+        
+        # Verify the reference was resolved
+        if address_prop.ref_model is not None:
+            print(f"SUCCESS: Reference resolved to model '{address_prop.ref_model.xsd_name}'")
+            return True
+        else:
+            print("FAILURE: Reference was not resolved")
+            return False
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        os.unlink(temp_file)
+
+def test_post_process_refs_element_ref():
+    """Test element reference resolution."""
+    
+    # Create a simple XSD with element reference
+    xsd_content = '''<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <!-- Element that will be referenced -->
+    <xs:element name="address">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="street" type="xs:string"/>
+                <xs:element name="city" type="xs:string"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+    
+    <!-- Element that references another element -->
+    <xs:element name="person">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="name" type="xs:string"/>
+                <xs:element ref="address"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>'''
+
+    # Write to temporary file
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.xsd', delete=False) as f:
+        f.write(xsd_content)
+        temp_file = f.name
+
+    try:
+        print("\n=== Testing element reference resolution ===")
+        
+        # Create XSD reader and parse
+        reader = XSDReader(temp_file, "test_dataset")
+        reader.start()
+        
+        print(f"Top-level element models: {list(reader.top_level_element_models.keys())}")
+        
+        # Find the person model
+        person_model = None
+        for model in reader.models:
+            if hasattr(model, 'xsd_name') and model.xsd_name == 'person':
+                person_model = model
+                break
+        
+        if not person_model:
+            print("ERROR: Could not find person model")
+            return False
+            
+        # Find the address property (should have xsd_ref_to)
+        address_prop = None
+        for prop_name, prop in person_model.properties.items():
+            if prop_name == 'address':
+                address_prop = prop
+                break
+        
+        if not address_prop:
+            print("ERROR: Could not find address property")
+            return False
+            
+        print(f"Before post-processing:")
+        print(f"  address property xsd_ref_to: {getattr(address_prop, 'xsd_ref_to', None)}")
+        print(f"  address property ref_model: {getattr(address_prop, 'ref_model', None)}")
+        
+        # The post-processing should have already happened in start()
+        print(f"After post-processing:")
+        print(f"  address property xsd_ref_to: {getattr(address_prop, 'xsd_ref_to', None)}")
+        print(f"  address property ref_model: {getattr(address_prop, 'ref_model', None)}")
+        
+        # Verify the reference was resolved
+        if address_prop.ref_model is not None:
+            print(f"SUCCESS: Element reference resolved to model '{address_prop.ref_model.xsd_name}'")
+            return True
+        else:
+            print("FAILURE: Element reference was not resolved")
+            return False
+        
+    except Exception as e:
+        print(f"ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        os.unlink(temp_file)
+
+if __name__ == "__main__":
+    success1 = test_post_process_refs_basic()
+    success2 = test_post_process_refs_element_ref()
+    
+    if success1 and success2:
+        print("\n=== ALL TESTS PASSED ===")
+    else:
+        print("\n=== SOME TESTS FAILED ===")

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test for the post_process_refs implementation.
+"""
+
+from spinta.manifests.xsd2.helpers import XSDReader, XSDProperty, XSDType, XSDModel, XSDDatasetResource
+
+
+def test_comprehensive_post_process_refs():
+    """
+    Comprehensive test covering various edge cases for post_process_refs.
+    """
+    
+    # Create dataset resource
+    dataset_resource = XSDDatasetResource(dataset_name="test_dataset", resource_name="resource1")
+    
+    # Create various models
+    address_model = XSDModel(dataset_resource=dataset_resource)
+    address_model.xsd_name = "AddressType"
+    address_model.name = "test_dataset/AddressType"
+    address_model.is_root_model = True
+    address_model.source = "Address"
+    
+    company_model = XSDModel(dataset_resource=dataset_resource)
+    company_model.xsd_name = "Company"
+    company_model.name = "test_dataset/Company"
+    company_model.is_root_model = True
+    company_model.source = "Company"
+    
+    # Model that won't be in lookup (to test missing references)
+    missing_model = XSDModel(dataset_resource=dataset_resource)
+    missing_model.xsd_name = "MissingType"
+    missing_model.name = "test_dataset/MissingType"
+    missing_model.is_root_model = True
+    missing_model.source = "Missing"
+    
+    # Main model
+    person_model = XSDModel(dataset_resource=dataset_resource)
+    person_model.xsd_name = "Person"
+    person_model.name = "test_dataset/Person"
+    
+    # Create various properties to test different scenarios
+    
+    # 1. Property with valid xsd_type_to reference
+    valid_type_prop = XSDProperty(
+        xsd_name="address",
+        property_type=XSDType(name="ref"),
+        source="address",
+        required=True
+    )
+    valid_type_prop.xsd_type_to = "AddressType"
+    
+    # 2. Property with valid xsd_ref_to reference
+    valid_ref_prop = XSDProperty(
+        xsd_name="company",
+        property_type=XSDType(name="ref"), 
+        source="company",
+        required=True
+    )
+    valid_ref_prop.xsd_ref_to = "Company"
+    
+    # 3. Property with missing xsd_type_to reference
+    missing_type_prop = XSDProperty(
+        xsd_name="missing_type",
+        property_type=XSDType(name="ref"),
+        source="missing_type",
+        required=False
+    )
+    missing_type_prop.xsd_type_to = "NonExistentType"
+    
+    # 4. Property with missing xsd_ref_to reference
+    missing_ref_prop = XSDProperty(
+        xsd_name="missing_ref",
+        property_type=XSDType(name="ref"),
+        source="missing_ref",
+        required=False
+    )
+    missing_ref_prop.xsd_ref_to = "NonExistentElement"
+    
+    # 5. Regular property without references
+    string_prop = XSDProperty(
+        xsd_name="name",
+        property_type=XSDType(name="string"),
+        source="name/text()",
+        required=True
+    )
+    
+    # 6. Property with both xsd_ref_to and xsd_type_to (xsd_ref_to should take precedence)
+    dual_ref_prop = XSDProperty(
+        xsd_name="dual",
+        property_type=XSDType(name="ref"),
+        source="dual",
+        required=True
+    )
+    dual_ref_prop.xsd_ref_to = "Company"
+    dual_ref_prop.xsd_type_to = "AddressType"  # This should be ignored since xsd_ref_to is present
+    
+    person_model.properties = {
+        "valid_type": valid_type_prop,
+        "valid_ref": valid_ref_prop,
+        "missing_type": missing_type_prop,
+        "missing_ref": missing_ref_prop,
+        "string_prop": string_prop,
+        "dual_ref": dual_ref_prop
+    }
+    
+    # Create XSDReader and populate the lookup dictionaries
+    reader = XSDReader("/tmp/dummy.xsd", "test_dataset")
+    reader.models = [person_model, address_model, company_model, missing_model]
+    reader.top_level_complex_type_models = {
+        "AddressType": address_model
+        # Note: MissingType is not in this dictionary intentionally
+    }
+    reader.top_level_element_models = {
+        "Company": company_model
+        # Note: MissingElement is not in this dictionary intentionally
+    }
+    
+    print("=== Before post-processing ===")
+    for prop_name, prop in person_model.properties.items():
+        print(f"{prop_name}: ref_model={getattr(prop, 'ref_model', 'N/A')}")
+    
+    # Call the post_process_refs method
+    reader._post_process_refs()
+    
+    print("\n=== After post-processing ===")
+    for prop_name, prop in person_model.properties.items():
+        ref_model_name = getattr(prop.ref_model, 'name', 'None') if prop.ref_model else 'None'
+        print(f"{prop_name}: ref_model={ref_model_name}")
+    
+    # Validate results
+    success = True
+    
+    # Valid type reference should be resolved
+    if valid_type_prop.ref_model is None or valid_type_prop.ref_model.name != "test_dataset/AddressType":
+        print(f"❌ Valid type reference not resolved correctly")
+        success = False
+    else:
+        print(f"✓ Valid type reference resolved correctly")
+    
+    # Valid ref reference should be resolved
+    if valid_ref_prop.ref_model is None or valid_ref_prop.ref_model.name != "test_dataset/Company":
+        print(f"❌ Valid ref reference not resolved correctly")
+        success = False
+    else:
+        print(f"✓ Valid ref reference resolved correctly")
+    
+    # Missing type reference should remain None
+    if missing_type_prop.ref_model is not None:
+        print(f"❌ Missing type reference should remain None")
+        success = False
+    else:
+        print(f"✓ Missing type reference correctly remained None")
+    
+    # Missing ref reference should remain None
+    if missing_ref_prop.ref_model is not None:
+        print(f"❌ Missing ref reference should remain None")
+        success = False
+    else:
+        print(f"✓ Missing ref reference correctly remained None")
+    
+    # String property should remain unchanged
+    if string_prop.ref_model is not None:
+        print(f"❌ String property ref_model should be None")
+        success = False
+    else:
+        print(f"✓ String property correctly remained unchanged")
+    
+    # Dual reference should resolve to the ref_to (takes precedence)
+    if dual_ref_prop.ref_model is None or dual_ref_prop.ref_model.name != "test_dataset/Company":
+        print(f"❌ Dual reference not resolved correctly (should prefer xsd_ref_to)")
+        success = False
+    else:
+        print(f"✓ Dual reference correctly resolved to xsd_ref_to target")
+    
+    if success:
+        print("\n🎉 All comprehensive tests passed!")
+    else:
+        print("\n💥 Some comprehensive tests failed!")
+        
+    return success
+
+
+if __name__ == "__main__":
+    test_comprehensive_post_process_refs()

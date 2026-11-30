@@ -1,0 +1,84 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""Script to demonstrate the rate limit issue with search classes."""
+
+import sys
+import os
+
+# Add the github3.py directory to the path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+
+from github3.search.code import CodeSearchResult
+from github3.models import GitHubCore
+
+# Mock response classes
+class MockResponse:
+    def __init__(self, json_data):
+        self.json_data = json_data
+        self.status_code = 200
+        self.content = True
+        self.headers = {}
+        
+    def json(self):
+        return self.json_data
+
+# Test data
+mock_rate_limit_response = {
+    'resources': {
+        'core': {'limit': 60, 'remaining': 45, 'reset': 1234567890},
+        'search': {'limit': 5, 'remaining': 3, 'reset': 1234567890}
+    },
+    'rate': {'limit': 60, 'remaining': 45, 'reset': 1234567890}
+}
+
+mock_search_data = {
+    'name': 'test.py',
+    'path': 'src/test.py',
+    'sha': 'abc123',
+    'url': 'https://api.github.com/repos/test/test/contents/src/test.py',
+    'git_url': 'https://api.github.com/repos/test/test/git/blobs/abc123',
+    'html_url': 'https://github.com/test/test/blob/master/src/test.py',
+    'repository': {},
+    'score': 1.0,
+    'text_matches': []
+}
+
+class MockSession:
+    def get(self, *args, **kwargs):
+        return MockResponse(mock_rate_limit_response)
+
+def test_issue():
+    print("=== Demonstrating the Rate Limit Issue ===")
+    
+    # Test 1: Regular GitHubCore should return core rate limit
+    print("\n1. Testing regular GitHubCore (should return core rate limit):")
+    core_obj = GitHubCore({}, session=MockSession())
+    core_obj._get = lambda url: MockResponse(mock_rate_limit_response)
+    remaining = core_obj.ratelimit_remaining
+    print(f"   GitHubCore.ratelimit_remaining: {remaining}")
+    print(f"   Expected (core): 45")
+    print(f"   ✓ Correct: {remaining == 45}")
+    
+    # Test 2: Search class should return search rate limit but currently returns core
+    print("\n2. Testing search class (should return search rate limit but currently returns core):")
+    search_obj = CodeSearchResult(mock_search_data, session=MockSession())
+    search_obj._get = lambda url: MockResponse(mock_rate_limit_response)
+    remaining = search_obj.ratelimit_remaining
+    print(f"   CodeSearchResult.ratelimit_remaining: {remaining}")
+    print(f"   Expected (search): 3")
+    print(f"   Actually returns (core): 45")
+    print(f"   ✗ ISSUE EXISTS: {remaining != 3}")
+    
+    print("\n=== Summary ===")
+    print("The issue is that search classes inherit from GitHubCore but")
+    print("their ratelimit_remaining property returns the core rate limit")
+    print("instead of the search rate limit.")
+    print("")
+    print("Solution needed:")
+    print("- Add _ratelimit_resource field to GitHubCore (default: 'core')")
+    print("- Set _ratelimit_resource = 'search' in search classes") 
+    print("- Modify ratelimit_remaining to use _ratelimit_resource")
+
+if __name__ == '__main__':
+    test_issue()

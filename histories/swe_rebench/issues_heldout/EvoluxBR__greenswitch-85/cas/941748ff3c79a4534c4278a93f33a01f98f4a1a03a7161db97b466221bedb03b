@@ -1,0 +1,97 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+Simple reproduction focusing on the core issue:
+When OutboundSession.connect() fails due to socket.send() exception,
+the socket is not cleaned up properly.
+"""
+
+import mock
+import socket
+from greenswitch import esl
+
+
+class MinimalOutboundSession(esl.OutboundSession):
+    """Minimal OutboundSession that doesn't start background threads."""
+    
+    def __init__(self, client_address, sock):
+        # Skip the parent __init__ to avoid starting event handlers
+        esl.ESLProtocol.__init__(self)
+        self.sock = sock
+        self.sock_file = self.sock.makefile('rb')
+        self.connected = True
+        self.session_data = None
+        self._outbound_connected = False
+        self._run = False  # Don't run background threads
+        
+
+def test_connect_exception_cleanup():
+    """Test that shows the cleanup issue."""
+    print("Testing connect exception cleanup")
+    
+    # Create mock socket that will fail on send
+    mock_socket = mock.MagicMock()
+    mock_socket_file = mock.MagicMock()
+    mock_socket.makefile.return_value = mock_socket_file
+    mock_socket.send.side_effect = socket.error("Broken pipe")
+    
+    client_address = ('127.0.0.1', 12345)
+    session = MinimalOutboundSession(client_address, mock_socket)
+    
+    print("Before connect:")
+    print(f"  connected: {session.connected}")
+    print(f"  _outbound_connected: {session._outbound_connected}")
+    
+    try:
+        session.connect()
+        print("ERROR: Should have thrown exception")
+    except socket.error as e:
+        print(f"Caught socket.error: {e}")
+    except Exception as e:
+        print(f"Caught other exception: {type(e).__name__}: {e}")
+    
+    print("After connect attempt:")
+    print(f"  connected: {session.connected}")
+    print(f"  _outbound_connected: {session._outbound_connected}")
+    
+    # Check if socket cleanup happened
+    print("Checking socket cleanup:")
+    try:
+        # In the buggy case, these won't be called because the exception
+        # bypasses the normal cleanup path
+        mock_socket.close.assert_called()
+        print("✓ Socket close() was called")
+    except AssertionError:
+        print("✗ Socket close() was NOT called - This indicates the bug!")
+        
+    try:
+        mock_socket_file.close.assert_called()
+        print("✓ Socket file close() was called")
+    except AssertionError:
+        print("✗ Socket file close() was NOT called")
+
+
+def show_current_connect_method():
+    """Show the current problematic connect method."""
+    print("\n" + "="*60)
+    print("CURRENT OutboundSession.connect() method (lines 358-364):")
+    print("""
+    def connect(self):
+        if self._outbound_connected:
+            return self.session_data
+
+        resp = self.send('connect')  # <-- Line 362: EXCEPTION HERE
+        self.session_data = resp.headers
+        self._outbound_connected = True
+""")
+    print("PROBLEM: If self.send('connect') raises an exception,")
+    print("the socket is never cleaned up because we don't reach stop().")
+
+
+if __name__ == '__main__':
+    print("Simple reproduction of ESLProtocol.connect socket cleanup issue")
+    print("=" * 65)
+    
+    test_connect_exception_cleanup()
+    show_current_connect_method()

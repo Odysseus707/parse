@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""
+Test that simulates exactly what Dask does when calling zarr.create()
+"""
+
+import tempfile
+import shutil
+import numpy as np
+import zarr
+
+def simulate_dask_call():
+    """
+    Simulate the exact call pattern that Dask uses.
+    Based on the stack trace, Dask calls zarr.create() with specific parameters.
+    """
+    print("Simulating Dask's call to zarr.create()...")
+    
+    temp_dir = tempfile.mkdtemp(prefix="dask_sim_")
+    
+    try:
+        # This is what we can infer from the stack trace that Dask is doing
+        # It's passing both chunks and chunk_shape which causes the conflict
+        z = zarr.create(
+            shape=(1024, 1024),
+            chunks=(256, 256),      # Dask provides this
+            chunk_shape=(256, 256), # API layer sets this default  
+            dtype=np.float64,
+            store=temp_dir,
+            overwrite=True
+        )
+        
+        print("✓ SUCCESS: zarr.create() completed without error")
+        
+        # Test that we can actually use the array
+        test_data = np.random.random((1024, 1024))
+        z[:] = test_data
+        retrieved_data = z[:]
+        
+        assert retrieved_data.shape == test_data.shape
+        print("✓ SUCCESS: Array operations work correctly")
+        
+        return True
+        
+    except Exception as e:
+        print(f"✗ FAILED: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+        
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+def test_backward_compatibility():
+    """Ensure we didn't break backward compatibility."""
+    print("\nTesting backward compatibility...")
+    
+    test_cases = [
+        ("Only chunks (v2 style)", {"chunks": (128, 128)}),
+        ("Only chunk_shape (v3 style)", {"chunk_shape": (128, 128)}),
+        ("Explicit v2 format with chunks", {"chunks": (64, 64), "zarr_format": 2}),
+        ("Explicit v3 format with chunk_shape", {"chunk_shape": (64, 64), "zarr_format": 3}),
+    ]
+    
+    all_passed = True
+    
+    for name, kwargs in test_cases:
+        temp_dir = tempfile.mkdtemp(prefix=f"compat_{name}_")
+        try:
+            z = zarr.create(
+                shape=(512, 512),
+                dtype=np.float32,
+                store=temp_dir,
+                overwrite=True,
+                **kwargs
+            )
+            z[:10, :10] = np.ones((10, 10), dtype=np.float32)  # Quick test write
+            print(f"✓ {name}")
+        except Exception as e:
+            print(f"✗ {name}: {e}")
+            all_passed = False
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+    
+    return all_passed
+
+if __name__ == "__main__":
+    print("=== Testing Dask Compatibility Fix ===")
+    
+    dask_test_passed = simulate_dask_call()
+    compat_test_passed = test_backward_compatibility()
+    
+    if dask_test_passed and compat_test_passed:
+        print("\n🎉 All tests passed! The fix works correctly.")
+        exit(0)
+    else:
+        print("\n❌ Some tests failed!")
+        exit(1)

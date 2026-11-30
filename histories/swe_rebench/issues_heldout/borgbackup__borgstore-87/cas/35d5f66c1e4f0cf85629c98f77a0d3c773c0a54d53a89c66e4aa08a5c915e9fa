@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the new adaptive behavior works correctly.
+
+This tests that:
+1. Store creation is fast (no pre-creation of directories)
+2. First-time operations create directories as needed
+3. Subsequent operations are fast (directories already exist)
+4. Error handling still works correctly
+"""
+
+import tempfile
+import time
+from pathlib import Path
+
+from borgstore.store import Store
+from borgstore.backends.posixfs import PosixFS
+from borgstore.backends.errors import ObjectNotFound
+
+
+def test_fast_store_creation():
+    """Test that store creation is now fast regardless of nesting levels"""
+    print("=== Testing fast store creation ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Test with high nesting level that would be slow with old approach
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = True  # This should now be less problematic
+        
+        store = Store(backend=backend, levels={"test": [0, 1, 2]})
+        
+        # Store creation should be fast now
+        start_time = time.time()
+        store.create()
+        creation_time = time.time() - start_time
+        
+        print(f"Store creation time: {creation_time:.6f}s")
+        
+        # Even with precreate_dirs=True, it should be reasonable now
+        # because we're not creating all possible directories
+        assert creation_time < 1.0, f"Creation too slow: {creation_time}s"
+        
+
+def test_adaptive_directory_creation():
+    """Test that directories are created on-demand and operations are fast"""
+    print("\n=== Testing adaptive directory creation ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Use precreate_dirs=False to test our new behavior
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"data": [2]})  # Level 2 nesting
+        
+        store.create()
+        store.open()
+        try:
+            # First operation - should create directory structure
+            start_time = time.time()
+            store.store("data/abcdef1234567890", b"first test data")
+            first_time = time.time() - start_time
+            
+            # Check that nested directories were created
+            nested_dir = store_path / "data" / "ab" / "cd"
+            assert nested_dir.exists(), "Nested directories should be created"
+            
+            # Second operation - should be faster (directories exist)
+            start_time = time.time()
+            store.store("data/1234567890abcdef", b"second test data")
+            second_time = time.time() - start_time
+            
+            print(f"First operation time: {first_time:.6f}s")
+            print(f"Second operation time: {second_time:.6f}s")
+            
+            # Second should be faster or comparable (OS caching effects)
+            # At least it shouldn't be dramatically slower
+            assert first_time < 0.1, f"First operation too slow: {first_time}s"
+            assert second_time < 0.1, f"Second operation too slow: {second_time}s"
+            
+            # Verify data was stored correctly
+            data1 = store.load("data/abcdef1234567890")
+            data2 = store.load("data/1234567890abcdef")
+            assert data1 == b"first test data"
+            assert data2 == b"second test data"
+            
+        finally:
+            store.close()
+
+
+def test_move_operations():
+    """Test that move operations work with adaptive directory creation"""
+    print("\n=== Testing move operations ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"data": [1], "archive": [1]})
+        
+        store.create()
+        store.open()
+        try:
+            # Store data in one namespace
+            store.store("data/item1", b"test data")
+            
+            # Move to another namespace (should create directory if needed)
+            start_time = time.time()
+            store.move("data/item1", "archive/item1")
+            move_time = time.time() - start_time
+            
+            print(f"Move operation time: {move_time:.6f}s")
+            
+            # Verify move worked
+            try:
+                store.load("data/item1")
+                assert False, "Original item should not exist after move"
+            except ObjectNotFound:
+                pass  # Expected
+            
+            moved_data = store.load("archive/item1")
+            assert moved_data == b"test data", "Moved data should match"
+            
+            # Check that archive directory was created
+            archive_dir = store_path / "archive" / "it"
+            assert archive_dir.exists(), "Archive directory should be created"
+            
+        finally:
+            store.close()
+
+
+def test_error_handling():
+    """Test that error handling still works correctly"""
+    print("\n=== Testing error handling ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = False
+        
+        store = Store(backend=backend, levels={"test": [0]})
+        
+        store.create()
+        store.open()
+        try:
+            # Try to load non-existent item
+            try:
+                store.load("test/nonexistent")
+                assert False, "Should raise ObjectNotFound"
+            except ObjectNotFound:
+                pass  # Expected
+            
+            # Try to move non-existent item
+            try:
+                store.move("test/nonexistent", "test/newname")
+                assert False, "Should raise ObjectNotFound"
+            except ObjectNotFound:
+                pass  # Expected
+                
+            print("Error handling works correctly")
+            
+        finally:
+            store.close()
+
+
+def test_backward_compatibility():
+    """Test that existing behavior with precreate_dirs=True still works"""
+    print("\n=== Testing backward compatibility ===")
+    
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        store_path = tmp_path / "store"
+        
+        # Test with precreate_dirs=True (old behavior should still work)
+        backend = PosixFS(store_path)
+        backend.precreate_dirs = True
+        
+        store = Store(backend=backend, levels={"test": [0, 1]})
+        
+        store.create()  # This should work as before
+        store.open()
+        try:
+            store.store("test/item", b"compatibility test")
+            data = store.load("test/item")
+            assert data == b"compatibility test"
+            print("Backward compatibility maintained")
+        finally:
+            store.close()
+
+
+if __name__ == "__main__":
+    test_fast_store_creation()
+    test_adaptive_directory_creation()
+    test_move_operations()
+    test_error_handling()
+    test_backward_compatibility()
+    print("\n=== All tests passed! ===")

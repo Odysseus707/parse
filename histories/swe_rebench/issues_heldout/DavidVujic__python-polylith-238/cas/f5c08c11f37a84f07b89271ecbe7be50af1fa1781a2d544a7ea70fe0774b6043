@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the pyjwt case sensitivity issue in poly check --strict
+"""
+
+from pathlib import Path
+import tempfile
+import os
+
+def test_pyjwt_case_sensitivity():
+    """Test the specific case of pyjwt/jwt/PyJWT case sensitivity issue"""
+    
+    # Import the relevant modules
+    import importlib.metadata
+    from polylith.distributions.core import distributions_packages
+    from polylith.distributions.collect import known_aliases_and_sub_dependencies
+    from polylith.libs import report
+    
+    print("=== Testing pyjwt case sensitivity issue ===")
+    
+    # Check that pyjwt is installed
+    try:
+        dist = importlib.metadata.distribution('PyJWT')
+        print(f"✓ Found PyJWT distribution: {dist.metadata['name']} version {dist.version}")
+        
+        # Check what package it provides
+        top_level = dist.read_text('top_level.txt')
+        print(f"✓ Provides package(s): {repr(top_level)}")
+    except Exception as e:
+        print(f"✗ Could not find PyJWT distribution: {e}")
+        return False
+    
+    # Test the distributions mapping
+    dists = list(importlib.metadata.distributions())
+    dist_packages = distributions_packages(dists)
+    
+    pyjwt_mapping = dist_packages.get('PyJWT')
+    print(f"Distribution mapping: 'PyJWT' -> {pyjwt_mapping}")
+    
+    # Simulate the scenario: code imports 'jwt', but distribution is 'PyJWT'
+    deps = {
+        "items": {"PyJWT": "2.10.1"},  # This comes from project dependencies
+        "source": "pyproject.toml"
+    }
+    
+    options = {}
+    
+    # This is what collect_known_aliases does
+    known_libs = known_aliases_and_sub_dependencies(deps, [], options)
+    print(f"Known libraries (after alias processing): {known_libs}")
+    
+    # Test the libs comparison - this is where the bug manifests
+    brick_imports = {
+        "bases": {},
+        "components": {
+            "test_component": {"jwt"}  # This is what's imported in the code
+        }
+    }
+    
+    print(f"\nImports in code: {{'jwt'}}")
+    print(f"Known libraries: {known_libs}")
+    
+    # Test non-strict mode (should work)
+    diff_loose = report.calculate_diff(brick_imports, known_libs, is_strict=False)
+    print(f"Non-strict mode diff: {diff_loose}")
+    
+    # Test strict mode (this is where the bug occurs)
+    diff_strict = report.calculate_diff(brick_imports, known_libs, is_strict=True)
+    print(f"Strict mode diff: {diff_strict}")
+    
+    # The bug: in strict mode, 'jwt' should be recognized as present but it's not
+    bug_present = 'jwt' in diff_strict
+    print(f"\n=== BUG PRESENT: {bug_present} ===")
+    
+    if bug_present:
+        print("❌ ISSUE: 'jwt' import is incorrectly flagged as missing in strict mode")
+        print("   Even though 'PyJWT' distribution provides the 'jwt' package")
+        return True
+    else:
+        print("✅ FIXED: 'jwt' import is correctly recognized")
+        return False
+
+def test_existing_case_insensitive_behavior():
+    """Test that existing case-insensitive behavior still works"""
+    from polylith.libs import report
+    
+    print("\n=== Testing existing case-insensitive behavior ===")
+    
+    # This should work (from existing test)
+    brick_imports = {
+        "bases": {"my_base": set()},
+        "components": {
+            "one": {"PIL"},
+        },
+    }
+    
+    third_party_libs = {"pillow"}
+    
+    diff_loose = report.calculate_diff(brick_imports, third_party_libs, is_strict=False)
+    diff_strict = report.calculate_diff(brick_imports, third_party_libs, is_strict=True)
+    
+    print(f"PIL vs pillow loose mode: {diff_loose}")
+    print(f"PIL vs pillow strict mode: {diff_strict}")
+    
+    # Non-strict should pass, strict should fail (this is expected behavior)
+    if len(diff_loose) == 0 and len(diff_strict) > 0:
+        print("✅ Existing behavior preserved")
+        return True
+    else:
+        print("❌ Unexpected behavior change")
+        return False
+
+if __name__ == "__main__":
+    bug_found = test_pyjwt_case_sensitivity()
+    existing_ok = test_existing_case_insensitive_behavior()
+    
+    if bug_found:
+        print("\n🐛 Bug reproduced successfully!")
+        exit(1)
+    else:
+        print("\n✅ Bug appears to be fixed!")
+        exit(0)

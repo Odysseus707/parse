@@ -1,0 +1,145 @@
+edit r3/genie_registry/clinical.py
+-     is_text_inconsistent = False
+    # Get index of all rows that have 'missing' values
+    # Check if we're dealing with vital status column pairs
+    vital_status_pairs = [
+        ["YEAR_CONTACT", "INT_CONTACT"],
+        ["YEAR_DEATH", "INT_DOD"],
+        ["INT_CONTACT", "YEAR_CONTACT"],  # reverse order
+        ["INT_DOD", "YEAR_DEATH"]         # reverse order
+    ]
+    is_vital_status = cols in vital_status_pairs
+    
+    # For vital status fields, we need special handling to allow numeric + "Unknown"
+    if is_vital_status:
+        # Check each row individually for consistency
+        for idx in clinicaldf.index:
+            row_values = clinicaldf.loc[idx, cols].tolist()
+            
+            # Separate numeric and string values, ignoring NaN
+            numeric_values = []
+            string_values = []
+            
+            for val in row_values:
+                # Handle NaN values - they should be ignored
+                if pd.isna(val):
+                    continue
+                    
+                try:
+                    # Try to convert to numeric
+                    float(val)
+                    numeric_values.append(val)
+                except (ValueError, TypeError):
+                    string_values.append(str(val))
+            
+            # Only check consistency if we have actual values (not all NaN)
+            if len(numeric_values) + len(string_values) > 0:
+                # Check for problematic combinations:
+                unique_strings = list(set(string_values))
+                
+                # If we have multiple different string values, check if they are problematic
+                if len(unique_strings) > 1:
+                    # Check if this is a legitimate redaction pair that should be allowed
+                    # Redaction pairs: (">89", ">32485") and ("<18", "<6570")
+                    is_redaction_pair = (
+                        set(unique_strings) == {">89", ">32485"} or 
+                        set(unique_strings) == {"<18", "<6570"}
+                    )
+                    if not is_redaction_pair:
+                        # Not a redaction pair - flag as inconsistent
+                        is_text_inconsistent = True
+                        break
+                elif len(unique_strings) == 1:
+                    # We have exactly one type of string value
+                    single_string = unique_strings[0]
+                    # If we have string values but not all columns are strings
+                    if len(string_values) > 0 and len(string_values) < len(row_values):
+                        # Account for NaN values in the total count
+                        non_nan_count = len([v for v in row_values if not pd.isna(v)])
+                        if len(string_values) < non_nan_count:
+                            # This is the mixed case - check if it's the allowed pattern
+                            # For vital status, only "Unknown" strings are allowed with numeric values
+                            if single_string != "Unknown":
+                                is_text_inconsistent = True
+                                break
+    else:
+        # For non-vital status fields, use original logic
+        for str_val in string_vals:
+            # n string values per row
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                is_text_inconsistent = True
+                break
++     is_text_inconsistent = False
+    # Get index of all rows that have 'missing' values
+    # Check if we're dealing with vital status column pairs
+    vital_status_pairs = [
+        ["YEAR_CONTACT", "INT_CONTACT"],
+        ["YEAR_DEATH", "INT_DOD"],
+        ["INT_CONTACT", "YEAR_CONTACT"],  # reverse order
+        ["INT_DOD", "YEAR_DEATH"]         # reverse order
+    ]
+    is_vital_status = cols in vital_status_pairs
+    
+    if is_vital_status:
+        # For vital status, we need special handling to allow numeric + "Unknown"
+        # First, apply original logic
+        original_is_text_inconsistent = False
+        for str_val in string_vals:
+            # n string values per row
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                original_is_text_inconsistent = True
+                break
+        
+        # If original logic flagged inconsistency, check if it's the allowed pattern
+        if original_is_text_inconsistent:
+            # Check if the inconsistency is due to numeric + "Unknown" pattern
+            allowed_pattern_found = False
+            disallowed_inconsistency = False
+            
+            for idx in clinicaldf.index:
+                row_values = clinicaldf.loc[idx, cols].tolist()
+                
+                # Check for numeric + "Unknown" pattern
+                numeric_count = 0
+                unknown_count = 0
+                other_string_count = 0
+                
+                for val in row_values:
+                    # Handle NaN values - they should be ignored
+                    if pd.isna(val):
+                        continue
+                        
+                    try:
+                        # Try to convert to numeric
+                        float(val)
+                        numeric_count += 1
+                    except (ValueError, TypeError):
+                        if str(val) == "Unknown":
+                            unknown_count += 1
+                        else:
+                            other_string_count += 1
+                
+                # If we have numeric + Unknown and no other strings, this is the allowed pattern
+                if numeric_count > 0 and unknown_count > 0 and other_string_count == 0:
+                    allowed_pattern_found = True
+                elif (unknown_count > 0 or other_string_count > 0) and numeric_count > 0 and (unknown_count + other_string_count) < (numeric_count + unknown_count + other_string_count):
+                    # This is some other mixed case that's not purely numeric + Unknown
+                    disallowed_inconsistency = True
+                    
+            # Only override the inconsistency flag if we found the allowed pattern and no disallowed patterns
+            if allowed_pattern_found and not disallowed_inconsistency:
+                is_text_inconsistent = False
+            else:
+                is_text_inconsistent = original_is_text_inconsistent
+        else:
+            is_text_inconsistent = False
+    else:
+        # For non-vital status fields, use original logic
+        for str_val in string_vals:
+            # n string values per row
+            n_str = (clinicaldf[cols] == str_val).sum(axis=1)
+            if n_str.between(0, len(cols), inclusive="neither").any():
+                is_text_inconsistent = True
+                break

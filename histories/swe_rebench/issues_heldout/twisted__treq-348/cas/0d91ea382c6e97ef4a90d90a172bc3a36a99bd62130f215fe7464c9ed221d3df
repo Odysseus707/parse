@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""
+Test to validate that the fix for treq.collect() properly closes transport on collector exception.
+"""
+
+import sys
+sys.path.insert(0, 'src')
+
+from twisted.internet import defer
+from twisted.internet.testing import StringTransport
+from twisted.web.http_headers import Headers
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+
+from treq.content import collect, _BodyCollector
+
+
+def test_transport_closing_on_exception():
+    """Test that transport is closed when collector throws exception."""
+    print("Testing transport closing on collector exception...")
+    
+    def failing_collector(data):
+        if data == b'second':
+            raise ValueError("Intentional failure")
+        return data
+    
+    # Setup protocol
+    finished = defer.Deferred()
+    transport = StringTransport()
+    protocol = _BodyCollector(finished, failing_collector)
+    protocol.makeConnection(transport)
+    
+    # Send first chunk (should work)
+    try:
+        protocol.dataReceived(b'first')
+        print("  ✓ First chunk processed successfully")
+    except Exception as e:
+        print(f"  ✗ Unexpected error on first chunk: {e}")
+        return False
+    
+    # Send second chunk (should fail and close transport)
+    transport_was_closed = False
+    try:
+        protocol.dataReceived(b'second')
+        print("  ✗ Second chunk should have failed")
+        return False
+    except ValueError as e:
+        transport_was_closed = transport.disconnecting
+        print(f"  ✓ Exception properly raised: {e}")
+        print(f"  ✓ Transport closed: {transport_was_closed}")
+    
+    # Send third chunk (should still fail since transport is closed)
+    try:
+        protocol.dataReceived(b'third') 
+        print("  ✗ Third chunk should have failed")
+        return False
+    except ValueError as e:
+        print(f"  ✓ Subsequent chunk also fails: {e}")
+    
+    return transport_was_closed
+
+
+def test_collect_integration():
+    """Test the full collect() function integration."""
+    print("\nTesting collect() function integration...")
+    
+    class MockResponse:
+        def __init__(self):
+            self.length = 100
+            self.headers = Headers()
+            
+        def deliverBody(self, protocol):
+            self.transport = StringTransport()
+            protocol.makeConnection(self.transport)
+            # Send data that will cause collector to fail
+            protocol.dataReceived(b'ok_data')
+            protocol.dataReceived(b'bad_data')  # This will cause failure
+            
+    def failing_collector(data):
+        if data == b'bad_data':
+            raise RuntimeError("Collector intentionally failing")
+        print(f"  Collected: {data}")
+    
+    response = MockResponse()
+    
+    # This should cause the transport to be closed
+    try:
+        d = collect(response, failing_collector)
+        # The exception should have been raised and transport closed
+        transport_closed = response.transport.disconnecting
+        print(f"  Transport closed: {transport_closed}")
+        return transport_closed
+    except RuntimeError:
+        # Exception propagated correctly
+        transport_closed = response.transport.disconnecting  
+        print(f"  Transport closed on immediate exception: {transport_closed}")
+        return transport_closed
+
+
+def test_backward_compatibility():
+    """Ensure normal operation still works."""
+    print("\nTesting backward compatibility...")
+    
+    data_collected = []
+    
+    class MockResponse:
+        def __init__(self):
+            self.length = 100
+            self.headers = Headers()
+            
+        def deliverBody(self, protocol):
+            self.transport = StringTransport()
+            protocol.makeConnection(self.transport)
+            protocol.dataReceived(b'chunk1')
+            protocol.dataReceived(b'chunk2')
+            protocol.connectionLost(Failure(ResponseDone()))
+    
+    response = MockResponse()
+    d = collect(response, data_collected.append)
+    
+    success = (data_collected == [b'chunk1', b'chunk2'] and 
+               not response.transport.disconnecting and
+               d.called)
+               
+    print(f"  Data collected correctly: {data_collected == [b'chunk1', b'chunk2']}")
+    print(f"  Transport not closed unnecessarily: {not response.transport.disconnecting}")
+    print(f"  Deferred completed: {d.called}")
+    
+    return success
+
+
+def main():
+    """Run validation tests."""
+    print("Validating treq.collect() transport closing fix")
+    print("=" * 50)
+    
+    tests = [
+        ("Transport Closing", test_transport_closing_on_exception),
+        ("Full Integration", test_collect_integration), 
+        ("Backward Compatibility", test_backward_compatibility)
+    ]
+    
+    results = []
+    for name, test_func in tests:
+        try:
+            result = test_func()
+            results.append(result)
+            status = "PASS" if result else "FAIL"
+            print(f"{name}: {status}")
+        except Exception as e:
+            print(f"{name}: ERROR - {e}")
+            results.append(False)
+    
+    overall_success = all(results)
+    print(f"\nOverall: {'PASS' if overall_success else 'FAIL'}")
+    print(f"Tests passed: {sum(results)}/{len(results)}")
+    
+    return overall_success
+
+
+if __name__ == "__main__":
+    success = main()
+    sys.exit(0 if success else 1)

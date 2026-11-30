@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Comprehensive test for the request attachment fix"""
+
+import requests
+import responses
+
+
+def test_exception_with_message():
+    """Test that exceptions retain their original message"""
+    @responses.activate
+    def run_test():
+        responses.get("https://example.com", body=requests.ReadTimeout("Custom timeout message"))
+        
+        try:
+            requests.get("https://example.com", timeout=1)
+        except requests.ReadTimeout as exc:
+            assert "Custom timeout message" in str(exc)
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            assert exc.request.url == "https://example.com/"
+            return True
+        return False
+    
+    return run_test()
+
+
+def test_different_exception_types():
+    """Test various exception types"""
+    exception_types = [
+        (requests.ConnectionError, "Connection failed"),
+        (requests.HTTPError, "HTTP error"), 
+        (requests.Timeout, "General timeout"),
+        (requests.ReadTimeout, "Read timeout"),
+        (requests.ConnectTimeout, "Connect timeout"),
+    ]
+    
+    results = []
+    
+    for exc_type, message in exception_types:
+        @responses.activate
+        def run_test():
+            responses.get("https://example.com", body=exc_type(message))
+            
+            try:
+                requests.get("https://example.com")
+            except exc_type as exc:
+                assert message in str(exc)
+                assert isinstance(exc.request, requests.models.PreparedRequest)
+                assert exc.request.url == "https://example.com/"
+                return True
+            except Exception as e:
+                print(f"Unexpected exception type {type(e)} for {exc_type}: {e}")
+                return False
+            return False
+        
+        results.append(run_test())
+    
+    return all(results)
+
+
+def test_non_requestexception_unchanged():
+    """Test that non-RequestException exceptions are unchanged"""
+    @responses.activate  
+    def run_test():
+        responses.get("https://example.com", body=ValueError("Regular ValueError"))
+        
+        try:
+            requests.get("https://example.com")
+        except ValueError as exc:
+            assert "Regular ValueError" in str(exc)
+            # Non-RequestException should not have request attribute
+            # Or if it does, it should be None/not set by us
+            return True
+        except Exception:
+            return False
+        return False
+    
+    return run_test()
+
+
+def test_callback_exceptions():
+    """Test exceptions raised from callbacks"""
+    def callback(request):
+        return requests.ConnectionError("Callback connection error")
+    
+    @responses.activate
+    def run_test():
+        responses.add_callback(responses.GET, "https://example.com", callback)
+        
+        try:
+            requests.get("https://example.com")
+        except requests.ConnectionError as exc:
+            assert "Callback connection error" in str(exc)
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            assert exc.request.url == "https://example.com/"
+            return True
+        except Exception as e:
+            print(f"Unexpected exception: {e}")
+            return False
+        return False
+    
+    return run_test()
+
+
+def test_callback_tuple_exceptions():
+    """Test exceptions in callback tuple response"""
+    def callback(request):
+        # Return tuple with exception as body
+        return (200, {}, requests.HTTPError("HTTP error in callback"))
+    
+    @responses.activate
+    def run_test():
+        responses.add_callback(responses.GET, "https://example.com", callback)
+        
+        try:
+            requests.get("https://example.com")
+        except requests.HTTPError as exc:
+            assert "HTTP error in callback" in str(exc)
+            assert isinstance(exc.request, requests.models.PreparedRequest)
+            assert exc.request.url == "https://example.com/"
+            return True
+        except Exception as e:
+            print(f"Unexpected exception: {e}")
+            return False
+        return False
+    
+    return run_test()
+
+
+if __name__ == "__main__":
+    tests = [
+        ("Exception with message", test_exception_with_message),
+        ("Different exception types", test_different_exception_types), 
+        ("Non-RequestException unchanged", test_non_requestexception_unchanged),
+        ("Callback exceptions", test_callback_exceptions),
+        ("Callback tuple exceptions", test_callback_tuple_exceptions),
+    ]
+    
+    results = []
+    for test_name, test_func in tests:
+        try:
+            result = test_func()
+            if result:
+                print(f"✓ {test_name} passed")
+                results.append(True)
+            else:
+                print(f"✗ {test_name} failed")
+                results.append(False)
+        except Exception as e:
+            print(f"✗ {test_name} failed with exception: {e}")
+            results.append(False)
+    
+    if all(results):
+        print(f"\n🟢 All {len(tests)} tests passed!")
+        exit(0)
+    else:
+        print(f"\n🔴 {len(tests) - sum(results)} out of {len(tests)} tests failed!")
+        exit(1)

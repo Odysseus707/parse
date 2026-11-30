@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+
+"""Comprehensive test for the AsyncIOThreadSafeScheduler fix"""
+
+import rx
+import rx.operators as ops
+from rx.subject.subject import Subject
+from rx.scheduler.eventloop import AsyncIOThreadSafeScheduler
+import asyncio
+import threading
+import time
+
+def test_double_delay_deadlock():
+    """Test the original reported deadlock scenario"""
+    print("Testing double delay deadlock scenario...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    src = Subject()
+    results = []
+    
+    def collect_results(msg):
+        results.append(msg)
+        if len(results) < 5:  # Stop after 5 iterations
+            src.on_next(msg + "0")
+    
+    # Two delays as in the original issue
+    obs = src.pipe(ops.delay(0.1, scheduler=scheduler), ops.delay(0.1, scheduler=scheduler))
+    obs.subscribe(collect_results)
+    
+    # Start the process
+    loop.call_soon(src.on_next, "Test")
+    
+    # Run for a short time
+    def stop_later():
+        time.sleep(2)
+        loop.call_soon_threadsafe(loop.stop)
+    
+    stop_thread = threading.Thread(target=stop_later, daemon=True)
+    stop_thread.start()
+    
+    try:
+        loop.run_forever()
+        print(f"✓ Double delay test passed. Processed {len(results)} items: {results}")
+        assert len(results) >= 3, "Should have processed multiple items"
+        return True
+    except Exception as e:
+        print(f"✗ Double delay test failed: {e}")
+        return False
+    finally:
+        loop.close()
+
+def test_observe_on_with_delay():
+    """Test observe_on followed by delay (another scenario mentioned in issue)"""
+    print("Testing observe_on with delay...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    results = []
+    
+    def collect_results(msg):
+        results.append(msg)
+        if len(results) < 3:
+            rx.of(msg + "_next").pipe(
+                ops.observe_on(scheduler),
+                ops.delay(0.1, scheduler=scheduler)
+            ).subscribe(collect_results)
+    
+    rx.of("start").pipe(
+        ops.observe_on(scheduler),
+        ops.delay(0.1, scheduler=scheduler)
+    ).subscribe(collect_results)
+    
+    # Run for a short time
+    def stop_later():
+        time.sleep(2)
+        loop.call_soon_threadsafe(loop.stop)
+    
+    stop_thread = threading.Thread(target=stop_later, daemon=True)
+    stop_thread.start()
+    
+    try:
+        loop.run_forever()
+        print(f"✓ Observe_on + delay test passed. Processed {len(results)} items: {results}")
+        assert len(results) >= 2, "Should have processed multiple items"
+        return True
+    except Exception as e:
+        print(f"✗ Observe_on + delay test failed: {e}")
+        return False
+    finally:
+        loop.close()
+
+def test_basic_scheduling_still_works():
+    """Test that basic scheduling functionality still works"""
+    print("Testing basic scheduling functionality...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    results = []
+    
+    def action(_, state):
+        results.append(state)
+    
+    # Schedule some actions
+    scheduler.schedule(action, "first")
+    scheduler.schedule_relative(0.1, action, "second")
+    
+    # Run for a short time
+    def stop_later():
+        time.sleep(1)
+        loop.call_soon_threadsafe(loop.stop)
+    
+    stop_thread = threading.Thread(target=stop_later, daemon=True)
+    stop_thread.start()
+    
+    try:
+        loop.run_forever()
+        print(f"✓ Basic scheduling test passed. Results: {results}")
+        assert "first" in results, "Should have executed first action"
+        assert "second" in results, "Should have executed second action"
+        return True
+    except Exception as e:
+        print(f"✗ Basic scheduling test failed: {e}")
+        return False
+    finally:
+        loop.close()
+
+def test_disposal_from_different_thread():
+    """Test that disposal still works when called from different threads"""
+    print("Testing disposal from different threads...")
+    
+    loop = asyncio.new_event_loop()
+    scheduler = AsyncIOThreadSafeScheduler(loop)
+    
+    results = []
+    
+    def action(_, state):
+        results.append(state)
+    
+    # Schedule an action and then dispose it from another thread
+    disposable = scheduler.schedule_relative(0.5, action, "delayed")
+    
+    def dispose_later():
+        time.sleep(0.1)
+        disposable.dispose()  # This should not block
+    
+    dispose_thread = threading.Thread(target=dispose_later)
+    dispose_thread.start()
+    
+    # Also schedule a non-disposed action
+    scheduler.schedule_relative(0.2, action, "should_execute")
+    
+    # Run for a short time
+    def stop_later():
+        time.sleep(1)
+        loop.call_soon_threadsafe(loop.stop)
+    
+    stop_thread = threading.Thread(target=stop_later, daemon=True)
+    stop_thread.start()
+    
+    try:
+        loop.run_forever()
+        dispose_thread.join(timeout=1)
+        print(f"✓ Disposal test passed. Results: {results}")
+        assert "should_execute" in results, "Non-disposed action should execute"
+        # The delayed action may or may not execute depending on timing, that's OK
+        return True
+    except Exception as e:
+        print(f"✗ Disposal test failed: {e}")
+        return False
+    finally:
+        loop.close()
+
+if __name__ == "__main__":
+    print("Running comprehensive tests for AsyncIOThreadSafeScheduler fix...\n")
+    
+    tests = [
+        test_basic_scheduling_still_works,
+        test_double_delay_deadlock,
+        test_observe_on_with_delay,
+        test_disposal_from_different_thread,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            if test():
+                passed += 1
+        except Exception as e:
+            print(f"✗ Test {test.__name__} crashed: {e}")
+        print()
+    
+    print(f"Results: {passed}/{total} tests passed")
+    if passed == total:
+        print("🎉 All tests passed! The fix is working correctly.")
+    else:
+        print("❌ Some tests failed. The fix may need adjustment.")

@@ -1,0 +1,163 @@
+edit r1/src/lightkurve/lightcurve.py
+- def _harmonize_column_types(light_curves):
+    """Harmonize column types across light curves to prevent vstack merge errors.
+    
+    This function ensures that columns with the same name across different light curves
+    have compatible types. Specifically, it converts QColumn objects to regular Column
+    objects when mixed with Quantity objects, since astropy's vstack cannot merge
+    QColumn and Quantity objects.
+    
+    Parameters
+    ----------
+    light_curves : list of LightCurve
+        List of light curve objects to harmonize.
+        
+    Returns
+    -------
+    harmonized_lcs : list of LightCurve
+        List of light curves with harmonized column types.
+    """
+    if len(light_curves) <= 1:
+        return light_curves
+    
+    # Get all column names
+    all_colnames = set()
+    for lc in light_curves:
+        all_colnames.update(lc.colnames)
+    
+    # For each column name, check if there are mixed types
+    harmonized_lcs = []
+    for lc in light_curves:
+        new_lc = lc.copy()
+        modified = False
+        
+        for colname in lc.colnames:
+            col = lc[colname]
+            # If we have a QColumn, check if other light curves have Quantity for same column
+            if isinstance(col, QColumn):
+                # Check if any other light curve has Quantity for this column
+                has_quantity_elsewhere = False
+                for other_lc in light_curves:
+                    if other_lc is not lc and colname in other_lc.colnames:
+                        other_col = other_lc[colname]
+                        if isinstance(other_col, Quantity):
+                            has_quantity_elsewhere = True
+                            break
+                
+                if has_quantity_elsewhere:
+                    # Convert QColumn to regular Column to avoid merge conflict
+                    new_col = Column(
+                        data=col.data,
+                        name=col.name,
+                        dtype=col.dtype,
+                        description=col.description,
+                        format=col.format,
+                        meta=col.meta,
+                        copy=False,
+                    )
+                    new_lc[colname] = new_col
+                    modified = True
+        
+        harmonized_lcs.append(new_lc if modified else lc)
+    
+    return harmonized_lcs
++ def _harmonize_column_types(light_curves):
+    """Harmonize column types across light curves to prevent vstack merge errors.
+    
+    This function ensures that columns with the same name across different light curves
+    have compatible types. Specifically, it converts incompatible column types to
+    a common type (preferably Quantity) to avoid astropy vstack merge conflicts.
+    
+    Parameters
+    ----------
+    light_curves : list of LightCurve
+        List of light curve objects to harmonize.
+        
+    Returns
+    -------
+    harmonized_lcs : list of LightCurve
+        List of light curves with harmonized column types.
+    """
+    if len(light_curves) <= 1:
+        return light_curves
+    
+    # Get all column names
+    all_colnames = set()
+    for lc in light_curves:
+        all_colnames.update(lc.colnames)
+    
+    # For each column name, determine the dominant type and harmonize accordingly
+    harmonized_lcs = []
+    for lc in light_curves:
+        new_lc = lc.copy()
+        modified = False
+        
+        for colname in lc.colnames:
+            col = lc[colname]
+            
+            # Check what types exist for this column across all light curves
+            column_types = []
+            for other_lc in light_curves:
+                if colname in other_lc.colnames:
+                    column_types.append(type(other_lc[colname]))
+            
+            # If we have mixed incompatible types, harmonize them
+            unique_types = set(column_types)
+            if len(unique_types) > 1:
+                # Check for the specific problematic combination
+                has_qcolumn = QColumn in unique_types
+                has_quantity = Quantity in unique_types
+                has_regular_column = Column in unique_types
+                
+                # If we have QColumn mixed with Quantity, convert QColumn to Quantity
+                if isinstance(col, QColumn) and (has_quantity or has_regular_column):
+                    # Convert QColumn to regular Column first
+                    intermediate_col = Column(
+                        data=col.data,
+                        name=col.name,
+                        dtype=col.dtype,
+                        description=col.description,
+                        format=col.format,
+                        meta=col.meta,
+                        copy=False,
+                    )
+                    
+                    # If other light curves have Quantity for this column, convert to Quantity
+                    if has_quantity:
+                        # Try to infer unit or use dimensionless
+                        unit = None
+                        for other_lc in light_curves:
+                            if colname in other_lc.colnames and isinstance(other_lc[colname], Quantity):
+                                unit = other_lc[colname].unit
+                                break
+                        
+                        if unit is not None:
+                            new_col = Quantity(intermediate_col.data, unit=unit)
+                        else:
+                            new_col = Quantity(intermediate_col.data)
+                    else:
+                        new_col = intermediate_col
+                    
+                    new_lc[colname] = new_col
+                    modified = True
+                
+                # If we have regular Column mixed with Quantity, convert Column to Quantity  
+                elif isinstance(col, Column) and not isinstance(col, (QColumn, QMaskedColumn)) and has_quantity:
+                    # Convert to Quantity
+                    unit = None
+                    for other_lc in light_curves:
+                        if colname in other_lc.colnames and isinstance(other_lc[colname], Quantity):
+                            unit = other_lc[colname].unit
+                            break
+                    
+                    if unit is not None:
+                        new_col = Quantity(col.data, unit=unit)
+                    else:
+                        new_col = Quantity(col.data)
+                    
+                    new_lc[colname] = new_col
+                    modified = True
+        
+        harmonized_lcs.append(new_lc if modified else lc)
+    
+    return harmonized_lcs

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the setuptools_scm regression issue.
+
+The issue is that when setuptools_scm_git_archive is installed with --no-build-isolation,
+the version is detected as 0.0 instead of 1.2.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def run_command(cmd, cwd=None, capture_output=True):
+    """Run a command and return result."""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(
+        cmd, 
+        cwd=cwd, 
+        capture_output=capture_output, 
+        text=True
+    )
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    print(f"Return code: {result.returncode}")
+    return result
+
+
+def create_test_package(package_dir):
+    """Create a minimal test package that uses setuptools_scm."""
+    package_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Create setup.py
+    setup_py_content = '''
+from setuptools import setup
+
+setup(
+    name="setuptools_scm_git_archive",
+    use_scm_version=True,
+    setup_requires=["setuptools_scm"],
+    py_modules=[],
+)
+'''
+    (package_dir / "setup.py").write_text(setup_py_content)
+    
+    # Create a fake git repo
+    run_command(["git", "init"], cwd=package_dir)
+    run_command(["git", "config", "user.name", "Test User"], cwd=package_dir)
+    run_command(["git", "config", "user.email", "test@example.com"], cwd=package_dir)
+    
+    # Add files and commit
+    run_command(["git", "add", "."], cwd=package_dir)
+    run_command(["git", "commit", "-m", "Initial commit"], cwd=package_dir)
+    
+    # Create a tag
+    run_command(["git", "tag", "v1.2"], cwd=package_dir)
+    
+    return package_dir
+
+
+def test_version_detection():
+    """Test version detection in different scenarios."""
+    print("=" * 60)
+    print("Testing setuptools_scm version detection")
+    print("=" * 60)
+    
+    with tempfile.TemporaryDirectory() as temp_dir:
+        package_dir = Path(temp_dir) / "test_package"
+        create_test_package(package_dir)
+        
+        # Change to package directory
+        os.chdir(package_dir)
+        
+        print("\n1. Testing direct version detection:")
+        try:
+            from setuptools_scm import get_version
+            version = get_version()
+            print(f"Direct version detection: {version}")
+        except Exception as e:
+            print(f"Error in direct version detection: {e}")
+            
+        print("\n2. Testing setup.py --version:")
+        result = run_command([sys.executable, "setup.py", "--version"], cwd=package_dir)
+        if result.returncode == 0:
+            print(f"Setup.py version: {result.stdout.strip()}")
+        else:
+            print("Setup.py version failed")
+            
+        print("\n3. Testing with fallback mechanisms:")
+        # Create PKG-INFO to simulate sdist scenario
+        pkg_info_content = """Metadata-Version: 2.1
+Name: setuptools_scm_git_archive
+Version: 1.2
+"""
+        (package_dir / "PKG-INFO").write_text(pkg_info_content)
+        
+        try:
+            from setuptools_scm.hacks import parse_pkginfo
+            from setuptools_scm.config import Configuration
+            config = Configuration()
+            version_obj = parse_pkginfo(str(package_dir), config)
+            if version_obj:
+                print(f"PKG-INFO version: {version_obj.tag}")
+            else:
+                print("PKG-INFO parsing returned None")
+        except Exception as e:
+            print(f"Error parsing PKG-INFO: {e}")
+
+
+def main():
+    """Main function to run reproduction tests."""
+    print("Reproducing setuptools_scm regression issue...")
+    
+    # Save current directory
+    original_cwd = os.getcwd()
+    
+    try:
+        test_version_detection()
+    finally:
+        os.chdir(original_cwd)
+
+
+if __name__ == "__main__":
+    main()

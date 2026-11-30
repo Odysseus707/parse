@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test to verify the hook message fix handles various scenarios.
+"""
+
+import datetime
+from unittest.mock import Mock, patch
+from dateutil.tz import tzutc
+
+from sceptre.stack import Stack
+from sceptre.plan.actions import StackActions
+
+
+def create_test_stack():
+    """Create a test stack for testing."""
+    return Stack(
+        name="test-stack",
+        project_code="test-project",
+        template_path="/tmp/template.yaml",
+        region="us-east-1",
+        profile=None,
+        parameters={},
+        sceptre_user_data={},
+        hooks={},
+        s3_details=None,
+        dependencies=[],
+        cloudformation_service_role=None,
+        protected=False,
+        tags={},
+        external_name="test-stack",
+        notifications=[],
+        on_failure=None,
+        disable_rollback=False,
+        stack_timeout=0,
+    )
+
+
+def test_scenario(name, events_data):
+    """Test a specific scenario."""
+    print(f"\nTesting scenario: {name}")
+    print("-" * 50)
+    
+    stack = create_test_stack()
+    actions = StackActions(stack)
+    
+    mock_events = {"StackEvents": events_data}
+    
+    with patch.object(actions, 'describe_events', return_value=mock_events):
+        # Capture the log output
+        import logging
+        import io
+        
+        # Set up logging capture
+        log_stream = io.StringIO()
+        handler = logging.StreamHandler(log_stream)
+        logger = logging.getLogger('sceptre.plan.actions')
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        
+        # Call the method that logs the events
+        after_datetime = datetime.datetime(2024, 1, 1, 0, 0, 0, 0, tzinfo=tzutc())
+        actions._log_new_events(after_datetime)
+        
+        # Get the logged output
+        log_output = log_stream.getvalue()
+        logger.removeHandler(handler)
+        
+        print("Log output:")
+        print(log_output)
+        
+        # Check for issues
+        lines = log_output.strip().split('\n')
+        issues_found = 0
+        for line in lines:
+            if line.strip():  # Skip empty lines
+                # Check if line ends with FAIL or WARN in a problematic way
+                if line.endswith(" FAIL") or line.endswith(" WARN"):
+                    print(f"⚠️  Potential issue: {line}")
+                    issues_found += 1
+        
+        if issues_found == 0:
+            print("✅ No hook mode confusion detected")
+        else:
+            print(f"❌ Found {issues_found} potential issues")
+
+
+def main():
+    """Run comprehensive tests."""
+    
+    # Test Case 1: Original issue examples
+    test_scenario("Original Issue Examples", [
+        {
+            "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 33, 0, tzinfo=tzutc()),
+            "LogicalResourceId": "Bucket",
+            "ResourceType": "AWS::S3::Bucket", 
+            "ResourceStatus": "CREATE_IN_PROGRESS",
+            "HookType": "sample::Generic::Megahookwarn",
+            "HookStatus": "HOOK_COMPLETE_FAILED",
+            "HookStatusReason": "Rule [CT.S3.PR.1] failed.",
+            "HookFailureMode": "FAIL"
+        },
+        {
+            "Timestamp": datetime.datetime(2024, 9, 17, 1, 47, 24, 0, tzinfo=tzutc()),
+            "LogicalResourceId": "Bucket", 
+            "ResourceType": "AWS::S3::Bucket",
+            "ResourceStatus": "CREATE_IN_PROGRESS",
+            "HookType": "sample::Generic::Megahookblock",
+            "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+            "HookStatusReason": "Hook Successfully completed",
+            "HookFailureMode": "FAIL"
+        }
+    ])
+    
+    # Test Case 2: WARN mode hooks
+    test_scenario("WARN Mode Hooks", [
+        {
+            "Timestamp": datetime.datetime(2024, 9, 17, 2, 0, 0, 0, tzinfo=tzutc()),
+            "LogicalResourceId": "EC2Instance",
+            "ResourceType": "AWS::EC2::Instance", 
+            "ResourceStatus": "CREATE_IN_PROGRESS",
+            "HookType": "sample::Security::WarnHook",
+            "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+            "HookStatusReason": "Security check passed",
+            "HookFailureMode": "WARN"
+        }
+    ])
+    
+    # Test Case 3: Empty hook status reason
+    test_scenario("Empty Hook Status Reason", [
+        {
+            "Timestamp": datetime.datetime(2024, 9, 17, 3, 0, 0, 0, tzinfo=tzutc()),
+            "LogicalResourceId": "LambdaFunction",
+            "ResourceType": "AWS::Lambda::Function", 
+            "ResourceStatus": "CREATE_IN_PROGRESS",
+            "HookType": "sample::Performance::PerfHook",
+            "HookStatus": "HOOK_COMPLETE_SUCCEEDED",
+            "HookStatusReason": "",
+            "HookFailureMode": "FAIL"
+        }
+    ])
+    
+    # Test Case 4: Regular (non-hook) events should still work
+    test_scenario("Regular Non-Hook Events", [
+        {
+            "Timestamp": datetime.datetime(2024, 9, 17, 4, 0, 0, 0, tzinfo=tzutc()),
+            "LogicalResourceId": "MyBucket",
+            "ResourceType": "AWS::S3::Bucket", 
+            "ResourceStatus": "CREATE_IN_PROGRESS",
+            "ResourceStatusReason": "User Initiated"
+        }
+    ])
+    
+    print("\n" + "="*60)
+    print("COMPREHENSIVE TEST COMPLETE")
+    print("="*60)
+
+
+if __name__ == "__main__":
+    main()

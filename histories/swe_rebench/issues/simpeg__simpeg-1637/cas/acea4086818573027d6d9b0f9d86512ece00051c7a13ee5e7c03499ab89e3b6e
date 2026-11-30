@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+
+import numpy as np
+import simpeg.electromagnetics.frequency_domain as fdem
+from simpeg import maps
+
+def test_without_ppm():
+    """Test without ppm data type to avoid hPrimary issues"""
+    print("Testing without ppm data type...")
+    
+    frequencies = np.array([382, 1822], dtype=float)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # (2, 3)
+    receiver_orientation = "z"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticFieldSecondary(
+            receiver_locations,
+            orientation=receiver_orientation,
+            data_type="secondary",  # Not ppm - avoid hPrimary
+            component="real",
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0, 40.0])
+
+    model_mapping = maps.IdentityMap(nP=3)
+    model = np.array([0.1, 1.0, 0.1])
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        sigmaMap=model_mapping,
+    )
+    
+    simulation.model = model
+    
+    try:
+        dpred = simulation.dpred(model)
+        print(f"SUCCESS! Without ppm: {dpred.shape}")
+        return True
+    except Exception as e:
+        print(f"FAILED without ppm: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_field_only():
+    """Test just the field computation without projection"""
+    print("\nTesting field computation only...")
+    
+    frequencies = np.array([382, 1822], dtype=float)
+    receiver_locations = np.array([[10.0, 0.0, 30.0], [11.0, 0.0, 30.0]])  # (2, 3)
+    receiver_orientation = "z"
+
+    receiver_list = []
+    receiver_list.append(
+        fdem.receivers.PointMagneticField(
+            receiver_locations,
+            orientation=receiver_orientation,
+            component="real",  # Not ppm - avoid hPrimary
+        )
+    )
+
+    source_location = np.array([0.0, 0.0, 30.0])
+    source_orientation = "z"
+    moment = 1.0
+
+    source_list = []
+    for freq in frequencies:
+        source_list.append(
+            fdem.sources.MagDipole(
+                receiver_list=receiver_list,
+                frequency=freq,
+                location=source_location,
+                orientation=source_orientation,
+                moment=moment,
+            )
+        )
+
+    survey = fdem.survey.Survey(source_list)
+    thicknesses = np.array([20.0, 40.0])
+
+    model_mapping = maps.IdentityMap(nP=3)
+    model = np.array([0.1, 1.0, 0.1])
+
+    simulation = fdem.Simulation1DLayered(
+        survey=survey,
+        thicknesses=thicknesses,
+        sigmaMap=model_mapping,
+    )
+    
+    simulation.model = model
+    
+    try:
+        # Try to get raw fields
+        simulation._compute_coefficients()
+        
+        C0s = simulation._C0s
+        C1s = simulation._C1s
+        W = simulation._W
+
+        frequencies_array = np.array(simulation.survey.frequencies)
+        unique_lambs = simulation._unique_lambs
+        i_freq = simulation._i_freq
+        inv_lambs = simulation._inv_lambs
+
+        sig = simulation.compute_complex_sigma(frequencies_array)
+        mu = simulation.compute_complex_mu(frequencies_array)
+
+        from geoana.kernels.tranverse_electric_reflections import rTE_forward
+        rTE = rTE_forward(frequencies_array, unique_lambs, sig, mu, simulation.thicknesses)
+        rTE = rTE[i_freq]
+        rTE = np.take_along_axis(rTE, inv_lambs, axis=1)
+        v = W @ ((C0s * rTE) @ simulation._fhtfilt.j0 + (C1s * rTE) @ simulation._fhtfilt.j1)
+        
+        print(f"Raw field computation SUCCESS! v shape: {v.shape}")
+        print(f"Expected data points: {sum(rx.nD for src in simulation.survey.source_list for rx in src.receiver_list)}")
+        return True
+    except Exception as e:
+        print(f"Raw field computation FAILED: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+if __name__ == "__main__":
+    success1 = test_without_ppm()
+    success2 = test_field_only()
+    
+    print(f"\nResults:")
+    print(f"Without ppm: {'PASS' if success1 else 'FAIL'}")
+    print(f"Field only: {'PASS' if success2 else 'FAIL'}")

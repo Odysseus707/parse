@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test script for server_default support in CrateDB SQLAlchemy dialect.
+"""
+
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+import sqlalchemy as sa
+try:
+    from sqlalchemy.orm import declarative_base
+except ImportError:
+    from sqlalchemy.ext.declarative import declarative_base
+
+def test_various_server_defaults():
+    """Test various server_default scenarios."""
+    print("=== Comprehensive server_default Tests ===")
+    
+    from unittest.mock import patch, MagicMock
+    from crate.client.cursor import Cursor
+    
+    test_cases = [
+        {
+            'name': 'NOW() function',
+            'column': sa.Column('timestamp', sa.DateTime, server_default=sa.text("NOW()")),
+            'expected': 'DEFAULT NOW()'
+        },
+        {
+            'name': 'Numeric literal',
+            'column': sa.Column('count', sa.Integer, server_default=sa.text("0")),
+            'expected': 'DEFAULT 0'
+        },
+        {
+            'name': 'String literal',
+            'column': sa.Column('status', sa.String, server_default=sa.text("'active'")),
+            'expected': "DEFAULT 'active'"
+        },
+        {
+            'name': 'Float literal',
+            'column': sa.Column('score', sa.Float, server_default=sa.text("1.0")),
+            'expected': 'DEFAULT 1.0'
+        }
+    ]
+    
+    all_passed = True
+    
+    for test_case in test_cases:
+        print(f"\n--- Testing {test_case['name']} ---")
+        
+        fake_cursor = MagicMock(name='fake_cursor')
+        FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+        FakeCursor.return_value = fake_cursor
+        
+        with patch('crate.client.connection.Cursor', FakeCursor):
+            engine = sa.create_engine('crate://')
+            Base = declarative_base()
+            
+            # Dynamically create table class
+            attrs = {
+                '__tablename__': 'test_table',
+                'id': sa.Column(sa.Integer, primary_key=True),
+                'test_col': test_case['column'],
+                '__module__': '__main__'  # Required for dynamic class creation
+            }
+            TestTable = type('TestTable', (Base,), attrs)
+            
+            # Generate DDL
+            Base.metadata.create_all(bind=engine, checkfirst=False)
+            
+            # Get the generated SQL
+            call_args = fake_cursor.execute.call_args_list
+            if call_args:
+                sql_generated = call_args[0][0][0]
+                print(f"Generated SQL:\n{sql_generated}")
+                
+                # Check if expected DEFAULT clause is present
+                if test_case['expected'] in sql_generated:
+                    print(f"✓ SUCCESS: Found '{test_case['expected']}'")
+                else:
+                    print(f"✗ FAILURE: Expected '{test_case['expected']}' not found")
+                    all_passed = False
+            else:
+                print("✗ FAILURE: No SQL was generated!")
+                all_passed = False
+    
+    return all_passed
+
+def test_no_server_default():
+    """Test that columns without server_default don't get DEFAULT clause."""
+    print("\n=== Testing columns WITHOUT server_default ===")
+    
+    from unittest.mock import patch, MagicMock
+    from crate.client.cursor import Cursor
+    
+    fake_cursor = MagicMock(name='fake_cursor')
+    FakeCursor = MagicMock(name='FakeCursor', spec=Cursor)
+    FakeCursor.return_value = fake_cursor
+    
+    with patch('crate.client.connection.Cursor', FakeCursor):
+        engine = sa.create_engine('crate://')
+        Base = declarative_base()
+        
+        class TestTable(Base):
+            __tablename__ = 'test_table'
+            id = sa.Column(sa.Integer, primary_key=True)
+            name = sa.Column(sa.String)  # No server_default
+            age = sa.Column(sa.Integer)  # No server_default
+            
+        Base.metadata.create_all(bind=engine, checkfirst=False)
+        
+        # Get the generated SQL
+        call_args = fake_cursor.execute.call_args_list
+        if call_args:
+            sql_generated = call_args[0][0][0]
+            print(f"Generated SQL:\n{sql_generated}")
+            
+            # Should NOT contain DEFAULT (except possibly for identity columns)
+            if "DEFAULT" not in sql_generated or sql_generated.count("DEFAULT") == 0:
+                print("✓ SUCCESS: No unexpected DEFAULT clauses found")
+                return True
+            else:
+                print("✗ FAILURE: Unexpected DEFAULT clause found")
+                return False
+        else:
+            print("✗ FAILURE: No SQL was generated!")
+            return False
+
+if __name__ == "__main__":
+    print("=== Comprehensive Testing of server_default support ===")
+    
+    # Test various server default types
+    test1_passed = test_various_server_defaults()
+    
+    # Test columns without server_default
+    test2_passed = test_no_server_default()
+    
+    if test1_passed and test2_passed:
+        print("\n🎉 ALL TESTS PASSED! server_default is working correctly.")
+    else:
+        print("\n❌ SOME TESTS FAILED!")
+        
+    print("\n=== Test Complete ===")

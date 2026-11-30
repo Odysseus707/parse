@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""
+Better reproduction test following the pattern from existing tests.
+"""
+
+from unittest import mock
+from twisted.python.failure import Failure
+from twisted.web.client import ResponseDone
+from twisted.internet.testing import StringTransport
+from twisted.internet.protocol import Protocol
+from treq import collect
+from treq.client import _BufferedResponse
+
+
+def test_collector_exception_should_close_transport():
+    """Test that collector exceptions close the transport."""
+    
+    # Set up mock response like in existing tests
+    response = mock.Mock()
+    protocol = None
+    
+    def deliverBody(proto):
+        nonlocal protocol
+        protocol = proto
+        
+    response.deliverBody.side_effect = deliverBody
+    response.length = 100
+    
+    # Wrap in BufferedResponse like existing tests
+    buffered_response = _BufferedResponse(response)
+    
+    # Create a collector that raises an exception
+    def failing_collector(data):
+        raise ValueError("Deliberate collector failure")
+    
+    # Call collect
+    d = collect(buffered_response, failing_collector)
+    
+    # We need to manually connect the protocol to a transport to test this
+    # In real usage, Twisted's HTTP client does this automatically
+    if protocol:
+        # Create a mock transport that tracks method calls
+        transport = mock.Mock()
+        protocol.makeConnection(transport)
+        
+        print("Before dataReceived:")
+        print(f"  loseConnection called: {transport.loseConnection.called if hasattr(transport.loseConnection, 'called') else 'unknown'}")
+        
+        # This should trigger the exception
+        try:
+            protocol.dataReceived(b'test data')
+            print("No exception raised - this is unexpected")
+        except ValueError as e:
+            print(f"Exception caught: {e}")
+        
+        print("After dataReceived:")  
+        print(f"  loseConnection called: {transport.loseConnection.called}")
+        print(f"  Number of loseConnection calls: {transport.loseConnection.call_count}")
+        
+        # Check if transport was closed
+        if transport.loseConnection.called:
+            print("GOOD: Transport was closed")
+        else:
+            print("BUG CONFIRMED: Transport was NOT closed")
+            
+        return transport, d
+    else:
+        print("ERROR: No protocol was delivered")
+        return None, None
+
+
+if __name__ == "__main__":
+    test_collector_exception_should_close_transport()

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""
+Test script to verify the fix for the client_addr AttributeError issue.
+
+This script verifies that WebRequest objects can call connectionLost and finish
+without throwing AttributeError, and that logging works correctly.
+"""
+
+import sys
+import os
+import io
+import logging
+sys.path.insert(0, os.path.dirname(__file__))
+
+from daphne.http_protocol import WebRequest
+from twisted.test import proto_helpers
+from unittest.mock import Mock
+
+
+def test_fix_works():
+    """Test that the fix prevents AttributeError and allows proper logging."""
+    
+    print("Creating a WebRequest object with fix applied...")
+    
+    # Capture logging output
+    log_stream = io.StringIO()
+    handler = logging.StreamHandler(log_stream)
+    logger = logging.getLogger('daphne.http_protocol')
+    logger.addHandler(handler)
+    logger.setLevel(logging.DEBUG)
+    
+    # Create a mock channel/factory structure like what Twisted would create
+    channel = Mock()
+    channel.factory = Mock()
+    channel.factory.server = Mock()
+    channel.factory.server.protocol_connected = Mock()
+    channel.factory.server.protocol_disconnected = Mock()
+    
+    # Create WebRequest with mocked channel
+    request = WebRequest(channel)
+    
+    print(f"After __init__: hasattr(request, 'client_addr') = {hasattr(request, 'client_addr')}")
+    print(f"request.client_addr = {request.client_addr}")
+    
+    # These should now work without throwing AttributeError
+    try:
+        print("Calling connectionLost without processing...")
+        request.connectionLost(None)
+        print("✓ connectionLost completed successfully")
+    except AttributeError as e:
+        print(f"✗ Still getting AttributeError: {e}")
+        return False
+    except Exception as e:
+        # Other exceptions are OK, we just want to avoid AttributeError on client_addr
+        print(f"✓ No AttributeError (other exception is OK): {type(e).__name__}: {e}")
+    
+    # Test finish method too
+    try:
+        print("Calling finish without processing...")
+        # Need to reset some state since connectionLost was already called
+        request = WebRequest(channel)
+        request.finish()
+        print("✓ finish completed successfully")
+    except AttributeError as e:
+        if "'WebRequest' object has no attribute 'client_addr'" in str(e):
+            print(f"✗ Still getting AttributeError in finish: {e}")
+            return False
+        else:
+            print(f"✓ No client_addr AttributeError in finish (other exception OK): {e}")
+    except Exception as e:
+        # Other exceptions are OK, we just want to avoid AttributeError on client_addr
+        print(f"✓ No AttributeError in finish (other exception is OK): {type(e).__name__}: {e}")
+    
+    # Check that logging worked
+    log_output = log_stream.getvalue()
+    print(f"Log output captured: {repr(log_output)}")
+    
+    if "HTTP disconnect for None" in log_output or "HTTP close for None" in log_output:
+        print("✓ Logging worked correctly with None client_addr")
+    else:
+        print("? Logging may have worked (output format may vary)")
+        
+    return True
+
+
+def test_process_still_works():
+    """Test that the normal process flow still works correctly."""
+    
+    print("\nTesting that normal process flow still works...")
+    
+    # This is harder to test fully without a real Twisted setup, but we can at least
+    # verify that client_addr can still be set properly
+    
+    channel = Mock()
+    channel.factory = Mock()
+    channel.factory.server = Mock()
+    channel.factory.server.protocol_connected = Mock()
+    channel.factory.server.protocol_disconnected = Mock()
+    
+    request = WebRequest(channel)
+    print(f"Initial client_addr: {request.client_addr}")
+    
+    # Simulate what process() does
+    request.client_addr = ['127.0.0.1', 8080]
+    print(f"After setting client_addr: {request.client_addr}")
+    
+    if request.client_addr == ['127.0.0.1', 8080]:
+        print("✓ client_addr can still be set properly")
+        return True
+    else:
+        print("✗ client_addr setting failed")
+        return False
+
+
+if __name__ == "__main__":
+    print("=== Testing Fix for client_addr AttributeError Issue ===")
+    
+    success1 = test_fix_works()
+    success2 = test_process_still_works()
+    
+    if success1 and success2:
+        print("\n✓ All tests passed! Fix is working correctly.")
+        sys.exit(0)
+    else:
+        print("\n✗ Some tests failed")
+        sys.exit(1)

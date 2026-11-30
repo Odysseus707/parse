@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Test edge cases for the empty name fix.
+"""
+
+import boto3
+from moto import mock_ec2
+
+from aec.command.ec2 import launch, describe, terminate, start, stop
+from aec.util.errors import NoInstancesError
+
+
+def test_edge_cases():
+    """Test various edge cases for the empty name validation."""
+    
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "us-east-1"
+    
+    # Create mock config
+    from moto.ec2 import ec2_backends
+    from moto.ec2.models.amis import AMIS
+    
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    try:
+        # Launch a test instance
+        print("=== Creating test instance ===")
+        instance = launch(mock_config, "test-instance", ami=ami_id)
+        print(f"Created instance: {instance[0]['Name']}")
+        
+        # Test various "falsy" values that should be rejected
+        falsy_values = ["", "   ", "\t", "\n", "  \t\n  "]  # empty string and whitespace
+        
+        for falsy_value in falsy_values:
+            print(f"\n=== Testing falsy value: {repr(falsy_value)} ===")
+            
+            # Test terminate
+            try:
+                terminate(mock_config, falsy_value)
+                print(f"❌ terminate({repr(falsy_value)}) should have failed")
+            except ValueError as e:
+                print(f"✅ terminate correctly rejected {repr(falsy_value)}: {e}")
+            except Exception as e:
+                print(f"❌ terminate({repr(falsy_value)}) raised unexpected error: {e}")
+                
+            # Test start  
+            try:
+                start(mock_config, falsy_value)
+                print(f"❌ start({repr(falsy_value)}) should have failed")
+            except ValueError as e:
+                print(f"✅ start correctly rejected {repr(falsy_value)}: {e}")
+            except Exception as e:
+                print(f"❌ start({repr(falsy_value)}) raised unexpected error: {e}")
+                
+            # Test stop
+            try:
+                stop(mock_config, falsy_value)
+                print(f"❌ stop({repr(falsy_value)}) should have failed")
+            except ValueError as e:
+                print(f"✅ stop correctly rejected {repr(falsy_value)}: {e}")
+            except Exception as e:
+                print(f"❌ stop({repr(falsy_value)}) raised unexpected error: {e}")
+        
+        # Test that normal operations still work with whitespace-trimmed names
+        # (assuming the system allows such names)
+        print("\n=== Verifying normal operations still work ===")
+        try:
+            result = describe(mock_config, "test-instance")
+            print(f"✅ Normal describe works: found {len(result)} instances")
+        except Exception as e:
+            print(f"❌ Normal describe failed: {e}")
+            
+        # Count instances to make sure none were affected
+        final_instances = describe(mock_config)
+        print(f"Final instance count: {len(final_instances)} (should be 1)")
+        
+        if len(final_instances) == 1:
+            print("✅ SUCCESS: No instances were accidentally affected")
+        else:
+            print("❌ FAILURE: Instance count is wrong")
+            
+    finally:
+        mock.stop()
+
+
+def test_current_behavior():
+    """Test what the current implementation does with whitespace."""
+    # Setup mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "us-east-1"
+    
+    # Create mock config
+    from moto.ec2 import ec2_backends
+    from moto.ec2.models.amis import AMIS
+    
+    mock_config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    try:
+        # Test current behavior - our fix only checks for completely empty strings
+        # It doesn't trim whitespace, so "   " is treated as a valid name
+        
+        print("=== Testing current whitespace handling ===")
+        # Launch instance with whitespace name (if allowed)
+        try:
+            instance = launch(mock_config, "   ", ami=ami_id)  # spaces
+            print(f"Launched instance with space name: {len(instance)} instances")
+        except Exception as e:
+            print(f"Cannot launch with space name: {e}")
+            
+        # Our functions should reject only truly empty strings
+        # They should allow whitespace strings (even if that's unusual)
+        
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    test_edge_cases()
+    print("\n" + "="*50)
+    test_current_behavior()

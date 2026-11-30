@@ -1,0 +1,91 @@
+edit r1/sqlglot/dialects/snowflake.py
+-         def _parse_lambda_arg(self) -> t.Optional[exp.Expression]:
+            this = super()._parse_lambda_arg()
+
+            if not this:
+                return this
+
+            typ = self._parse_types()
+
+            if typ:
+                return self.expression(exp.Cast, this=this, to=typ)
+
+            return this
++         def _parse_lambda_arg(self) -> t.Optional[exp.Expression]:
+            this = super()._parse_lambda_arg()
+
+            if not this:
+                return this
+
+            typ = self._parse_types()
+
+            if typ:
+                return self.expression(exp.Cast, this=this, to=typ)
+
+            return this
+
+        def _parse_wrapped_csv_column_refs(self) -> t.List[exp.Expression]:
+            """Parse a comma-separated list of column references wrapped in parentheses."""
+            return self._parse_wrapped_csv(self._parse_column)
+
+        def _parse_join(
+            self, skip_join_token: bool = False, parse_bracket: bool = False
+        ) -> t.Optional[exp.Join]:
+            if self._match(TokenType.COMMA):
+                return self.expression(exp.Join, this=self._parse_table())
+
+            index = self._index
+            method, side, kind = self._parse_join_parts()
+            hint = self._prev.text if self._match_texts(self.JOIN_HINTS) else None
+            join = self._match(TokenType.JOIN) or (kind and kind.token_type == TokenType.STRAIGHT_JOIN)
+
+            if not skip_join_token and not join:
+                self._retreat(index)
+                kind = None
+                method = None
+                side = None
+
+            outer_apply = self._match_pair(TokenType.OUTER, TokenType.APPLY, False)
+            cross_apply = self._match_pair(TokenType.CROSS, TokenType.APPLY, False)
+
+            if not skip_join_token and not join and not outer_apply and not cross_apply:
+                return None
+
+            kwargs: t.Dict[str, t.Any] = {"this": self._parse_table(parse_bracket=parse_bracket)}
+
+            if method:
+                kwargs["method"] = method.text
+            if side:
+                kwargs["side"] = side.text
+            if kind:
+                kwargs["kind"] = kind.text
+            if hint:
+                kwargs["hint"] = hint
+
+            if self._match(TokenType.MATCH_CONDITION):
+                kwargs["match_condition"] = self._parse_wrapped(self._parse_comparison)
+
+            if self._match(TokenType.ON):
+                kwargs["on"] = self._parse_assignment()
+            elif self._match(TokenType.USING):
+                # Snowflake allows column references (e.g., T1.a) in USING clause
+                kwargs["using"] = self._parse_wrapped_csv_column_refs()
+            elif not isinstance(kwargs["this"], exp.Unnest) and not (
+                kind and kind.token_type == TokenType.CROSS
+            ):
+                index = self._index
+                joins: t.Optional[list] = list(self._parse_joins())
+
+                if joins and self._match(TokenType.ON):
+                    kwargs["on"] = self._parse_assignment()
+                elif joins and self._match(TokenType.USING):
+                    # Snowflake allows column references (e.g., T1.a) in USING clause
+                    kwargs["using"] = self._parse_wrapped_csv_column_refs()
+                else:
+                    joins = None
+                    self._retreat(index)
+
+                kwargs["this"].set("joins", joins if joins else None)
+
+            comments = [c for token in (method, side, kind) if token for c in token.comments]
+            return self.expression(exp.Join, comments=comments, **kwargs)

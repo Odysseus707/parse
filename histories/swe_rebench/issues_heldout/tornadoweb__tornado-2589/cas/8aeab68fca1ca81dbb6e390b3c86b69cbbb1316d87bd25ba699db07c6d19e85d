@@ -1,0 +1,125 @@
+#!/usr/bin/env python
+"""Comprehensive test to verify the WebSocket open coroutine fix."""
+
+import tornado
+import tornado.websocket
+import tornado.ioloop
+import tornado.web
+from tornado import gen
+import asyncio
+import threading
+import time
+import websocket
+import sys
+
+
+class TestSocketSync(tornado.websocket.WebSocketHandler):
+    """Test sync open with exception."""
+    
+    def open(self):
+        print('sync_open')
+        raise Exception('sync_exception')
+
+    def on_message(self, message):
+        print('sync_message:', message)
+
+    def on_close(self):
+        print('sync_closed')
+
+
+class TestSocketAsync(tornado.websocket.WebSocketHandler):
+    """Test async open with exception."""
+    
+    @gen.coroutine
+    def open(self):
+        print('async_open')
+        raise Exception('async_exception')
+
+    @gen.coroutine
+    def on_message(self, message):
+        print('async_message:', message)
+
+    def on_close(self):
+        print('async_closed')
+
+
+class TestSocketAsyncSuccess(tornado.websocket.WebSocketHandler):
+    """Test async open that succeeds."""
+    
+    @gen.coroutine
+    def open(self):
+        print('async_success_open')
+        # Simulate some async work
+        yield gen.sleep(0.01)
+
+    @gen.coroutine 
+    def on_message(self, message):
+        print('async_success_message:', message)
+        self.write_message("echo: " + message)
+
+    def on_close(self):
+        print('async_success_closed')
+
+
+def create_application():
+    return tornado.web.Application([
+        (r"^/sync/?$", TestSocketSync),
+        (r"^/async/?$", TestSocketAsync),
+        (r"^/async_success/?$", TestSocketAsyncSuccess),
+    ])
+
+
+def test_endpoints():
+    """Test all endpoints to verify proper behavior."""
+    print("=== Testing Sync Endpoint (should close connection) ===")
+    try:
+        ws = websocket.create_connection("ws://localhost:8001/sync")
+        print("Connected to sync endpoint")
+        ws.send("test")
+        result = ws.recv()
+        print("Received:", result)
+        ws.close()
+    except Exception as e:
+        print("Expected exception in sync test:", type(e).__name__)
+    
+    print("\n=== Testing Async Endpoint (should now close connection) ===")
+    try:
+        ws = websocket.create_connection("ws://localhost:8001/async")
+        print("Connected to async endpoint")
+        ws.send("test")
+        result = ws.recv()
+        print("Received:", result)
+        ws.close()
+    except Exception as e:
+        print("Expected exception in async test:", type(e).__name__)
+
+    print("\n=== Testing Async Success Endpoint (should work normally) ===")
+    try:
+        ws = websocket.create_connection("ws://localhost:8001/async_success")
+        print("Connected to async success endpoint")
+        ws.send("test_message")
+        result = ws.recv()
+        print("Received:", result)
+        ws.close()
+        print("Async success test completed successfully")
+    except Exception as e:
+        print("Unexpected exception in async success test:", e)
+
+
+if __name__ == "__main__":
+    application = create_application()
+    application.listen(8001)
+    print("Test server started on port 8001")
+    
+    # Run tests in a separate thread after a short delay
+    def run_tests():
+        time.sleep(1)
+        test_endpoints()
+        # Stop the server
+        tornado.ioloop.IOLoop.current().stop()
+    
+    thread = threading.Thread(target=run_tests)
+    thread.daemon = True
+    thread.start()
+    
+    tornado.ioloop.IOLoop.current().start()

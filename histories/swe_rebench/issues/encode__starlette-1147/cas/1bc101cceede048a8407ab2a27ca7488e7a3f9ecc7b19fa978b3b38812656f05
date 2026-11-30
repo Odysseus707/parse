@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+
+"""
+Final verification that the session cookie path issue is fixed.
+This addresses the exact issue described: "Session cookie should use root path".
+"""
+
+import re
+from starlette.applications import Starlette
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
+from starlette.routing import Route, Mount
+
+
+def set_session(request):
+    request.session["user_id"] = 123
+    return JSONResponse({"status": "session set"})
+
+
+def test_issue_fixed():
+    """Test that demonstrates the issue is fixed"""
+    print("🔍 Final Verification: Session Cookie Path Fix")
+    print("=" * 50)
+    
+    # Create a submounted application to simulate the issue scenario
+    api_app = Starlette()
+    api_app.add_route("/login", set_session, methods=["POST"])
+    api_app.add_middleware(SessionMiddleware, secret_key="super-secret-key")
+    
+    main_app = Starlette(routes=[
+        Mount("/api/v1", app=api_app, name="api")
+    ])
+
+    # Test with root_path to simulate submounting in a real deployment
+    client = TestClient(main_app, root_path="/myapp")
+    
+    # Trigger session creation
+    response = client.post("/api/v1/login")
+    assert response.status_code == 200
+    
+    # Extract Set-Cookie header
+    set_cookie = response.headers.get("set-cookie", "")
+    print(f"Set-Cookie header: {set_cookie}")
+    
+    # Verify the cookie path uses the root_path
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    assert path_match is not None, "Cookie should have a path attribute"
+    
+    cookie_path = path_match.group(1)
+    print(f"Cookie path: {cookie_path}")
+    
+    # The fix: cookie path should be /myapp (the root_path) not /
+    assert cookie_path == "/myapp", f"Expected '/myapp', got '{cookie_path}'"
+    
+    print("✅ SUCCESS: Session cookie now uses the ASGI root path!")
+    print("✅ ISSUE FIXED: No longer hardcoded to '/'")
+    
+    # Also test that regular apps still work
+    print("\n🔄 Testing backward compatibility...")
+    simple_app = Starlette()
+    simple_app.add_route("/login", set_session, methods=["POST"])
+    simple_app.add_middleware(SessionMiddleware, secret_key="secret")
+    
+    simple_client = TestClient(simple_app)
+    response = simple_client.post("/login")
+    assert response.status_code == 200
+    
+    set_cookie = response.headers.get("set-cookie", "")
+    path_match = re.search(r"path=([^;]+)", set_cookie)
+    assert path_match is not None
+    assert path_match.group(1) == "/", f"Regular apps should still use '/' path, got '{path_match.group(1)}'"
+    
+    print("✅ Backward compatibility maintained")
+
+
+if __name__ == "__main__":
+    test_issue_fixed()
+    print("\n🎉 All verifications passed! The issue has been successfully resolved.")

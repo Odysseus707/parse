@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Test the real CLI to make sure it works end-to-end.
+"""
+
+import subprocess
+import sys
+import os
+import tempfile
+
+
+def test_real_cli():
+    """Test the real CLI end-to-end."""
+    print("Testing real CLI end-to-end...")
+    
+    # Create a temporary directory for config to isolate test
+    with tempfile.TemporaryDirectory() as temp_dir:
+        # Set environment variables to use null backend and isolated config
+        env = os.environ.copy()
+        env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
+        env['XDG_DATA_HOME'] = temp_dir
+        env['XDG_CONFIG_HOME'] = temp_dir
+        
+        # Test the CLI directly by importing and calling main
+        import keyring.cli
+        from io import StringIO
+        import sys as system_sys
+        
+        # Save original stdout
+        old_stdout = system_sys.stdout
+        old_stderr = system_sys.stderr
+        
+        try:
+            # Test setting a password
+            print("Testing SET operation...")
+            system_sys.argv = ['keyring', 'set', 'test_service', 'test_user']
+            
+            # Mock stdin for password input
+            import getpass
+            original_getpass = getpass.getpass
+            getpass.getpass = lambda prompt: 'test_password'
+            
+            try:
+                # Capture stdout
+                system_sys.stdout = captured_out = StringIO()
+                system_sys.stderr = captured_err = StringIO()
+                
+                # This won't actually set anything with null backend, but should not crash
+                try:
+                    result = keyring.cli.main(['set', 'test_service', 'test_user'])
+                    print(f"SET result: {result}")
+                except SystemExit as e:
+                    print(f"SET exited with code: {e.code}")
+                    
+                stdout_result = captured_out.getvalue()
+                stderr_result = captured_err.getvalue()
+                print(f"SET stdout: {repr(stdout_result)}")
+                print(f"SET stderr: {repr(stderr_result)}")
+                
+            finally:
+                getpass.getpass = original_getpass
+                
+            # Test getting a password (this is where the bug was)
+            print("\nTesting GET operation...")
+            system_sys.argv = ['keyring', 'get', 'test_service', 'test_user']
+            
+            try:
+                # Mock get_password to return a test value
+                with unittest.mock.patch('keyring.cli.get_password', return_value='test_password'):
+                    system_sys.stdout = captured_out = StringIO()
+                    system_sys.stderr = captured_err = StringIO()
+                    
+                    try:
+                        result = keyring.cli.main(['get', 'test_service', 'test_user'])
+                        print(f"GET result: {result}")
+                    except SystemExit as e:
+                        print(f"GET exited with code: {e.code}")
+                        
+                    stdout_result = captured_out.getvalue()
+                    stderr_result = captured_err.getvalue()
+                    print(f"GET stdout: {repr(stdout_result)}")
+                    print(f"GET stderr: {repr(stderr_result)}")
+                    
+                    # Should output just the password (no username for AnonymousCredential)
+                    if stdout_result == 'test_password\n':
+                        print("✅ SUCCESS: GET operation works correctly!")
+                        return True
+                    else:
+                        print(f"❌ FAIL: Expected 'test_password\\n', got {repr(stdout_result)}")
+                        return False
+                        
+            except Exception as e:
+                print(f"❌ FAIL: GET operation crashed: {e}")
+                import traceback
+                traceback.print_exc()
+                return False
+                
+        finally:
+            # Restore stdout
+            system_sys.stdout = old_stdout
+            system_sys.stderr = old_stderr
+
+
+if __name__ == "__main__":
+    import unittest.mock
+    
+    try:
+        success = test_real_cli()
+        if success:
+            print("\n🎉 Real CLI test passed!")
+            sys.exit(0)
+        else:
+            print("\n❌ Real CLI test failed!")
+            sys.exit(1)
+    except Exception as e:
+        print(f"\n💥 Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

@@ -1,0 +1,119 @@
+edit r9/src/xirr/math.py
+- def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        result = scipy.optimize.brentq(lambda r: xnpv(valuesPerDate, r), -0.999999999999999, 1e20)
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
++ def xirr(valuesPerDate):
+    '''Calculate the irregular internal rate of return.
+
+    >>> from datetime import date
+    >>> valuesPerDate = {date(2019, 12, 31): -80005.8, date(2020, 3, 12): 65209.6}
+    >>> xirr(valuesPerDate)
+    -0.645363882724717
+    '''
+    if not valuesPerDate:
+        return None
+
+    if all(v >= 0 for v in valuesPerDate.values()):
+        return float("inf")
+    if all(v <= 0 for v in valuesPerDate.values()):
+        return -float("inf")
+
+    result = None
+    try:
+        result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), 0)
+    except (RuntimeError, OverflowError):    # Failed to converge?
+        # Try brentq with dynamic bracketing
+        try:
+            result = _try_brentq_with_bracketing(lambda r: xnpv(valuesPerDate, r))
+        except ValueError:
+            # Last resort: try different initial guesses for Newton's method
+            for guess in [0.1, -0.1, 0.5, -0.5, 1.0, -1.0]:
+                try:
+                    result = scipy.optimize.newton(lambda r: xnpv(valuesPerDate, r), guess)
+                    if not isinstance(result, complex) and abs(result) < 1e10:
+                        break
+                except (RuntimeError, OverflowError):
+                    continue
+            else:
+                # If all else fails, return None
+                result = None
+
+    if not isinstance(result, complex):
+        return result
+    else:
+        return None
+
+
+def _try_brentq_with_bracketing(func):
+    '''Try brentq with dynamic bracketing to find appropriate bounds.'''
+    # Start with the original bounds
+    a, b = -0.999999999999999, 1e20
+    
+    # Check if the original bounds work
+    try:
+        fa, fb = func(a), func(b)
+        if fa * fb < 0:
+            return scipy.optimize.brentq(func, a, b)
+    except (OverflowError, ZeroDivisionError):
+        pass
+    
+    # Try expanding the search range
+    bounds_to_try = [
+        (-1.1, 1e10),
+        (-1.5, 1e15),
+        (-2.0, 1e10),
+        (-0.9, 1e25),
+        (-0.99, 1e30),
+        (-0.999, 1e15),
+        (-0.9999, 1e12),
+    ]
+    
+    for a, b in bounds_to_try:
+        try:
+            fa, fb = func(a), func(b)
+            if fa * fb < 0:
+                return scipy.optimize.brentq(func, a, b)
+        except (OverflowError, ZeroDivisionError):
+            continue
+    
+    # Try searching around zero with smaller ranges
+    small_bounds = [
+        (-0.5, 0.5),
+        (-0.8, 0.8),
+        (-0.9, 0.9),
+        (-0.95, 0.95),
+    ]
+    
+    for a, b in small_bounds:
+        try:
+            fa, fb = func(a), func(b)
+            if fa * fb < 0:
+                return scipy.optimize.brentq(func, a, b)
+        except (OverflowError, ZeroDivisionError):
+            continue
+    
+    # If no bracket found, raise the original error
+    raise ValueError("f(a) and f(b) must have different signs")

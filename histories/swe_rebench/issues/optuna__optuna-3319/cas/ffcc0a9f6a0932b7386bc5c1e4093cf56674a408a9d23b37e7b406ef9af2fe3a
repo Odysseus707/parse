@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+
+"""
+Comprehensive test demonstrating that the fix resolves the floating-point precision issue.
+"""
+
+import optuna
+from optuna.distributions import FloatDistribution, IntDistribution
+
+
+def test_boundary_tolerance_fix():
+    """Test that the fix handles floating-point precision issues correctly."""
+    
+    print("=== COMPREHENSIVE TEST OF FLOATING-POINT PRECISION FIX ===\n")
+    
+    # Test cases from the GitHub issue
+    test_cases = [
+        # (description, distribution, problematic_value, should_accept)
+        ("initial_learning_rate precision issue", 
+         FloatDistribution(low=1e-05, high=0.001, log=True),
+         9.999999999999997e-06,  # Slightly below lower bound
+         True),  # Should be accepted with tolerance
+        
+        ("base_filter_size_ln2 integer precision issue",
+         IntDistribution(low=3, high=6, step=1),
+         6.000000000000001,  # Slightly above upper bound
+         True),  # Should be accepted with tolerance
+        
+        ("weight_decay precision issue",
+         FloatDistribution(low=1e-06, high=0.001, log=True),
+         0.0009999999999999998,  # Very close to upper bound
+         True),  # Should be accepted with tolerance
+        
+        ("clear out-of-bounds violation",
+         IntDistribution(low=1, high=2, step=1),
+         5.0,  # Clearly out of bounds
+         False),  # Should still be rejected
+        
+        ("exact boundary values",
+         FloatDistribution(low=0.1, high=0.9999),
+         0.9999,  # Exact upper bound
+         True),  # Should be accepted
+         
+        ("boundary minus epsilon",
+         FloatDistribution(low=0.1, high=0.9999),
+         0.9998999999999999,  # Slightly below upper bound
+         True),  # Should be accepted with tolerance
+    ]
+    
+    print("Testing distribution boundary checks:")
+    print("-" * 60)
+    
+    all_passed = True
+    for description, distribution, value, expected in test_cases:
+        result = distribution._contains(value)
+        status = "✅ PASS" if result == expected else "❌ FAIL"
+        print(f"{status} {description}")
+        print(f"     Value: {value}")
+        print(f"     Distribution: {distribution}")
+        print(f"     Result: {result} (expected: {expected})")
+        print()
+        
+        if result != expected:
+            all_passed = False
+    
+    return all_passed
+
+
+def test_trial_integration():
+    """Test that Trial properly integrates with the fixed distributions."""
+    
+    print("=== TRIAL INTEGRATION TEST ===\n")
+    
+    study = optuna.create_study()
+    trial = optuna.trial.Trial(study, study._storage.create_new_trial(study._study_id))
+    
+    # Simulate the scenario from the GitHub issue
+    trial.relative_search_space = {
+        'initial_learning_rate': FloatDistribution(low=1e-05, high=0.001, log=True),
+        'base_filter_size_ln2': IntDistribution(low=3, high=6, step=1),
+        'weight_decay': FloatDistribution(low=1e-06, high=0.001, log=True),
+    }
+    
+    # Use the problematic values from the issue
+    trial.relative_params = {
+        'initial_learning_rate': 9.999999999999997e-06,  # Was rejected before fix
+        'base_filter_size_ln2': 7,  # Clear violation - should still be rejected
+        'weight_decay': 0.0009999999999999998,  # Was rejected before fix
+    }
+    
+    print("Testing Trial._is_relative_param with issue values:")
+    print("-" * 60)
+    
+    # Test each parameter
+    results = {}
+    for param_name, distribution in trial.relative_search_space.items():
+        value = trial.relative_params[param_name]
+        is_valid = trial._is_relative_param(param_name, distribution)
+        results[param_name] = is_valid
+        print(f"'{param_name}': {value}")
+        print(f"  -> Valid: {is_valid}")
+        if not is_valid:
+            print(f"  -> Would trigger independent sampling")
+        else:
+            print(f"  -> Will use CmaEsSampler")
+        print()
+    
+    # Check expectations
+    expected_results = {
+        'initial_learning_rate': True,   # Fixed - should now be accepted
+        'base_filter_size_ln2': False,   # Still invalid - should be rejected
+        'weight_decay': True,           # Fixed - should now be accepted
+    }
+    
+    print("Validation:")
+    print("-" * 20)
+    all_correct = True
+    for param_name, expected in expected_results.items():
+        actual = results[param_name]
+        status = "✅" if actual == expected else "❌"
+        print(f"{status} {param_name}: expected={expected}, got={actual}")
+        if actual != expected:
+            all_correct = False
+    
+    return all_correct
+
+
+def demonstrate_improvement():
+    """Demonstrate the improvement with a practical example."""
+    
+    print("=== PRACTICAL DEMONSTRATION ===\n")
+    
+    # Create distributions that would be problematic before the fix
+    tight_float_dist = FloatDistribution(low=1e-10, high=1e-5, log=True)
+    tight_int_dist = IntDistribution(low=100, high=1000, step=100)
+    
+    # Values that would fail strict boundary checks but should pass with tolerance
+    problematic_values = [
+        (tight_float_dist, 9.999999999999999e-11),  # Below lower bound
+        (tight_float_dist, 1.000000000000001e-05),  # Above upper bound  
+        (tight_int_dist, 100.00000000000001),       # Slightly above lower
+        (tight_int_dist, 999.9999999999999),        # Slightly below upper
+    ]
+    
+    print("Values that would cause issues without tolerance:")
+    print("-" * 50)
+    
+    improvements = 0
+    for dist, value in problematic_values:
+        result = dist._contains(value)
+        if result:
+            improvements += 1
+            print(f"✅ {value} -> Accepted (was previously rejected)")
+        else:
+            print(f"❌ {value} -> Still rejected (correctly)")
+    
+    print(f"\nTotal improvements: {improvements}/{len(problematic_values)} cases now handled correctly")
+    return improvements > 0
+
+
+if __name__ == "__main__":
+    print("Testing floating-point precision fix for CmaEsSampler...\n")
+    
+    test1_passed = test_boundary_tolerance_fix()
+    test2_passed = test_trial_integration() 
+    test3_passed = demonstrate_improvement()
+    
+    print("=" * 70)
+    if test1_passed and test2_passed and test3_passed:
+        print("🎉 ALL TESTS PASSED - Fix is working correctly!")
+        print("\nThe floating-point precision issue in CmaEsSampler has been resolved.")
+        print("Boundary-tolerant checks now prevent unnecessary independent sampling.")
+    else:
+        print("❌ SOME TESTS FAILED - Fix needs adjustment")
+    print("=" * 70)

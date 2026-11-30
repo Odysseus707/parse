@@ -1,0 +1,163 @@
+#!/usr/bin/env python
+"""
+Reproduction script for the utility registration issue.
+
+The issue: Utilities registered in ZCML with a factory do not respect permission attribute.
+"""
+
+from zope.interface import Interface, implementer
+from zope.component.zcml import utility, adapter
+from zope.component.security import protectedFactory
+from zope.component.tests.test_zcml import _makeConfigContext
+
+
+def test_utility_factory_with_permission_should_be_wrapped():
+    """Test that demonstrates the issue - utility factory should be wrapped but isn't."""
+    
+    class IFoo(Interface):
+        """Test interface."""
+            
+    @implementer(IFoo)
+    class FooFactory(object):
+        """Test factory."""
+        def __init__(self):
+            self.value = "test"
+    
+    # Create config context
+    _cfg_ctx = _makeConfigContext()
+    
+    # Call utility with factory and permission (this is where the bug occurs)
+    utility(_cfg_ctx, factory=FooFactory, provides=IFoo, permission='testing')
+    
+    # Check the action
+    action = _cfg_ctx._actions[0][1]
+    factory_kwarg = action['kw']['factory']
+    
+    # The factory should be wrapped with protectedFactory but it's not
+    if factory_kwarg == FooFactory:
+        print("BUG CONFIRMED: Utility factory was NOT wrapped with protectedFactory")
+        return False
+    else:
+        # Check if it's properly wrapped
+        if hasattr(factory_kwarg, 'factory') and factory_kwarg.factory == FooFactory:
+            print("Utility factory was wrapped correctly")
+            return True
+        else:
+            print("Utility factory was wrapped but not with protectedFactory")
+            return False
+
+
+def test_adapter_factory_with_permission_works_correctly():
+    """Test that adapter registration works correctly (for comparison)."""
+    
+    class IFoo(Interface):
+        """Test interface."""
+        
+    class FooFactory(object):
+        """Test factory."""
+        pass
+    
+    _cfg_ctx = _makeConfigContext()
+    
+    # Call adapter with factory and permission (this should work correctly)
+    adapter(_cfg_ctx, [FooFactory], IFoo, [Interface], permission='testing')
+    
+    # Check the first action
+    action = _cfg_ctx._actions[0][1]
+    factory_arg = action['args'][1]
+    
+    # The factory should be wrapped with protectedFactory (inside the security adapter)
+    # Let's check if the innermost wrapper is protectedFactory
+    current_factory = factory_arg
+    found_protected = False
+    
+    # Dig through the layers of wrapping
+    while hasattr(current_factory, 'factory'):
+        if 'original_factory' in str(current_factory):  # protectedFactory sets this
+            found_protected = True
+            break
+        # Check if it's the protectedFactory wrapper by checking its attributes
+        try:
+            import inspect
+            if hasattr(current_factory, '__call__'):
+                # Check if it has the characteristic protectedFactory structure
+                source_lines = inspect.getsource(current_factory.__call__).split('\n')
+                if any('original_factory' in line for line in source_lines):
+                    found_protected = True
+                    break
+        except:
+            pass
+            
+        current_factory = current_factory.factory
+        if current_factory == FooFactory:
+            break
+    
+    if found_protected:
+        print("Adapter factory was wrapped correctly with protectedFactory")
+        return True
+    else:
+        print("Adapter factory wrapping needs deeper inspection")
+        # Let's just check that it's not the original factory
+        return factory_arg != FooFactory
+
+
+def test_utility_component_with_permission_works():
+    """Test that utility with component (not factory) and permission works correctly."""
+    
+    class IFoo(Interface):
+        """Test interface."""
+        def bar():
+            """Test method."""
+            
+    @implementer(IFoo)
+    class FooComponent(object):
+        """Test component."""
+        def __init__(self):
+            self.value = "test"
+    
+    foo_instance = FooComponent()
+    
+    # Create config context
+    _cfg_ctx = _makeConfigContext()
+    
+    # Call utility with component and permission (this should work)
+    utility(_cfg_ctx, component=foo_instance, provides=IFoo, permission='testing')
+    
+    # Check the action
+    action = _cfg_ctx._actions[0][1]
+    component_arg = action['args'][1]
+    
+    # The component should be wrapped with proxify
+    from zope.component.security import PermissionProxy
+    if isinstance(component_arg, PermissionProxy):
+        print("Utility component was wrapped correctly with proxify")
+        return True
+    else:
+        print("Utility component was NOT wrapped with proxify")
+        return False
+
+
+if __name__ == "__main__":
+    print("=== Testing Utility Registration Issue ===")
+    print()
+    
+    print("1. Testing utility with factory and permission (should be broken):")
+    utility_factory_broken = not test_utility_factory_with_permission_should_be_wrapped()
+    print()
+    
+    print("2. Testing adapter with factory and permission (should work):")
+    adapter_factory_works = test_adapter_factory_with_permission_works_correctly()
+    print()
+    
+    print("3. Testing utility with component and permission (should work):")
+    utility_component_works = test_utility_component_with_permission_works()
+    print()
+    
+    if utility_factory_broken and adapter_factory_works and utility_component_works:
+        print("ISSUE CONFIRMED:")
+        print("- Adapter factory wrapping works correctly") 
+        print("- Utility component wrapping works correctly")
+        print("- BUT utility factory wrapping is BROKEN")
+        print("- Utilities with factories ignore the permission attribute!")
+    else:
+        print("Unexpected test results - need to investigate further")

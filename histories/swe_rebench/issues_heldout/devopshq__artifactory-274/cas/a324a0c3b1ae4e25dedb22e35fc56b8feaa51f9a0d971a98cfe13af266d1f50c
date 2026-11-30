@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+
+"""
+Test script to verify the fix for the deploy_file issue
+"""
+
+import os
+import subprocess
+import tempfile
+from unittest.mock import patch, MagicMock
+
+from artifactory import ArtifactoryPath, encode_matrix_parameters
+
+
+def create_test_tar():
+    """Create a test tar file for deployment"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        test_file = os.path.join(temp_dir, "test-file")
+        test_tar = os.path.join(temp_dir, "test.tar")
+        
+        # Create a test file
+        with open(test_file, "w") as f:
+            f.write("This is a test file\n")
+        
+        # Create a tarball
+        subprocess.check_call(["tar", "cf", test_tar, "-C", temp_dir, "test-file"])
+        
+        return test_tar
+
+
+def test_url_construction_logic():
+    """Test that our URL construction logic works correctly"""
+    print("=== Testing URL Construction Logic ===")
+    
+    from artifactory import _ArtifactoryAccessor
+    
+    # Test cases
+    test_cases = [
+        {
+            "name": "Normal parameters (no explode)",
+            "base_url": "http://example.com/repo/test.tar",
+            "parameters": {"deb.architecture": "amd64"},
+            "explode_archive": False,
+            "expected_deferred": False,
+            "expected_url_suffix": ";deb.architecture=amd64"
+        },
+        {
+            "name": "Parameters with explode_archive=True",
+            "base_url": "http://example.com/repo/test.tar", 
+            "parameters": {"deb.architecture": "amd64"},
+            "explode_archive": True,
+            "expected_deferred": True,
+            "expected_url_suffix": ""  # No suffix when deferred
+        },
+        {
+            "name": "No parameters",
+            "base_url": "http://example.com/repo/test.tar",
+            "parameters": None,
+            "explode_archive": True,
+            "expected_deferred": False,
+            "expected_url_suffix": ""
+        }
+    ]
+    
+    for case in test_cases:
+        print(f"\nTesting: {case['name']}")
+        
+        # Simulate the logic in our deploy method
+        url = case["base_url"]
+        parameters = case["parameters"]
+        explode_archive = case["explode_archive"]
+        
+        # Our new logic
+        deferred_parameters = None
+        if parameters and explode_archive:
+            deferred_parameters = parameters
+            expected_url = url  # URL unchanged
+        elif parameters:
+            expected_url = url + ";" + encode_matrix_parameters(parameters)
+        else:
+            expected_url = url
+            
+        is_deferred = deferred_parameters is not None
+        
+        print(f"  Input URL: {url}")
+        print(f"  Parameters: {parameters}")
+        print(f"  Explode archive: {explode_archive}")
+        print(f"  Final URL: {expected_url}")
+        print(f"  Deferred parameters: {deferred_parameters}")
+        
+        # Verify expectations
+        assert is_deferred == case["expected_deferred"], f"Deferred expectation failed for {case['name']}"
+        
+        if case["expected_url_suffix"]:
+            assert expected_url.endswith(case["expected_url_suffix"]), f"URL suffix expectation failed for {case['name']}"
+        else:
+            assert expected_url == case["base_url"], f"URL should be unchanged for {case['name']}"
+            
+        print(f"  ✓ Test passed")
+
+
+def test_mocked_deployment():
+    """Test the deployment with mocked responses"""
+    print("\n=== Testing Mocked Deployment ===")
+    
+    # Create test tar
+    test_tar = create_test_tar()
+    print(f"Created test tar: {test_tar}")
+    
+    # Test the scenario that was failing
+    with patch.object(ArtifactoryPath, '_accessor') as mock_accessor:
+        # Mock the rest_put_stream to succeed
+        mock_accessor.rest_put_stream.return_value = ("OK", 200)
+        # Mock set_properties to succeed
+        mock_accessor.set_properties.return_value = ("OK", 200)
+        
+        try:
+            # Create a path object
+            path = ArtifactoryPath("http://example.com/artifactory/repo/")
+            
+            # This should now work without throwing the extension error
+            path.deploy_file(
+                test_tar,
+                explode_archive=True,
+                parameters={"deb.architecture": "amd64"}
+            )
+            
+            print("✓ Deployment completed successfully")
+            
+            # Verify the calls
+            # First call should be rest_put_stream (deployment)
+            assert mock_accessor.rest_put_stream.called, "rest_put_stream should have been called"
+            
+            # Second call should be set_properties (deferred parameters)  
+            assert mock_accessor.set_properties.called, "set_properties should have been called for deferred parameters"
+            
+            print("✓ Correct sequence of calls made")
+            print("  1. File deployed without parameters in URL")
+            print("  2. Parameters set via separate properties API call")
+            
+            return True
+            
+        except Exception as e:
+            print(f"✗ Deployment failed with error: {e}")
+            return False
+
+
+def test_backward_compatibility():
+    """Test that normal deployments still work"""
+    print("\n=== Testing Backward Compatibility ===")
+    
+    # Create test tar
+    test_tar = create_test_tar()
+    print(f"Created test tar: {test_tar}")
+    
+    with patch.object(ArtifactoryPath, '_accessor') as mock_accessor:
+        # Mock the rest_put_stream to succeed
+        mock_accessor.rest_put_stream.return_value = ("OK", 200)
+        # Mock set_properties to succeed  
+        mock_accessor.set_properties.return_value = ("OK", 200)
+        
+        try:
+            # Test normal deployment (no explode, no parameters)
+            path = ArtifactoryPath("http://example.com/artifactory/repo/")
+            path.deploy_file(test_tar)
+            
+            # Should only call rest_put_stream, not set_properties
+            assert mock_accessor.rest_put_stream.called, "rest_put_stream should have been called"
+            assert not mock_accessor.set_properties.called, "set_properties should NOT have been called"
+            
+            print("✓ Normal deployment works without extra calls")
+            
+            # Reset mocks
+            mock_accessor.reset_mock()
+            
+            # Test deployment with parameters but no explode (normal case)
+            path.deploy_file(
+                test_tar,
+                parameters={"some.property": "value"}
+            )
+            
+            # Should call rest_put_stream with parameters in URL, not set_properties
+            assert mock_accessor.rest_put_stream.called, "rest_put_stream should have been called"
+            assert not mock_accessor.set_properties.called, "set_properties should NOT have been called"
+            
+            print("✓ Parameter deployment without explode works normally")
+            
+            return True
+            
+        except Exception as e:
+            print(f"✗ Backward compatibility test failed: {e}")
+            return False
+
+
+if __name__ == "__main__":
+    test_url_construction_logic()
+    success1 = test_mocked_deployment()
+    success2 = test_backward_compatibility()
+    
+    if success1 and success2:
+        print("\n🎉 All tests passed! Fix appears to be working correctly.")
+    else:
+        print("\n❌ Some tests failed.")

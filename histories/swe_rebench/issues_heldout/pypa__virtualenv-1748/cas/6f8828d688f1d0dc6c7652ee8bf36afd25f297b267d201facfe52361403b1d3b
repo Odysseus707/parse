@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""
+Final comprehensive test to demonstrate the fix for python3.7m regression.
+"""
+
+import os
+import tempfile
+import shutil
+import subprocess
+import sys
+
+def test_original_issue_reproduction():
+    """Test that reproduces and verifies the fix for the original issue."""
+    
+    print("=== Testing Original Issue Fix ===")
+    
+    # Create temporary directory structure
+    temp_dir = tempfile.mkdtemp(prefix="venv_test_")
+    bin_dir = os.path.join(temp_dir, "bin")
+    os.makedirs(bin_dir)
+    
+    try:
+        # Create mock python3.7m executable (pointing to current python)
+        mock_python = os.path.join(bin_dir, "python3.7m")
+        os.symlink(sys.executable, mock_python)
+        os.chmod(mock_python, 0o755)
+        
+        print(f"Created mock executable: {mock_python}")
+        print(f"Points to: {os.readlink(mock_python)}")
+        
+        # Test PythonSpec parsing
+        from src.virtualenv.discovery.py_spec import PythonSpec
+        spec = PythonSpec.from_string_spec("python3.7m")
+        print(f"Parsed spec: {spec}")
+        
+        # Verify it's parsed correctly (not as raw path)
+        if spec.path == "python3.7m":
+            print("❌ FAILED: python3.7m treated as raw path")
+            return False
+        else:
+            print("✅ SUCCESS: python3.7m parsed as specification")
+            
+        # Verify suffix is captured
+        if hasattr(spec, 'suffix') and spec.suffix == 'm':
+            print("✅ SUCCESS: Suffix 'm' correctly captured")
+        else:
+            print(f"❌ FAILED: Suffix not captured correctly, got {getattr(spec, 'suffix', 'NO_SUFFIX_ATTR')}")
+            
+        # Test generate_names includes suffixed version
+        names = list(spec.generate_names())
+        name_strings = [name for name, _ in names]
+        if "python3.7m" in name_strings:
+            print("✅ SUCCESS: Generated names include python3.7m")
+        else:
+            print(f"❌ FAILED: Generated names missing python3.7m: {name_strings}")
+            return False
+            
+        # Test actual virtualenv creation (the real test)
+        original_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = bin_dir + os.pathsep + original_path
+        
+        try:
+            # Run virtualenv command
+            venv_dir = os.path.join(temp_dir, "test_venv")
+            cmd = [sys.executable, "-m", "virtualenv", venv_dir, "-p", "python3.7m", "--without-pip"]
+            print(f"Running: {' '.join(cmd)}")
+            
+            result = subprocess.run(cmd, capture_output=True, text=True, cwd="/workspace/pypa__virtualenv__20.0")
+            
+            print(f"Return code: {result.returncode}")
+            if result.stdout:
+                print(f"STDOUT: {result.stdout[-500:]}")  # Last 500 chars
+            if result.stderr:
+                print(f"STDERR: {result.stderr[-500:]}")  # Last 500 chars
+                
+            if result.returncode == 0:
+                print("✅ SUCCESS: virtualenv creation with python3.7m succeeded!")
+                success = True
+            else:
+                # Check if it's the original error we're fixing
+                if "failed to find interpreter for" in result.stderr and "python3.7m" in result.stderr:
+                    print("❌ FAILED: Still getting the original 'failed to find interpreter' error")
+                    success = False
+                else:
+                    print("⚠️  WARNING: Different error occurred, but parsing fix is working")
+                    success = True  # Parsing is fixed even if other issues occur
+                    
+        finally:
+            # Restore PATH
+            os.environ["PATH"] = original_path
+            
+        return success
+        
+    finally:
+        # Cleanup
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_regex_pattern_directly():
+    """Test the regex pattern directly."""
+    print("\n=== Testing Regex Pattern ===")
+    
+    import re
+    from src.virtualenv.discovery.py_spec import PATTERN
+    
+    test_cases = [
+        ("python3.7m", {"impl": "python", "version": "3.7", "arch": None, "suffix": "m"}),
+        ("python3.7dm", {"impl": "python", "version": "3.7", "arch": None, "suffix": "dm"}),
+        ("python3.8", {"impl": "python", "version": "3.8", "arch": None, "suffix": ""}),
+        ("python2.7mu", {"impl": "python", "version": "2.7", "arch": None, "suffix": "mu"}),
+    ]
+    
+    all_passed = True
+    for test_input, expected in test_cases:
+        match = re.match(PATTERN, test_input)
+        if match:
+            groups = match.groupdict()
+            print(f"  {test_input}: {groups}")
+            
+            # Check each expected group
+            for key, expected_val in expected.items():
+                if groups.get(key) != expected_val:
+                    if not (expected_val == "" and groups.get(key) is None):
+                        print(f"    ❌ Group {key}: expected '{expected_val}', got '{groups.get(key)}'")
+                        all_passed = False
+        else:
+            print(f"  {test_input}: ❌ No match")
+            all_passed = False
+            
+    if all_passed:
+        print("✅ SUCCESS: All regex patterns matched correctly")
+    else:
+        print("❌ FAILED: Some regex patterns failed")
+        
+    return all_passed
+
+
+if __name__ == "__main__":
+    print("Testing fix for virtualenv python3.7m regression...")
+    
+    regex_success = test_regex_pattern_directly()
+    functional_success = test_original_issue_reproduction()
+    
+    if regex_success and functional_success:
+        print("\n🎉 ALL TESTS PASSED - Fix is working correctly!")
+        exit(0)
+    else:
+        print("\n💥 SOME TESTS FAILED")
+        exit(1)

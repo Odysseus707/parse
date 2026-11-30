@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+Detailed reproduction script to match the exact issue scenario.
+"""
+
+import os
+import sys
+import tempfile
+import subprocess
+import shutil
+from pathlib import Path
+
+
+def run_cmd(cmd, cwd=None):
+    """Run a command and return stdout, stderr, returncode"""
+    print(f"Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+    print(f"Return code: {result.returncode}")
+    if result.stdout:
+        print(f"STDOUT:\n{result.stdout}")
+    if result.stderr:
+        print(f"STDERR:\n{result.stderr}")
+    return result.stdout, result.stderr, result.returncode
+
+
+def check_package_installed(env_path, package_name):
+    """Check if a package's scripts are installed in the environment"""
+    bin_dir = env_path / "bin"  # Linux/Mac
+    if not bin_dir.exists():
+        bin_dir = env_path / "Scripts"  # Windows
+        
+    if package_name == "pip":
+        script_names = ["pip", "pip3", "pip-3.7", "pip-3.8"]  # Common pip script names
+    elif package_name == "setuptools":
+        script_names = ["easy_install", "easy_install-3.7", "easy_install-3.8", "easy_install3"]
+    elif package_name == "wheel":
+        script_names = ["wheel", "wheel3", "wheel-3.7", "wheel-3.8"]
+    else:
+        return False
+        
+    for script_name in script_names:
+        script_path = bin_dir / script_name
+        if script_path.exists():
+            print(f"Found {package_name} script: {script_path}")
+            return True
+    return False
+
+
+def test_exact_issue_scenario():
+    """Test the exact scenario from the issue description"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        print(f"Working in: {temp_path}")
+        
+        # Step 1: Create first environment (like in issue)
+        one_env = temp_path / "one"
+        print("\n=== Creating first environment ===")
+        stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+        if rc != 0:
+            print("Failed to create first environment!")
+            return False
+            
+        # Step 2: Install virtualenv inside it (like in issue)
+        print("\n=== Installing virtualenv in first environment ===")
+        pip_exe = one_env / "bin" / "pip"  # Linux/Mac
+        if not pip_exe.exists():
+            pip_exe = one_env / "Scripts" / "pip.exe"  # Windows
+            
+        stdout, stderr, rc = run_cmd([str(pip_exe), "install", "virtualenv"])
+        if rc != 0:
+            print("Failed to install virtualenv in first environment!")
+            return False
+            
+        # Step 3: Create second environment with --no-pip (like in issue)
+        two_env = temp_path / "two"
+        print("\n=== Creating second environment with --no-pip ===")
+        python_exe = one_env / "bin" / "python"  # Linux/Mac
+        if not python_exe.exists():
+            python_exe = one_env / "Scripts" / "python.exe"  # Windows
+            
+        stdout, stderr, rc = run_cmd([
+            str(python_exe), "-m", "virtualenv", str(two_env), "--no-pip", "-v"
+        ])
+        if rc != 0:
+            print("Failed to create second environment!")
+            return False
+            
+        # Parse the output to see what happened
+        print("\n=== Analyzing output ===")
+        if "pip=latest" in stdout or "pip=bundle" in stdout:
+            print("⚠️  Found pip mentioned in seeding - checking if scripts were actually installed")
+            
+        # Check if pip scripts actually exist
+        pip_installed = check_package_installed(two_env, "pip")
+        setuptools_installed = check_package_installed(two_env, "setuptools") 
+        wheel_installed = check_package_installed(two_env, "wheel")
+        
+        print(f"\nPackage installation status:")
+        print(f"  pip: {pip_installed}")
+        print(f"  setuptools: {setuptools_installed}")
+        print(f"  wheel: {wheel_installed}")
+        
+        # The real test: should pip be installed?
+        if pip_installed:
+            print("\n❌ ISSUE CONFIRMED: pip scripts were installed despite --no-pip!")
+            return False
+        else:
+            print("\n✅ GOOD: pip scripts were correctly excluded")
+            
+        # But let's also test if we can import pip (another way to check)
+        try:
+            result = subprocess.run([
+                str(two_env / "bin" / "python"), "-c", 
+                "import pip; print('pip importable')"
+            ], capture_output=True, text=True)
+            if result.returncode == 0:
+                print("❌ ISSUE: pip module is importable despite --no-pip!")
+                return False
+            else:
+                print("✅ GOOD: pip module is not importable")
+        except Exception as e:
+            print(f"Error checking pip import: {e}")
+            
+        return True
+
+
+def test_all_combinations():
+    """Test various combinations of --no-* flags"""
+    combinations = [
+        ["--no-pip"],
+        ["--no-setuptools"], 
+        ["--no-wheel"],
+        ["--no-pip", "--no-setuptools"],
+        ["--no-pip", "--no-wheel"],
+        ["--no-setuptools", "--no-wheel"],
+        ["--no-pip", "--no-setuptools", "--no-wheel"]
+    ]
+    
+    for combo in combinations:
+        flag_str = " ".join(combo)
+        print(f"\n{'='*60}")
+        print(f"Testing combination: {flag_str}")
+        print(f"{'='*60}")
+        
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            
+            # Create environments
+            one_env = temp_path / "one"
+            two_env = temp_path / "two"
+            
+            # Create first environment
+            stdout, stderr, rc = run_cmd([sys.executable, "-m", "virtualenv", str(one_env)])
+            if rc != 0:
+                print(f"Failed to create first environment!")
+                continue
+                
+            # Install virtualenv
+            pip_exe = one_env / "bin" / "pip"
+            stdout, stderr, rc = run_cmd([str(pip_exe), "install", "virtualenv"])
+            if rc != 0:
+                print(f"Failed to install virtualenv!")
+                continue
+                
+            # Create second environment with flags
+            python_exe = one_env / "bin" / "python"
+            cmd = [str(python_exe), "-m", "virtualenv", str(two_env)] + combo + ["-v"]
+            stdout, stderr, rc = run_cmd(cmd)
+            if rc != 0:
+                print(f"Failed to create second environment!")
+                continue
+                
+            # Check what was actually installed
+            print(f"\nChecking actual installations:")
+            for pkg in ["pip", "setuptools", "wheel"]:
+                should_be_excluded = f"--no-{pkg}" in combo
+                is_installed = check_package_installed(two_env, pkg)
+                
+                if should_be_excluded and is_installed:
+                    print(f"❌ BUG: {pkg} installed despite --no-{pkg}")
+                elif not should_be_excluded and not is_installed:
+                    print(f"❓ UNEXPECTED: {pkg} not installed (wasn't excluded)")
+                elif should_be_excluded and not is_installed:
+                    print(f"✅ GOOD: {pkg} correctly excluded")
+                else:
+                    print(f"✅ GOOD: {pkg} correctly installed")
+
+
+if __name__ == "__main__":
+    print("Detailed reproduction of virtualenv --no-* flags issue...")
+    print(f"Using Python: {sys.executable}")
+    
+    success = test_exact_issue_scenario()
+    test_all_combinations()
+    
+    if not success:
+        print("\n🐛 Issue reproduced!")
+        sys.exit(1) 
+    else:
+        print("\n✅ All tests passed!")
+        sys.exit(0)

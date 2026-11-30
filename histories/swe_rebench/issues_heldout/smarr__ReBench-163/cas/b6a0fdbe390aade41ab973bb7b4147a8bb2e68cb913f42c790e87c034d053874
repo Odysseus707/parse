@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""
+Simple script to demonstrate the core issue: 
+ReBench doesn't validate source information when ReBenchDB reporting is enabled.
+"""
+
+from unittest.mock import patch
+from rebench.environment import determine_source_details, _source
+from rebench.persistence import DataStore
+from rebench.ui import UI
+
+
+def test_source_validation_needed_for_rebenchdb():
+    """Demonstrate that source details can be incomplete but ReBench doesn't currently validate them"""
+    print("=== Demonstrating the Core Issue ===")
+    
+    # Clear cached source details
+    global _source
+    _source = None
+    
+    # Mock _exec to simulate no git repo (commands fail)
+    def mock_exec_no_git(cmd):
+        if cmd[0] == 'git':
+            return None  # Simulate git commands failing
+        return "some output"
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_no_git):
+        source_details = determine_source_details()
+        
+        print(f"Source details when no git repo: {source_details}")
+        
+        # Check that critical fields are None
+        repo_url = source_details.get('repoURL')
+        commit_id = source_details.get('commitId') 
+        
+        print(f"Repository URL: {repo_url}")
+        print(f"Commit ID: {commit_id}")
+        
+        # This is the problem: ReBenchDB needs this information but doesn't validate it
+        if repo_url is None or commit_id is None:
+            print("❌ PROBLEM: Source information is incomplete!")
+            print("   But ReBench currently doesn't fail when ReBenchDB reporting is enabled")
+            print("   This means data sent to ReBenchDB will be missing crucial source details")
+            return True
+            
+    return False
+
+
+def test_should_fail_when_source_missing_and_rebenchdb_enabled():
+    """This demonstrates what SHOULD happen - validation when ReBenchDB is used"""
+    print("\n=== What Should Happen ===")
+    
+    # Clear cached source details  
+    global _source
+    _source = None
+    
+    # Mock _exec to simulate no git repo
+    def mock_exec_no_git(cmd):
+        if cmd[0] == 'git':
+            return None
+        return "some output"
+    
+    with patch('rebench.environment._exec', side_effect=mock_exec_no_git):
+        source_details = determine_source_details()
+        
+        # Simulate what the fix should do:
+        # When ReBenchDB is enabled AND source details are missing, it should fail
+        
+        rebenchdb_enabled = True  # Simulate --send or record_all being true
+        source_incomplete = (source_details.get('repoURL') is None or 
+                            source_details.get('commitId') is None)
+        
+        if rebenchdb_enabled and source_incomplete:
+            print("✅ EXPECTED BEHAVIOR: ReBench should fail here with an error like:")
+            print("   'ERROR: Cannot report to ReBenchDB without source information'")
+            print("   'Use --source-root to specify repository location'")
+            return True
+        else:
+            print("No issue - either ReBenchDB not enabled or source info complete")
+            return False
+
+
+if __name__ == '__main__':
+    issue_exists = test_source_validation_needed_for_rebenchdb()
+    should_fail = test_should_fail_when_source_missing_and_rebenchdb_enabled()
+    
+    if issue_exists:
+        print("\n🔍 CORE ISSUE IDENTIFIED:")
+        print("   ReBench obtains source details with None values when git repo is inaccessible")
+        print("   But it doesn't validate these details when ReBenchDB reporting is enabled")
+        print("   This leads to incomplete data being sent to ReBenchDB")
+        
+        print("\n📋 REQUIRED CHANGES:")
+        print("   1. Add --source-root command line argument")
+        print("   2. Validate source details when ReBenchDB is enabled")
+        print("   3. Fail gracefully with informative error message")

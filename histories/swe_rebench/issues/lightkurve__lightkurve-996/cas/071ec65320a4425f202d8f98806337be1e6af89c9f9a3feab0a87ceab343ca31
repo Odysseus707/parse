@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""
+Test the fix for the ValueError: unmergeable object classes issue
+"""
+
+import numpy as np
+from astropy.table import Column, Table
+from astropy.units import Quantity
+from lightkurve.lightcurve import QColumn, LightCurve
+from lightkurve.collections import LightCurveCollection
+
+def create_test_light_curves_with_mixed_columns():
+    """Create light curves that would cause the original error"""
+    print("Creating test light curves with mixed column types...")
+    
+    # Create light curve 1 with normal construction (will have Quantity columns)
+    lc1 = LightCurve(time=[1, 2, 3], flux=[1.0, 2.0, 3.0], flux_err=[0.1, 0.1, 0.1])
+    
+    # Create light curve 2 manually to force QColumn creation
+    # We'll create a table and then convert it, manipulating some columns to be QColumn
+    t = Table()
+    t['time'] = [4, 5, 6]  # This will become Time
+    t['flux'] = [4.0, 5.0, 6.0]  # This will become Quantity
+    t['flux_err'] = [0.2, 0.2, 0.2]  # This will become Quantity too
+    
+    lc2 = LightCurve(t)
+    
+    # Now let's manually force one column to be QColumn to simulate the issue
+    # This is a bit artificial but demonstrates the fix
+    lc2_hacked = lc2.copy()
+    
+    # Replace one column with QColumn to simulate the problematic condition
+    # We'll do this in a way that mimics what might happen in real data
+    bg_column = QColumn([100, 200, 300], name='background')  # Add a QColumn
+    lc2_hacked.add_column(bg_column, name='background', copy=False)
+    
+    # Also create lc1 with the same column but as regular Column
+    lc1_hacked = lc1.copy()
+    regular_bg = Column([10, 20, 30], name='background')
+    lc1_hacked.add_column(regular_bg, name='background', copy=False)
+    
+    print(f"lc1_hacked['background'] type: {type(lc1_hacked['background'])}")
+    print(f"lc2_hacked['background'] type: {type(lc2_hacked['background'])}")
+    
+    return lc1_hacked, lc2_hacked
+
+def test_original_error_condition():
+    """Test that we can reproduce the original error with direct vstack"""
+    print("\nTesting original error condition with direct vstack...")
+    
+    # Create tables with the problematic column types
+    t1 = Table()
+    t1['flux'] = Quantity([1.0, 2.0, 3.0], unit='electron/s')
+    t1['bg'] = Column([10, 20, 30], name='bg')  # Regular Column
+    
+    t2 = Table()
+    t2['flux'] = Quantity([4.0, 5.0, 6.0], unit='electron/s')
+    t2['bg'] = QColumn([100, 200, 300], name='bg')  # QColumn
+    
+    try:
+        from astropy.table import vstack
+        result = vstack([t1, t2], join_type='inner')
+        print("UNEXPECTED: Direct vstack succeeded")
+        return False
+    except ValueError as e:
+        if "unmergeable object classes" in str(e) and "Quantity" in str(e) and "QColumn" in str(e):
+            print(f"SUCCESS: Confirmed original error: {e}")
+            return True
+        else:
+            print(f"Different error: {e}")
+            return False
+
+def test_fix_with_light_curve_collection():
+    """Test that our fix works with LightCurveCollection.stitch()"""
+    print("\nTesting fix with LightCurveCollection.stitch()...")
+    
+    # Create light curves with mixed column types
+    lc1, lc2 = create_test_light_curves_with_mixed_columns()
+    
+    # Put them in a collection
+    lcc = LightCurveCollection([lc1, lc2])
+    
+    print("Attempting to stitch light curves with mixed column types...")
+    try:
+        result = lcc.stitch()
+        print("SUCCESS: Stitching worked with the fix!")
+        print(f"Result type: {type(result)}")
+        print(f"Result length: {len(result)}")
+        print(f"Has background column: {'background' in result.colnames}")
+        if 'background' in result.colnames:
+            print(f"Background column type: {type(result['background'])}")
+        return True
+    except Exception as e:
+        print(f"FAILED: Stitching still fails: {type(e).__name__}: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+def test_normal_operation():
+    """Test that normal operation still works"""
+    print("\nTesting normal operation (should still work)...")
+    
+    try:
+        # Normal light curves
+        lc1 = LightCurve(time=[1, 2, 3], flux=[1.0, 2.0, 3.0])
+        lc2 = LightCurve(time=[4, 5, 6], flux=[4.0, 5.0, 6.0])
+        
+        lcc = LightCurveCollection([lc1, lc2])
+        result = lcc.stitch()
+        
+        print("SUCCESS: Normal stitching still works")
+        print(f"Result length: {len(result)}")
+        return True
+    except Exception as e:
+        print(f"FAILED: Normal operation broken: {e}")
+        return False
+
+def test_edge_cases():
+    """Test edge cases"""
+    print("\nTesting edge cases...")
+    
+    try:
+        # Empty collection
+        empty_lcc = LightCurveCollection([])
+        # This should probably handle gracefully
+        print("Empty collection handled appropriately")
+        
+        # Single light curve
+        lc = LightCurve(time=[1, 2, 3], flux=[1.0, 2.0, 3.0])
+        single_lcc = LightCurveCollection([lc])
+        result = single_lcc.stitch()
+        print("Single light curve stitching works")
+        
+        return True
+    except Exception as e:
+        print(f"Edge case failed: {e}")
+        return False
+
+if __name__ == "__main__":
+    print("Testing the fix for ValueError: unmergeable object classes")
+    print("=" * 70)
+    
+    # Test 1: Confirm original error exists
+    test1 = test_original_error_condition()
+    
+    # Test 2: Test that our fix works
+    test2 = test_fix_with_light_curve_collection()
+    
+    # Test 3: Ensure normal operation still works
+    test3 = test_normal_operation()
+    
+    # Test 4: Edge cases
+    test4 = test_edge_cases()
+    
+    print("\n" + "=" * 70)
+    print("Test Results:")
+    print(f"Original error confirmed: {'YES' if test1 else 'NO'}")
+    print(f"Fix works: {'YES' if test2 else 'NO'}")
+    print(f"Normal operation intact: {'YES' if test3 else 'NO'}")
+    print(f"Edge cases work: {'YES' if test4 else 'NO'}")
+    
+    if test1 and test2 and test3 and test4:
+        print("\n🎉 ALL TESTS PASSED! The fix is working correctly.")
+    else:
+        print("\n❌ Some tests failed. Need to review the fix.")

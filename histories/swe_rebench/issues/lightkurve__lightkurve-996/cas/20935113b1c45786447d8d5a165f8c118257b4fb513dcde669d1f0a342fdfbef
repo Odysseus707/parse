@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""
+Better reproduction of the stitching issue by directly creating incompatible column types
+"""
+
+import numpy as np
+from astropy.table import Table, QTable
+from astropy.units import Quantity
+import astropy.units as u
+
+# Import lightkurve modules
+from lightkurve.lightcurve import LightCurve, QColumn
+from lightkurve.collections import LightCurveCollection
+from astropy.table import vstack
+
+def create_incompatible_light_curves():
+    """Create light curves with truly incompatible column types"""
+    
+    print("=== Creating incompatible light curves ===")
+    
+    # Method 1: Create a light curve that behaves like a QTable (preserves Quantity)
+    # This simulates light curves from some data sources that preserve Quantity types
+    lc1 = LightCurve(
+        time=np.arange(0, 5),
+        flux=Quantity([1.0, 1.1, 0.9, 1.05, 1.02], unit=u.dimensionless_unscaled),
+        flux_err=Quantity([0.01, 0.01, 0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    )
+    
+    print("LC1 table type:", type(lc1))
+    print("LC1 flux column type:", type(lc1['flux']))
+    print("LC1 is QTable subclass?", isinstance(lc1, QTable))
+    
+    # Method 2: Create a light curve that behaves like a regular Table (uses QColumn)
+    # Force creation through a regular Table to get QColumn behavior
+    data_table = Table()
+    data_table['time'] = np.arange(5, 10)
+    data_table['flux'] = QColumn([0.98, 1.03, 0.99, 1.01, 0.97], unit=u.dimensionless_unscaled)
+    data_table['flux_err'] = QColumn([0.01, 0.01, 0.01, 0.01, 0.01], unit=u.dimensionless_unscaled)
+    
+    lc2 = LightCurve(
+        time=data_table['time'],
+        flux=data_table['flux'],
+        flux_err=data_table['flux_err']
+    )
+    
+    print("LC2 table type:", type(lc2))
+    print("LC2 flux column type:", type(lc2['flux']))
+    print("LC2 is QTable subclass?", isinstance(lc2, QTable))
+    
+    return lc1, lc2
+
+def test_direct_incompatibility():
+    """Test the direct incompatibility that causes the error"""
+    
+    print("\n=== Testing direct column compatibility ===")
+    
+    # Create incompatible columns directly
+    qty_col = Quantity([1, 2, 3], u.dimensionless_unscaled)
+    qcol_col = QColumn([4, 5, 6], unit=u.dimensionless_unscaled)
+    
+    print("Quantity column type:", type(qty_col))
+    print("QColumn column type:", type(qcol_col))
+    
+    # Put them in tables to mimic the light curve structure
+    t1 = Table()
+    t1['flux'] = qty_col
+    
+    t2 = Table()
+    t2['flux'] = qcol_col
+    
+    print("Table 1 flux type:", type(t1['flux']))
+    print("Table 2 flux type:", type(t2['flux']))
+    
+    # Test if they're actually incompatible
+    try:
+        from astropy.table.operations import _get_out_class
+        result_class = _get_out_class([t1['flux'], t2['flux']])
+        print("Unexpectedly compatible! Result class:", result_class)
+    except ValueError as e:
+        print("Confirmed incompatible:", str(e))
+        return True
+        
+    return False
+
+def test_stitching_error():
+    """Test the actual stitching that should fail"""
+    
+    lc1, lc2 = create_incompatible_light_curves()
+    
+    print("\n=== Testing vstack directly ===")
+    try:
+        result = vstack([lc1, lc2], join_type='inner', metadata_conflicts='silent')
+        print("vstack succeeded unexpectedly!")
+        print("Result flux type:", type(result['flux']))
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print("SUCCESS: Reproduced the exact error!")
+            print(f"Error: {e}")
+            return True
+        else:
+            print(f"Different error: {e}")
+    except Exception as e:
+        print(f"Other error: {type(e).__name__}: {e}")
+    
+    print("\n=== Testing LightCurveCollection.stitch() ===")
+    try:
+        lcc = LightCurveCollection([lc1, lc2])
+        stitched = lcc.stitch()
+        print("stitch() succeeded unexpectedly!")
+        print("Stitched flux type:", type(stitched['flux']))
+    except ValueError as e:
+        if "unmergeable object classes" in str(e):
+            print("SUCCESS: Reproduced the exact error in stitch()!")
+            print(f"Error: {e}")
+            return True
+        else:
+            print(f"Different error in stitch(): {e}")
+    except Exception as e:
+        print(f"Other error in stitch(): {type(e).__name__}: {e}")
+    
+    return False
+
+if __name__ == "__main__":
+    # First test direct incompatibility
+    if test_direct_incompatibility():
+        print("\n" + "="*50)
+        # Then test the actual stitching
+        test_stitching_error()
+    else:
+        print("Could not reproduce the incompatibility")

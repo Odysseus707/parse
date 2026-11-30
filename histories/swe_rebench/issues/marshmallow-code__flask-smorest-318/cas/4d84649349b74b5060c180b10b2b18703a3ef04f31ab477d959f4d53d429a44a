@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Demonstration that the fix is working"""
+
+import sys
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from flask import Flask
+from flask.views import MethodView
+import marshmallow as ma
+from flask_smorest import Api, Blueprint
+import json
+import http
+
+
+def main():
+    """Demonstrate the fix"""
+    print("=== DEMONSTRATION: 304/204 Documentation Fix ===")
+    print()
+    print("ISSUE: Automatic doc said 304/204 responses came with JSON payloads")
+    print("FIX: Excluded schemas for status codes that must not have response bodies")
+    print()
+    
+    app = Flask(__name__)
+    
+    app.config.update({
+        'API_TITLE': 'Demo API',
+        'API_VERSION': 'v1',
+        'OPENAPI_VERSION': '3.0.2',
+    })
+    
+    api = Api(app)
+    
+    # Create a blueprint with ETag to trigger 304 documentation
+    class TestSchema(ma.Schema):
+        id = ma.fields.Int()
+        name = ma.fields.Str()
+
+    blp = Blueprint('demo', 'demo', url_prefix='/demo')
+
+    @blp.route('/')
+    class DemoView(MethodView):
+        @blp.etag  # This triggers 304 documentation
+        @blp.response(200, TestSchema)
+        def get(self):
+            """Get demo resource"""
+            return {'id': 1, 'name': 'demo'}
+            
+        @blp.response(204)
+        def delete(self):
+            """Delete demo resource"""
+            return None
+
+    api.register_blueprint(blp)
+    
+    with app.app_context():
+        # Get the full spec
+        spec_dict = api.spec.to_dict()
+        
+        print("BEFORE FIX (expected behavior):")
+        print("  ❌ 304 NOT_MODIFIED would have content with Error schema")
+        print("  ❌ 204 NO_CONTENT would have content with Error schema")
+        print()
+        
+        print("AFTER FIX (actual behavior):")
+        global_responses = spec_dict.get('components', {}).get('responses', {})
+        
+        # Check the problematic codes
+        for code in [204, 304]:
+            for status in http.HTTPStatus:
+                if status.value == code and status.name in global_responses:
+                    response_def = global_responses[status.name]
+                    has_content = 'content' in response_def
+                    has_schema = 'schema' in response_def
+                    
+                    status_text = "✅ CORRECT" if not (has_content or has_schema) else "❌ BROKEN"
+                    print(f"  {status_text} {code} {status.name}: {response_def}")
+                    break
+        
+        print()
+        print("RESULT: HTTP 304 and 204 responses now correctly documented as having no payload!")
+        print("This complies with HTTP RFC specifications.")
+
+
+if __name__ == '__main__':
+    main()

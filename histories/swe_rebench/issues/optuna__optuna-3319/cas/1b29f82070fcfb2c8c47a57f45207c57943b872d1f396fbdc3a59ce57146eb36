@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+
+"""
+Reproduction script for the CmaEsSampler issue where independent sampler is triggered
+even for non-dynamic search spaces due to floating-point precision and boundary issues.
+"""
+
+import optuna
+import warnings
+
+def test_mwe():
+    """Minimal working example from the issue."""
+    
+    class MWE:
+        def __call__(self, trial):
+            num = trial.suggest_int("num", 0, 15, step=1)
+            denom = trial.suggest_int("denom", 1, 2, step=1)
+            x = num / denom
+            return 6 * (x**4) - 14 * (x**3) - 2 * (x**2) + 10 * x
+
+    print("Running MWE reproduction test...")
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    objective = MWE()
+
+    # Capture warnings to count them
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        
+        for seed in range(5):  # Reduced from 100 for faster testing
+            study = optuna.create_study(
+                sampler=optuna.samplers.CmaEsSampler(seed=seed)
+            )
+            study.optimize(objective, n_trials=100)  # Reduced from 500 for faster testing
+            print(f"Seed {seed}: Best value: {study.best_value:.4f} (params: {study.best_params})")
+            
+        print(f"\nTotal warnings captured: {len(w)}")
+        if w:
+            for warning in w[:5]:  # Show first 5 warnings
+                print(f"Warning: {warning.message}")
+            if len(w) > 5:
+                print(f"... and {len(w)-5} more warnings")
+
+def test_specific_boundary_cases():
+    """Test specific boundary violation cases mentioned in the issue."""
+    print("\n" + "="*60)
+    print("Testing specific boundary cases...")
+    
+    # Test case 1: Float boundary violation (slightly below lower bound)
+    print("\n1. Testing LogUniformDistribution boundary violation:")
+    dist_log = optuna.distributions.LogUniformDistribution(1e-05, 0.001)
+    slightly_below_bound = 9.999999999999997e-06  # This should be barely below 1e-05
+    
+    print(f"Distribution: LogUniformDistribution(low={dist_log.low}, high={dist_log.high})")
+    print(f"Value tested: {slightly_below_bound}")
+    print(f"Strict containment check: {dist_log._contains(slightly_below_bound)}")
+    print(f"Is value actually below lower bound? {slightly_below_bound < dist_log.low}")
+    
+    # Test case 2: Integer boundary violation (above upper bound)
+    print("\n2. Testing IntUniformDistribution boundary violation:")
+    dist_int = optuna.distributions.IntUniformDistribution(3, 6, 1)  # high=6
+    above_bound = 7  # This should be above 6
+    
+    print(f"Distribution: IntUniformDistribution(low={dist_int.low}, high={dist_int.high}, step={dist_int.step})")
+    print(f"Value tested: {above_bound}")
+    print(f"Strict containment check: {dist_int._contains(above_bound)}")
+    print(f"Is value actually above upper bound? {above_bound > dist_int.high}")
+
+def test_precision_issues():
+    """Test floating-point precision issues."""
+    print("\n" + "="*60)
+    print("Testing floating-point precision issues...")
+    
+    # Test various precision scenarios
+    test_values = [
+        (1e-05, 9.999999999999997e-06, "barely below lower bound"),
+        (0.001, 0.0010000000000000009, "barely above upper bound"),
+        (1.0, 1.0000000000000002, "slightly above 1.0"),
+        (1.0, 0.9999999999999999, "slightly below 1.0"),
+    ]
+    
+    for low, test_val, description in test_values:
+        dist = optuna.distributions.UniformDistribution(low, low*100)  # high = low*100
+        contains_result = dist._contains(test_val)
+        print(f"{description}: {test_val}")
+        print(f"  Distribution: Uniform({low}, {low*100})")
+        print(f"  Contains: {contains_result}")
+        if test_val < low:
+            print(f"  Actually below lower bound: {test_val < low}")
+        elif test_val > low*100:
+            print(f"  Actually above upper bound: {test_val > low*100}")
+        print()
+
+if __name__ == "__main__":
+    test_mwe()
+    test_specific_boundary_cases()
+    test_precision_issues()

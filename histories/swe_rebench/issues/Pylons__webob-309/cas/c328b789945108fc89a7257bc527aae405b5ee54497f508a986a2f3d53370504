@@ -1,0 +1,65 @@
+#!/usr/bin/env python
+"""
+Script to reproduce the exact error by simulating Python 2 behavior.
+"""
+
+import io
+import cgi
+from webob.request import Transcoder
+from unittest.mock import patch
+
+# Create a malformed multipart body that will cause field.name to be None
+body = b'''\
+--FOO
+
+123
+--FOO--'''
+
+# Test raw cgi.FieldStorage behavior
+environ = {
+    'REQUEST_METHOD': 'POST',
+    'CONTENT_TYPE': 'multipart/form-data; boundary=FOO',
+    'CONTENT_LENGTH': str(len(body)),
+}
+
+print("Testing raw cgi.FieldStorage behavior...")
+fs = cgi.FieldStorage(fp=io.BytesIO(body), environ=environ, keep_blank_values=True)
+print(f"Number of fields: {len(fs.list)}")
+for i, field in enumerate(fs.list):
+    print(f"Field {i}: name={field.name}, value={field.value}")
+
+print("\nNow testing WebOb transcode_fs with Python 2 style decode...")
+
+# Patch the decode function to simulate Python 2 behavior
+class MockTranscoder(Transcoder):
+    def transcode_fs(self, fs, content_type):
+        # Override to use Python 2 style decode even in Python 3
+        def decode(b):
+            # Simulate Python 2 behavior - attempt to decode bytes
+            if b is None:
+                return b.decode(self.charset, self.errors)  # This will fail
+            return b.decode(self.charset, self.errors)
+        
+        data = []
+        for field in fs.list or ():
+            print(f"Processing field: name={field.name}, value={field.value}")
+            field.name = decode(field.name)
+            if field.filename:
+                field.filename = decode(field.filename)
+                data.append((field.name, field))
+            else:
+                data.append((field.name, decode(field.value)))
+        
+        # Skip the _encode_multipart to avoid the assertion
+        return io.BytesIO(b'')
+
+# Test with our mock
+transcoder = MockTranscoder('latin1')
+
+try:
+    fout = transcoder.transcode_fs(fs, 'multipart/form-data; boundary=FOO')
+    print("Success!")
+except Exception as e:
+    print(f"Error: {e}")
+    import traceback
+    traceback.print_exc()

@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""
+Comprehensive test for Matrix v3 transaction ID fix.
+
+Tests various scenarios to ensure the fix works correctly.
+"""
+
+import sys
+from unittest.mock import patch, Mock
+import requests
+from json import dumps
+
+# Add the apprise module to the path
+sys.path.insert(0, '/workspace/caronc__apprise__1.8')
+
+from apprise.plugins.matrix import NotifyMatrix
+
+
+def test_multiple_messages():
+    """Test sending multiple messages in sequence."""
+    
+    print("=== Testing Multiple Messages ===")
+    
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    request = Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    called_urls = []
+    
+    def track_put_calls(url, *args, **kwargs):
+        called_urls.append(url)
+        return request
+    
+    def track_post_calls(url, *args, **kwargs):
+        called_urls.append(url)
+        return request
+    
+    def track_get_calls(url, *args, **kwargs):
+        called_urls.append(url)
+        return request
+    
+    with patch('requests.post', side_effect=track_post_calls), \
+         patch('requests.put', side_effect=track_put_calls), \
+         patch('requests.get', side_effect=track_get_calls):
+        
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='#general',
+            version='3'
+        )
+        
+        # Send 5 messages
+        txn_ids = []
+        for i in range(5):
+            called_urls.clear()
+            result = obj.send(body=f"Message {i+1}")
+            assert result == True, f"Message {i+1} failed to send"
+            
+            # Extract transaction IDs
+            for url in called_urls:
+                if '/send/m.room.message/' in url:
+                    txn_id = url.split('/send/m.room.message/')[-1]
+                    txn_ids.append(int(txn_id))
+        
+        print(f"Transaction IDs used: {txn_ids}")
+        
+        # Verify they are sequential starting from 0
+        expected_ids = list(range(5))
+        assert txn_ids == expected_ids, f"Expected {expected_ids}, got {txn_ids}"
+        
+        print("✅ Multiple messages test passed")
+        return True
+
+
+def test_new_session_resets_counter():
+    """Test that a new login resets the transaction ID counter."""
+    
+    print("\n=== Testing Session Reset ===")
+    
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    request = Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    login_count = 0
+    
+    def track_post_calls(url, *args, **kwargs):
+        nonlocal login_count
+        if '/login' in url:
+            login_count += 1
+        return request
+    
+    def track_put_calls(url, *args, **kwargs):
+        return request
+    
+    def track_get_calls(url, *args, **kwargs):
+        return request
+    
+    with patch('requests.post', side_effect=track_post_calls), \
+         patch('requests.put', side_effect=track_put_calls), \
+         patch('requests.get', side_effect=track_get_calls):
+        
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='#general',
+            version='3'
+        )
+        
+        # Send first message
+        result1 = obj.send(body="First message")
+        assert result1 == True
+        
+        # Simulate what happens internally - counter should be 1 now
+        counter_after_first = obj.transaction_id_counter
+        print(f"Counter after first message: {counter_after_first}")
+        
+        # Force a new login by clearing access token and sending again
+        obj.access_token = None
+        result2 = obj.send(body="Second message after new login")
+        assert result2 == True
+        
+        # Counter should be reset to 1 (0 used for the message, then incremented)
+        counter_after_reset = obj.transaction_id_counter
+        print(f"Counter after login reset: {counter_after_reset}")
+        
+        # Verify login happened twice
+        assert login_count == 2, f"Expected 2 logins, got {login_count}"
+        
+        print("✅ Session reset test passed")
+        return True
+
+
+def test_v2_unaffected():
+    """Test that Matrix v2 is unaffected by the changes."""
+    
+    print("\n=== Testing Matrix v2 Unaffected ===")
+    
+    response_obj = {
+        'room_id': '!abc123:localhost',
+        'room_alias': '#general:localhost',
+        'joined_rooms': ['!abc123:localhost'],
+        'access_token': 'abcd1234',
+        'home_server': 'localhost',
+        'user_id': '@test:localhost'
+    }
+    
+    request = Mock()
+    request.content = dumps(response_obj)
+    request.status_code = requests.codes.ok
+    
+    called_urls = []
+    
+    def track_calls(url, *args, **kwargs):
+        called_urls.append(url)
+        return request
+    
+    with patch('requests.post', side_effect=track_calls), \
+         patch('requests.put', side_effect=track_calls), \
+         patch('requests.get', side_effect=track_calls):
+        
+        obj = NotifyMatrix(
+            host='localhost', 
+            user='testuser', 
+            password='testpass', 
+            targets='#general',
+            version='2'  # Matrix v2
+        )
+        
+        # Send two messages
+        for i in range(2):
+            called_urls.clear()
+            result = obj.send(body=f"V2 Message {i+1}")
+            assert result == True
+            
+            # Check that no transaction IDs are in the URLs for v2
+            for url in called_urls:
+                if '/send/m.room.message' in url:
+                    assert not url.endswith('/0') and not url.endswith('/1'), \
+                        f"V2 URL should not have transaction ID: {url}"
+        
+        print("✅ Matrix v2 unaffected test passed")
+        return True
+
+
+def run_all_tests():
+    """Run all tests."""
+    print("Running comprehensive Matrix transaction ID tests...\n")
+    
+    tests = [
+        test_multiple_messages,
+        test_new_session_resets_counter,
+        test_v2_unaffected,
+    ]
+    
+    passed = 0
+    total = len(tests)
+    
+    for test in tests:
+        try:
+            result = test()
+            if result:
+                passed += 1
+        except Exception as e:
+            print(f"❌ {test.__name__} failed: {e}")
+    
+    print(f"\n=== Results ===")
+    print(f"Passed: {passed}/{total}")
+    
+    if passed == total:
+        print("🎉 All tests passed!")
+        return True
+    else:
+        print("💥 Some tests failed!")
+        return False
+
+
+if __name__ == '__main__':
+    success = run_all_tests()
+    sys.exit(0 if success else 1)

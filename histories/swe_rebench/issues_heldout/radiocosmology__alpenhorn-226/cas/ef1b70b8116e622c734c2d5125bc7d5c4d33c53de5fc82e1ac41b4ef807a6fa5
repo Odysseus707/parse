@@ -1,0 +1,401 @@
+edit r2/test_issue_reproduction.py
+- #!/usr/bin/env python3
+"""Test script to reproduce the issue with suspect/corrupt file handling."""
+
+import os
+import sys
+import tempfile
+from unittest.mock import patch
+
+# Add the alpenhorn module to the path
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+from alpenhorn.db import *
+from alpenhorn.daemon.update import *
+from alpenhorn.cli.node.clean import _run_query
+import peewee as pw
+import click
+from click.testing import CliRunner
+
+
+def setup_test_db():
+    """Set up a test database."""
+    # Use an in-memory SQLite database for testing
+    db = pw.SqliteDatabase(':memory:')
+    database_proxy.initialize(db)
+    db.connect()
+    
+    # Create tables
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy, ArchiveFileCopyRequest])
+    
+    return db
+
+
+def test_current_behavior():
+    """Test the current behavior to understand the issue."""
+    print("=== Testing Current Behavior ===")
+    
+    db = setup_test_db()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group", io_class="Default")
+        node = StorageNode.create(
+            name="test_node", 
+            root="/test", 
+            group=group, 
+            host="localhost",
+            active=True,
+            auto_verify=0
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        file1 = ArchiveFile.create(name="file1.dat", acq=acq, md5sum="abc123", size_b=1000)
+        file2 = ArchiveFile.create(name="file2.dat", acq=acq, md5sum="def456", size_b=2000)
+        file3 = ArchiveFile.create(name="file3.dat", acq=acq, md5sum="ghi789", size_b=3000)
+        
+        # Create file copies with different states
+        # Good file marked for deletion
+        copy1 = ArchiveFileCopy.create(
+            file=file1, 
+            node=node, 
+            has_file="Y", 
+            wants_file="N"  # marked for deletion
+        )
+        
+        # Suspect file marked for deletion
+        copy2 = ArchiveFileCopy.create(
+            file=file2, 
+            node=node, 
+            has_file="M", 
+            wants_file="N"  # suspect file marked for deletion
+        )
+        
+        # Corrupt file marked for deletion
+        copy3 = ArchiveFileCopy.create(
+            file=file3, 
+            node=node, 
+            has_file="X", 
+            wants_file="N"  # corrupt file marked for deletion
+        )
+        
+        print(f"Created test files:")
+        print(f"  copy1: has_file={copy1.has_file}, wants_file={copy1.wants_file}")
+        print(f"  copy2: has_file={copy2.has_file}, wants_file={copy2.wants_file}")
+        print(f"  copy3: has_file={copy3.has_file}, wants_file={copy3.wants_file}")
+        
+        # Test current deletion behavior
+        print("\n--- Testing current deletion behavior ---")
+        
+        # Simulate the current deletion query (only looks for has_file="Y")
+        dfclause = ArchiveFileCopy.wants_file == "N"
+        current_deletion_query = ArchiveFileCopy.select().where(
+            dfclause,
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.has_file == "Y",  # This is the current limitation
+        )
+        
+        current_candidates = list(current_deletion_query)
+        print(f"Current deletion candidates: {len(current_candidates)} files")
+        for copy in current_candidates:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            
+        # What SHOULD be deleted (has_file='X'/'M', wants_file='N')
+        print("\n--- What SHOULD be deleted according to the issue ---")
+        should_be_deleted_query = ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.wants_file == "N",
+            ArchiveFileCopy.has_file.in_(["X", "M"])
+        )
+        should_be_deleted = list(should_be_deleted_query)
+        print(f"Should be deleted candidates: {len(should_be_deleted)} files")
+        for copy in should_be_deleted:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            
+        # Test current check behavior (checking suspect files regardless of wants_file)
+        print("\n--- Testing current check behavior ---")
+        check_query = ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.has_file == "M"
+        )
+        check_candidates = list(check_query)
+        print(f"Current check candidates: {len(check_candidates)} files")
+        for copy in check_candidates:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            if copy.wants_file == "N":
+                print(f"    ^ This file is marked for deletion, so shouldn't be checked!")
+                
+    finally:
+        db.close()
+
+
+def test_cli_clean_behavior():
+    """Test the CLI clean behavior."""
+    print("\n=== Testing CLI Clean Behavior ===")
+    
+    db = setup_test_db()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group", io_class="Default")
+        node = StorageNode.create(
+            name="test_node", 
+            root="/test", 
+            group=group, 
+            host="localhost",
+            active=True,
+            auto_verify=0
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        file1 = ArchiveFile.create(name="file1.dat", acq=acq, md5sum="abc123", size_b=1000)
+        file2 = ArchiveFile.create(name="file2.dat", acq=acq, md5sum="def456", size_b=2000)
+        file3 = ArchiveFile.create(name="file3.dat", acq=acq, md5sum="ghi789", size_b=3000)
+        
+        # Create file copies with different states
+        copy1 = ArchiveFileCopy.create(
+            file=file1, 
+            node=node, 
+            has_file="Y", 
+            wants_file="Y"
+        )
+        copy2 = ArchiveFileCopy.create(
+            file=file2, 
+            node=node, 
+            has_file="M", 
+            wants_file="Y"
+        )
+        copy3 = ArchiveFileCopy.create(
+            file=file3, 
+            node=node, 
+            has_file="X", 
+            wants_file="Y"
+        )
+        
+        print("Created test files for CLI testing:")
+        copies = [copy1, copy2, copy3]
+        for copy in copies:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+        
+        # Test current CLI behavior (should not include bad files by default)
+        print("\n--- Testing CLI clean without --include-bad ---")
+        try:
+            # This would normally prompt for confirmation, so we'll simulate it
+            with patch('click.confirm', return_value=True):
+                # Call _run_query in check mode (update=False) to see what would be affected
+                _run_query(
+                    update=False,
+                    ctx=click.Context(click.Command('test')),
+                    name="test_node",
+                    acq=[],
+                    archive_ok=False,
+                    days=None,
+                    size=None,
+                    target=[],
+                    clean_goal="N",  # Release for immediate removal
+                    warn=False
+                )
+        except SystemExit:
+            print("CLI exited (expected)")
+        except Exception as e:
+            print(f"CLI error: {e}")
+            
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    test_current_behavior()
+    test_cli_clean_behavior()
+    print("\n=== Test completed ===")
++ #!/usr/bin/env python3
+"""Test script to reproduce the issue with suspect/corrupt file handling."""
+
+import os
+import sys
+import pytest
+from unittest.mock import patch, MagicMock
+
+# Add the alpenhorn module to the path
+sys.path.insert(0, '/workspace/radiocosmology__alpenhorn__unknown')
+
+# Import required modules
+from alpenhorn.db import ArchiveFileCopy, StorageNode, StorageGroup, ArchiveAcq, ArchiveFile
+from alpenhorn.daemon.update import UpdateableNode
+from alpenhorn.io.default import DefaultNodeIO
+import peewee as pw
+import click
+
+
+def setup_test_environment():
+    """Set up a test database environment similar to the test framework."""
+    # Use an in-memory SQLite database for testing
+    db = pw.SqliteDatabase(':memory:')
+    from alpenhorn.db import database_proxy
+    database_proxy.initialize(db)
+    db.connect()
+    
+    # Create tables
+    db.create_tables([StorageGroup, StorageNode, ArchiveAcq, ArchiveFile, ArchiveFileCopy])
+    
+    return db
+
+
+def test_current_daemon_behavior():
+    """Test the current daemon behavior to understand the issue."""
+    print("=== Testing Current Daemon Behavior ===")
+    
+    db = setup_test_environment()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group", io_class="Default")
+        node = StorageNode.create(
+            name="test_node", 
+            root="/test", 
+            group=group, 
+            host="localhost",
+            active=True,
+            auto_verify=0
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        file1 = ArchiveFile.create(name="file1.dat", acq=acq, md5sum="abc123", size_b=1000)
+        file2 = ArchiveFile.create(name="file2.dat", acq=acq, md5sum="def456", size_b=2000)
+        file3 = ArchiveFile.create(name="file3.dat", acq=acq, md5sum="ghi789", size_b=3000)
+        
+        # Create file copies with different states
+        # Good file marked for deletion
+        copy1 = ArchiveFileCopy.create(
+            file=file1, 
+            node=node, 
+            has_file="Y", 
+            wants_file="N"  # marked for deletion
+        )
+        
+        # Suspect file marked for deletion
+        copy2 = ArchiveFileCopy.create(
+            file=file2, 
+            node=node, 
+            has_file="M", 
+            wants_file="N"  # suspect file marked for deletion
+        )
+        
+        # Corrupt file marked for deletion
+        copy3 = ArchiveFileCopy.create(
+            file=file3, 
+            node=node, 
+            has_file="X", 
+            wants_file="N"  # corrupt file marked for deletion
+        )
+        
+        print(f"Created test files:")
+        print(f"  copy1: has_file={copy1.has_file}, wants_file={copy1.wants_file}")
+        print(f"  copy2: has_file={copy2.has_file}, wants_file={copy2.wants_file}")
+        print(f"  copy3: has_file={copy3.has_file}, wants_file={copy3.wants_file}")
+        
+        # Test current deletion behavior
+        print("\n--- Testing current deletion behavior ---")
+        
+        # Simulate the current deletion query (only looks for has_file="Y")
+        dfclause = ArchiveFileCopy.wants_file == "N"
+        current_deletion_query = ArchiveFileCopy.select().where(
+            dfclause,
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.has_file == "Y",  # This is the current limitation
+        )
+        
+        current_candidates = list(current_deletion_query)
+        print(f"Current deletion candidates: {len(current_candidates)} files")
+        for copy in current_candidates:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            
+        # What SHOULD be deleted (has_file='X'/'M', wants_file='N')
+        print("\n--- What SHOULD be deleted according to the issue ---")
+        should_be_deleted_query = ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.wants_file == "N",
+            ArchiveFileCopy.has_file.in_(["X", "M"])
+        )
+        should_be_deleted = list(should_be_deleted_query)
+        print(f"Should be deleted candidates: {len(should_be_deleted)} files")
+        for copy in should_be_deleted:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            
+        # Test current check behavior (checking suspect files regardless of wants_file)
+        print("\n--- Testing current check behavior ---")
+        check_query = ArchiveFileCopy.select().where(
+            ArchiveFileCopy.node == node,
+            ArchiveFileCopy.has_file == "M"
+        )
+        check_candidates = list(check_query)
+        print(f"Current check candidates: {len(check_candidates)} files")
+        for copy in check_candidates:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+            if copy.wants_file == "N":
+                print(f"    ^ This file is marked for deletion, so shouldn't be checked!")
+                
+    finally:
+        db.close()
+
+
+def test_current_cli_behavior():
+    """Test the current CLI behavior."""
+    print("\n=== Testing Current CLI Behavior ===")
+    
+    db = setup_test_environment()
+    
+    try:
+        # Create test data
+        group = StorageGroup.create(name="test_group", io_class="Default")
+        node = StorageNode.create(
+            name="test_node", 
+            root="/test", 
+            group=group, 
+            host="localhost",
+            active=True,
+            auto_verify=0
+        )
+        
+        acq = ArchiveAcq.create(name="test_acq")
+        file1 = ArchiveFile.create(name="file1.dat", acq=acq, md5sum="abc123", size_b=1000)
+        file2 = ArchiveFile.create(name="file2.dat", acq=acq, md5sum="def456", size_b=2000)
+        file3 = ArchiveFile.create(name="file3.dat", acq=acq, md5sum="ghi789", size_b=3000)
+        
+        # Create file copies with different states
+        copy1 = ArchiveFileCopy.create(
+            file=file1, 
+            node=node, 
+            has_file="Y", 
+            wants_file="Y"
+        )
+        copy2 = ArchiveFileCopy.create(
+            file=file2, 
+            node=node, 
+            has_file="M", 
+            wants_file="Y"
+        )
+        copy3 = ArchiveFileCopy.create(
+            file=file3, 
+            node=node, 
+            has_file="X", 
+            wants_file="Y"
+        )
+        
+        print("Created test files for CLI testing:")
+        copies = [copy1, copy2, copy3]
+        for copy in copies:
+            print(f"  - {copy.file.name}: has_file={copy.has_file}, wants_file={copy.wants_file}")
+        
+        print("\n--- Current CLI clean behavior ---")
+        print("The CLI clean command currently does not include --include-bad option")
+        print("So bad files (has_file='X'/'M') are not included by default")
+        
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    test_current_daemon_behavior()
+    test_current_cli_behavior()
+    print("\n=== Test completed ===")

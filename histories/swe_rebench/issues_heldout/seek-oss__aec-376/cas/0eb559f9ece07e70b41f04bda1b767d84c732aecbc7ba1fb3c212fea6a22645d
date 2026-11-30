@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""
+Script to reproduce the issue where empty instance name terminates all instances.
+"""
+
+import boto3
+from moto import mock_ec2
+from moto.ec2 import ec2_backends
+from moto.ec2.models.amis import AMIS
+
+from aec.command.ec2 import launch, terminate, start, stop, describe
+from aec.util.errors import NoInstancesError
+
+
+def test_empty_name_issue():
+    """Test that demonstrates the issue with empty name parameter."""
+    
+    # Set up mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    try:
+        # Launch multiple instances to demonstrate the issue
+        print("Launching two test instances...")
+        instance1 = launch(config, "test-instance-1", ami=ami_id)
+        instance2 = launch(config, "test-instance-2", ami=ami_id)
+        
+        instance1_id = instance1[0]["InstanceId"]
+        instance2_id = instance2[0]["InstanceId"]
+        print(f"Launched instances: {instance1_id}, {instance2_id}")
+        
+        # Show all instances before the problematic operation
+        all_instances_before = describe(config)
+        print(f"All instances before issue: {[inst['Name'] for inst in all_instances_before]}")
+        
+        # This is the problematic call - empty string name
+        print("\n--- DEMONSTRATING THE ISSUE ---")
+        print("Calling terminate with empty name (this should be prevented)...")
+        
+        try:
+            # This should fail or be prevented, but currently will terminate ALL instances
+            result = terminate(config, "")  # Empty name!
+            print(f"Result: {result}")
+            
+            # Check what happened
+            all_instances_after = describe(config)
+            print(f"All instances after terminate(''): {[inst['Name'] for inst in all_instances_after]}")
+            
+            if len(all_instances_after) == 0:
+                print("❌ CRITICAL BUG CONFIRMED: All instances were terminated!")
+                return True  # Bug reproduced
+            else:
+                print("✅ No instances were terminated (bug may be fixed)")
+                return False
+                
+        except Exception as e:
+            print(f"Exception occurred (this might be the fix working): {e}")
+            return False
+            
+    finally:
+        mock.stop()
+
+
+def test_similar_issues():
+    """Test similar issues with start and stop operations."""
+    
+    # Set up mock AWS environment
+    mock = mock_ec2()
+    mock.start()
+    region = "ap-southeast-2"
+    
+    config = {
+        "region": region,
+        "key_name": "test_key",
+        "vpc": {
+            "name": "test vpc",
+            "subnet": next(ec2_backends[region].get_all_subnets()).id,
+            "security_group": "default",
+        },
+        "iam_instance_profile_arn": "test_profile",
+    }
+    
+    ami_id = AMIS[0]["ami_id"]
+    
+    try:
+        # Launch multiple instances
+        print("\nTesting start/stop with empty name...")
+        instance1 = launch(config, "test-instance-1", ami=ami_id)
+        instance2 = launch(config, "test-instance-2", ami=ami_id)
+        
+        print("Testing start with empty name...")
+        try:
+            result = start(config, "")  # Empty name!
+            print(f"Start result: {result}")
+            print("❌ Start with empty name should have been prevented")
+        except NoInstancesError:
+            print("✅ Start correctly rejected empty name")
+        except Exception as e:
+            print(f"Start exception: {e}")
+            
+        print("Testing stop with empty name...")
+        try:
+            result = stop(config, "")  # Empty name!
+            print(f"Stop result: {result}")
+            print("❌ Stop with empty name should have been prevented")
+        except NoInstancesError:
+            print("✅ Stop correctly rejected empty name")
+        except Exception as e:
+            print(f"Stop exception: {e}")
+            
+    finally:
+        mock.stop()
+
+
+if __name__ == "__main__":
+    print("=== Reproducing the EC2 empty name termination issue ===")
+    
+    bug_reproduced = test_empty_name_issue()
+    test_similar_issues()
+    
+    if bug_reproduced:
+        print("\n🐛 BUG CONFIRMED: Empty name parameter causes mass termination")
+        exit(1)
+    else:
+        print("\n✅ No bug detected - empty name parameter is properly handled")
+        exit(0)
