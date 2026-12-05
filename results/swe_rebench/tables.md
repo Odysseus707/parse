@@ -1,6 +1,6 @@
 # SWE-rebench: find the change that fixed the issue
 
-Test issues: 50. Right answers are dataset labels (hidden tests); a random version is right 6.1% of the time. Settings chosen on the dev half: {'dense + recency preference': 2.0, 'metadata, unified embedding (ECIR 2026)': 0.25, 'dense + provenance PageRank (Ives et al.)': 0.5, 'Parse, question kind given': 2.0, 'Parse, question kind read by model': 2.0}.
+Test issues: 50. Right answers are dataset labels (hidden tests); a random version is right 6.1% of the time. Settings chosen on the dev half: {'dense + recency preference': 2.0, 'metadata, unified embedding (ECIR 2026)': 0.25, 'dense + provenance PageRank (Ives et al.)': 0.5, 'Parse, question kind given': (2.0, 10), 'Parse, question kind read by model': (2.0, 10)}.
 
 | Method | Right answer first | 95% CI | In top 3 | MRR |
 |---|---|---|---|---|

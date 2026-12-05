@@ -18,7 +18,7 @@ import numpy as np
 
 from parse.evaluate import GRID, bootstrap, first_hit, metrics, paired_bootstrap
 from parse.load_history import History, load
-from parse.retrievers import (BM25, RERANK_MODEL, ClioLookup, Dense, DenseNewest,
+from parse.retrievers import (BM25, INTENTS, RERANK_MODEL, ClioLookup, Dense, DenseNewest,
                               DenseRecency, DenseRerank, DenseRunLog, Embedder,
                               IntentClassifier, Parse)
 from parse.sota import (GenerativeAgents, HippoRAG2, LocalLLM, Mem0Store, MetadataPrefix,
@@ -110,6 +110,17 @@ def main(tag: str = "") -> None:
             (lambda h, d, v: parse(h, d, "last_working", v), PARSE_GRID),
         "Parse, on CLIO's own record": (lambda h, d, v: parse(h, d, "fix", v), None),
     }
+    if not tag:  # round 1 exactly as first run: before the fix kind, CLIO baselines and new fact
+        classifier = IntentClassifier(INTENTS[:6])
+        methods["Parse, question kind given"] = (
+            lambda h, d, v: parse(h, d, "last_working", v), [(lam, 10) for lam in GRID])
+        methods["metadata as text, prefix (ECIR 2026)"] = (
+            lambda h, d, v: MetadataPrefix(h, embed, preexisting=False), None)
+        methods["metadata, unified embedding (ECIR 2026)"] = (
+            lambda h, d, v: MetadataUnified(h, embed, alpha=v, preexisting=False), ALPHAS)
+        for name in ["CLIO lookup (name -> latest)", "Parse, kind 'last working' (first protocol)",
+                     "Parse, on CLIO's own record"]:
+            del methods[name]
 
     def run(name, qs, v):
         out = {}
@@ -126,7 +137,8 @@ def main(tag: str = "") -> None:
             tuned[name] = max(grid, key=lambda v: (mrr[v], -grid.index(v)))  # ties: earliest
             print(f"tuned {name}: {tuned[name]} (dev MRR {mrr[tuned[name]]:.3f})", flush=True)
     tuned["Parse, question kind read by model"] = tuned["Parse, question kind given"]
-    tuned["Parse, on CLIO's own record"] = tuned["Parse, question kind given"]
+    if "Parse, on CLIO's own record" in methods:
+        tuned["Parse, on CLIO's own record"] = tuned["Parse, question kind given"]
 
     results = {}
     for name in methods:

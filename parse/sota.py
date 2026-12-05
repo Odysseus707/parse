@@ -23,13 +23,16 @@ from parse.load_history import History, Node
 from parse.retrievers import Dense, Embedder, node_text
 
 
-def lineage_header(history: History, node: Node, s) -> str:
-    """The facts Parse ranks with, written out as a metadata header (no ranking rule)."""
+def lineage_header(history: History, node: Node, s, preexisting: bool = True) -> str:
+    """The facts Parse ranks with, written out as a metadata header (no ranking rule).
+    ``preexisting=False`` gives the round-1 header, before that fact was added."""
     runs = {True: "passed", False: "failed", None: "not run"}[s.worked]
+    before = (f"existed before the session: "
+              f"{'yes' if history.nodes[history.chains[node.path][0]].preexisting else 'no'}; "
+              if preexisting else "")
     return (f"file: {node.path}; version: {node.version}; "
             f"newest version: {'yes' if not s.replaced else 'no'}; "
-            f"existed before the session: "
-            f"{'yes' if history.nodes[history.chains[node.path][0]].preexisting else 'no'}; "
+            f"{before}"
             f"file deleted: {'yes' if node.path in history.deleted_at else 'no'}; "
             f"undone later: {'yes' if s.abandoned and node.path not in history.deleted_at else 'no'}; "
             f"checks: {runs}; used by later runs: {s.built_upon}; "
@@ -41,10 +44,10 @@ class MetadataPrefix(Dense):
 
     name = "metadata as text, prefix (ECIR 2026)"
 
-    def __init__(self, history: History, embed: Embedder):
+    def __init__(self, history: History, embed: Embedder, preexisting: bool = True):
         sig = compute(history)
-        super().__init__(history, embed,
-                         text=lambda h, n: lineage_header(h, n, sig[n.id]) + "\n" + node_text(n))
+        super().__init__(history, embed, text=lambda h, n: lineage_header(
+            h, n, sig[n.id], preexisting) + "\n" + node_text(n))
 
 
 class MetadataUnified:
@@ -52,12 +55,14 @@ class MetadataUnified:
 
     name = "metadata, unified embedding (ECIR 2026)"
 
-    def __init__(self, history: History, embed: Embedder, alpha: float = 0.5):
+    def __init__(self, history: History, embed: Embedder, alpha: float = 0.5,
+                 preexisting: bool = True):
         sig = compute(history)
         self.ids = list(history.nodes)
         self.embed = embed
         content = embed([node_text(history.nodes[i]) for i in self.ids])
-        meta = embed([lineage_header(history, history.nodes[i], sig[i]) for i in self.ids])
+        meta = embed([lineage_header(history, history.nodes[i], sig[i], preexisting)
+                      for i in self.ids])
         m = alpha * content + (1 - alpha) * meta
         self.matrix = m / np.linalg.norm(m, axis=1, keepdims=True)
 

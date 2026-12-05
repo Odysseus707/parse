@@ -10,7 +10,6 @@ lineage signals, weighted for what the question asks for.
 from __future__ import annotations
 
 import math
-import os
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -21,7 +20,6 @@ import numpy as np
 from parse.lineage_signals import Signals, compute
 from parse.load_history import History, Node
 
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 RERANK_MODEL = "BAAI/bge-reranker-base"
 NLI_MODEL = "facebook/bart-large-mnli"
@@ -216,18 +214,19 @@ class ClioLookup:
 class IntentClassifier:
     """Zero-shot: which kind of prior work the question asks for (no training on our set)."""
 
-    def __init__(self):
+    def __init__(self, kinds: list[str] = INTENTS):
         from transformers import pipeline
 
         self.pipe = pipeline("zero-shot-classification", model=NLI_MODEL)
-        self.labels = [INTENT_LABELS[i] for i in INTENTS]
+        self.kinds = kinds
+        self.labels = [INTENT_LABELS[i] for i in kinds]
         self.cache: dict[str, str] = {}
 
     def __call__(self, question: str) -> str:
         if question not in self.cache:
             out = self.pipe(question, self.labels,
                             hypothesis_template="This question asks about {}.")
-            self.cache[question] = INTENTS[self.labels.index(out["labels"][0])]
+            self.cache[question] = self.kinds[self.labels.index(out["labels"][0])]
         return self.cache[question]
 
 

@@ -40,18 +40,18 @@ search when there is no history. On real bugs it finds the actual fix, but canno
 tell which of several attempts passed: the agents' own tests pass as often for wrong
 fixes as for right ones. Details are in the paper.
 
-## Run it
+## Reproduce
 
 ```bash
 uv sync
-uv run pytest                                   # recorder tests
-uv run python -m parse.evaluate                 # scripted benchmark
-uv run python -m parse.evaluate_swe _heldout    # SWE-rebench, 100 unseen bugs
+scripts/download_data.sh      # public datasets too large for the repo (about 2.3 GB)
+scripts/reproduce_all.sh      # reruns every experiment, then diffs against results/
 ```
 
-To give an agent the tools, open this folder in Claude Code: `.mcp.json` starts the
-server on a copy of the scripted history. The CLIO audit (`parse/audit_clio.py`) needs a
-local CLIO install, and LongMemEval needs its dataset (`parse/evaluate_longmemeval.py`).
+**[EXPERIMENTS.md](EXPERIMENTS.md)** lists each experiment, its command, where its
+questions and answers are, and where its results land. To give an agent the tools, open
+this folder in Claude Code: `.mcp.json` starts the server on a copy of the scripted
+history.
 
 ## Layout
 
@@ -60,4 +60,5 @@ local CLIO install, and LongMemEval needs its dataset (`parse/evaluate_longmemev
 | `parse/` | recorder, history graph, tags, ranking, MCP server, published baselines, evaluations |
 | `histories/` | scripted history and SWE-rebench histories (with the fixed protocol) |
 | `results/` | tables, scores and every miss for each benchmark |
+| `scripts/` | dataset download and full reproduction |
 | `docs/` | paper and slides (PDF) |
