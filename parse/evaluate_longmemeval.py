@@ -29,6 +29,9 @@ KS = [5, 10]
 LAMBDA, BETA = 0.5, 0.1  # tuned on the scripted history's dev half
 
 
+# dcg, ndcg and evaluate_retrieval are adapted from LongMemEval, src/retrieval/eval_utils.py
+# (github.com/xiaowu0162/LongMemEval), Copyright (c) 2024 Di Wu, MIT License.
+# The full license text is in THIRD_PARTY_NOTICES.md.
 def dcg(relevances, k):
     relevances = np.asarray(relevances, dtype=float)[:k]
     if relevances.size:

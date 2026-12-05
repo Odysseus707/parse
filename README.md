@@ -15,7 +15,7 @@ right version.
 ![The PARSE pipeline](docs/figures/pipeline.png)
 
 1. **Record:** every command runs through a wrapper that notes the files it read, wrote
-   and deleted, and its pass/fail result, in [CLIO](https://github.com/iowarp)'s
+   and deleted, and its pass/fail result, in [CLIO](https://github.com/iowarp/clio-agent)'s
    provenance format.
 2. **Connect:** the records form a family tree of versions.
 3. **Tag:** each version gets labels such as *worked*, *replaced* or *abandoned*.
@@ -62,3 +62,12 @@ history.
 | `results/` | tables, scores and every miss for each benchmark |
 | `scripts/` | dataset download and full reproduction |
 | `docs/` | paper and slides (PDF) |
+
+## Credits
+
+PARSE is built on [CLIO](https://github.com/iowarp/clio-agent), the AI workspace for
+scientific data from the IOWarp project (Gnosis Research Center, Illinois Institute of
+Technology; BSD 3-Clause). It uses CLIO's provenance format but includes none of its code,
+and is not endorsed by its authors. SWE-rebench data: Nebius, CC BY 4.0. LongMemEval
+scoring code: Di Wu, MIT. Details and license texts:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
